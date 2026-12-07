@@ -1,0 +1,1 @@
+{"id":"fixture-b","name":"测试应用校验","version":"1.1.0","description":"识别并点击蓝色校验按钮。","tasks":[{"id":"check","name":"校验","entry":"Check"}]}

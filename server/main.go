@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	_ "embed"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+//go:embed schema.sql
+var schema string
+
+//go:embed workflow_schema.sql
+var workflowSchema string
+
+//go:embed workflow_models.sql
+var workflowModelsSchema string
+
+type server struct {
+	db     *gorm.DB
+	key    ed25519.PrivateKey
+	admin  string
+	secure bool
+}
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "keygen" {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(base64.StdEncoding.EncodeToString(key.Seed()))
+		return
+	}
+	seed, err := base64.StdEncoding.DecodeString(os.Getenv("AUTOHUB_SIGNING_SEED"))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		log.Fatal("AUTOHUB_SIGNING_SEED must be a base64 Ed25519 seed (generate with keygen)")
+	}
+	privateKey := ed25519.NewKeyFromSeed(seed)
+	if len(os.Args) == 2 && os.Args[1] == "public-key" {
+		der, err := x509.MarshalPKIXPublicKey(privateKey.Public())
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(base64.StdEncoding.EncodeToString(der))
+		return
+	}
+	admin := os.Getenv("AUTOHUB_ADMIN_TOKEN")
+	if len(admin) < 24 {
+		log.Fatal("AUTOHUB_ADMIN_TOKEN must be at least 24 characters")
+	}
+	cert, key := os.Getenv("AUTOHUB_TLS_CERT"), os.Getenv("AUTOHUB_TLS_KEY")
+	if (cert == "") != (key == "") {
+		log.Fatal("configure both TLS files")
+	}
+	address := os.Getenv("AUTOHUB_ADDR")
+	if address == "" {
+		address = ":8080"
+	}
+	dsn := os.Getenv("AUTOHUB_DATABASE_URL")
+	if dsn == "" {
+		log.Fatal("AUTOHUB_DATABASE_URL is required")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{TranslateError: true})
+	if err != nil {
+		log.Fatalf("connect PostgreSQL: %v", err)
+	}
+	if err = migrate(db); err != nil {
+		log.Fatalf("database migration: %v", err)
+	}
+	app := &server{db: db, key: privateKey, admin: admin, secure: cert != ""}
+	httpServer := &http.Server{Addr: address, Handler: app.routes(os.Getenv("AUTOHUB_WEB_DIR")), ReadHeaderTimeout: 10 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdown)
+	}()
+	log.Printf("AutoHub listening on %s", address)
+	if cert == "" {
+		err = httpServer.ListenAndServe()
+	} else {
+		err = httpServer.ListenAndServeTLS(cert, key)
+	}
+	if !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
+
+func migrate(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(760318)").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
+			return err
+		}
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema} {
+			version := index + 1
+			var applied int64
+			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
+				return err
+			}
+			if applied > 0 {
+				continue
+			}
+			for _, statement := range strings.Split(migration, ";") {
+				if strings.TrimSpace(statement) != "" {
+					if err := tx.Exec(statement).Error; err != nil {
+						return err
+					}
+				}
+			}
+			if err := tx.Exec("INSERT INTO schema_migrations VALUES (?)", version).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func randomID() string {
+	var data [16]byte
+	if _, err := rand.Read(data[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(data[:])
+}
+
+func digest(value string) string {
+	hashed := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(hashed[:])
+}
+func equal(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(digest(a)), []byte(digest(b))) == 1
+}
+func fail(c *gin.Context, status int, message string) {
+	c.AbortWithStatusJSON(status, gin.H{"error": message})
+}
+func internal(c *gin.Context, err error) {
+	log.Printf("%s %s: %v", c.Request.Method, c.FullPath(), err)
+	fail(c, 500, "服务暂时无法完成请求")
+}
+
+func (s *server) routes(web string) *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	_ = r.SetTrustedProxies(nil)
+	r.GET("/healthz", func(c *gin.Context) {
+		sql, err := s.db.DB()
+		if err != nil || sql.PingContext(c.Request.Context()) != nil {
+			fail(c, 503, "数据库未连接")
+			return
+		}
+		c.JSON(200, gin.H{"status": "ok"})
+	})
+	api := r.Group("/api/v1")
+	api.Use(sameOrigin)
+	api.POST("/session", s.login)
+	api.POST("/pair", s.pairDevice)
+	device := api.Group("/device", s.requireDevice)
+	device.GET("/socket", s.socket)
+	device.GET("/plugins/:id/:version", s.download)
+	device.POST("/events", s.receiveEvents)
+	admin := api.Group("", s.requireAdmin)
+	admin.DELETE("/session", func(c *gin.Context) { s.cookie(c, "", -1); c.Status(204) })
+	admin.GET("/workspace", s.workspace)
+	admin.POST("/pairing-codes", s.createPairingCode)
+	admin.PUT("/plugins/:id", s.savePlugin)
+	admin.POST("/plugins/inspect", s.inspectPlugin)
+	admin.POST("/plugins/import", s.importPlugin)
+	admin.POST("/plugins/:id/publish", s.publish)
+	workflow := admin.Group("/plugins/:id/workflow")
+	admin.POST("/workflows/json/export", s.exportWorkflowJSON)
+	admin.POST("/workflows/json/apply", s.applyWorkflowJSON)
+	workflow.GET("", s.getWorkflow)
+	workflow.PUT("", s.saveWorkflow)
+	workflow.POST("/convert", s.convertWorkflow)
+	workflow.POST("/validate", s.validateWorkflow)
+	workflow.POST("/publish", s.publishWorkflow)
+	workflow.GET("/images", s.getWorkflowImage)
+	workflow.POST("/images", s.addWorkflowImage)
+	workflow.DELETE("/images", s.deleteWorkflowImage)
+	workflow.POST("/models", s.addWorkflowModel)
+	workflow.DELETE("/models", s.deleteWorkflowModel)
+	admin.POST("/devices/:device/install", s.install)
+	admin.POST("/tasks", s.saveTask)
+	admin.PUT("/tasks/:id", s.saveTask)
+	admin.DELETE("/tasks/:id", s.deleteTask)
+	admin.POST("/runs", s.startRun)
+	admin.POST("/runs/:id/stop", s.stopRun)
+	admin.GET("/runs/:id/events", s.runEvents)
+	admin.GET("/events", s.stream)
+	if web != "" {
+		r.NoRoute(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+				fail(c, 404, "接口不存在")
+				return
+			}
+			c.FileFromFS(c.Request.URL.Path, http.Dir(web))
+		})
+	}
+	return r
+}
+
+func sameOrigin(c *gin.Context) {
+	if origin := c.GetHeader("Origin"); origin != "" {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Host != c.Request.Host {
+			fail(c, 403, "请求来源不匹配")
+			return
+		}
+	}
+	c.Next()
+}
+
+func (s *server) cookie(c *gin.Context, value string, age int) {
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie("autohub_session", value, age, "/api/v1", "", s.secure, true)
+}
+
+func (s *server) sessionToken() string { return digest("AutoHub session:" + s.admin) }
+
+func (s *server) login(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+	var body struct {
+		Token string `json:"token"`
+	}
+	if c.ShouldBindJSON(&body) != nil || !equal(body.Token, s.admin) {
+		fail(c, 401, "管理员令牌无效")
+		return
+	}
+	s.cookie(c, s.sessionToken(), 8*60*60)
+	c.Status(204)
+}
+
+func (s *server) requireAdmin(c *gin.Context) {
+	session, _ := c.Cookie("autohub_session")
+	if !equal(session, s.sessionToken()) {
+		fail(c, 401, "请先登录")
+		return
+	}
+	c.Next()
+}
+
+func (s *server) requireDevice(c *gin.Context) {
+	token, found := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+	var device Device
+	if !found || token == "" || s.db.Where("token_hash = ? AND revoked = false", digest(token)).First(&device).Error != nil {
+		fail(c, 401, "设备凭证无效")
+		return
+	}
+	c.Set("device", device.ID)
+	c.Next()
+}

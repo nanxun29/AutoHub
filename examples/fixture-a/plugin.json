@@ -1,0 +1,1 @@
+{"id":"fixture-a","name":"测试应用巡检","version":"1.1.0","description":"识别并点击红色巡检按钮。","tasks":[{"id":"audit","name":"巡检","entry":"Audit"}]}

@@ -1,0 +1,133 @@
+.workflow-editor {
+  --workflow-code-height: clamp(340px, 58vh, 720px);
+  --workflow-node-app: #125bb6;
+  --workflow-node-input: #14685c;
+  --workflow-node-vision: #693da8;
+}
+
+.workflow-editor[data-theme="dark"] {
+  --workflow-node-app: #80b9ff;
+  --workflow-node-input: #6ad5bd;
+  --workflow-node-vision: #c9a5fb;
+}
+
+.workflow-grid {
+  display: grid;
+  grid-template-columns: minmax(212px, 242px) minmax(280px, 1fr) minmax(250px, 300px);
+  gap: 12px;
+  align-items: start;
+}
+
+.workflow-canvas-card .ant-card-body { padding: 0; }
+.workflow-canvas-tools { min-height: 42px; padding: 8px 12px; border-bottom: 1px solid var(--workflow-border); }
+.workflow-canvas-tools .ant-typography { font-size: 12px; }
+.workflow-canvas { height: clamp(440px, 70vh, 850px); }
+.workflow-canvas .react-flow {
+  --xy-connectionline-stroke: var(--workflow-primary);
+  --xy-connectionline-stroke-width: 2;
+}
+.workflow-sidebar { min-width: 0; max-height: calc(70vh + 42px); overflow: auto; }
+.workflow-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.workflow-fields[disabled] { pointer-events: none; }
+.workflow-editor .ant-form-item { margin-bottom: 14px; }
+.workflow-resource-name { min-width: 0; overflow-wrap: anywhere; }
+.workflow-resource-refs { margin: 8px 0 0 !important; }
+.workflow-mode-narrow { display: none; }
+.workflow-grid-json { grid-template-columns: minmax(200px, 230px) minmax(280px, 1fr) minmax(310px, 0.9fr); }
+.workflow-plugin-collapsed { grid-template-columns: minmax(0, 1fr) minmax(250px, 300px); }
+.workflow-node-collapsed { grid-template-columns: minmax(212px, 242px) minmax(0, 1fr); }
+.workflow-grid-json.workflow-plugin-collapsed { grid-template-columns: minmax(0, 1fr) minmax(310px, 0.75fr); }
+.workflow-plugin-collapsed.workflow-node-collapsed { grid-template-columns: minmax(0, 1fr); }
+.workflow-grid [hidden] { display: none; }
+.workflow-json-card { min-width: 0; }
+.workflow-json .cm-editor { border: 1px solid var(--workflow-border); border-radius: 6px; overflow: hidden; font-size: 13px; }
+.workflow-json .cm-editor.cm-focused { outline: 2px solid var(--workflow-primary); outline-offset: -2px; }
+.workflow-json .cm-content { tab-size: 2; padding-block: 8px; }
+
+.workflow-step {
+  --node-color: var(--workflow-muted);
+  background: var(--workflow-surface);
+  border: 1px solid var(--workflow-border);
+  border-radius: 8px;
+  padding: 10px 13px;
+  width: 214px;
+}
+.workflow-step-app { --node-color: var(--workflow-node-app); }
+.workflow-step-input { --node-color: var(--workflow-node-input); }
+.workflow-step-vision { --node-color: var(--workflow-node-vision); }
+.workflow-step-selected { outline: 2px solid var(--workflow-primary); outline-offset: 1px; }
+.workflow-step-heading { margin-bottom: 5px; }
+.workflow-step-title { flex: 1; min-width: 0; }
+.workflow-step-heading .ant-tag { margin-inline-end: 0; white-space: nowrap; }
+.workflow-step-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--node-color);
+  background: color-mix(in srgb, var(--node-color) 12%, var(--workflow-surface));
+}
+.workflow-step-title, .workflow-step-summary { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workflow-step-summary, .workflow-step-port { font-size: 12px; }
+.workflow-step-summary { color: var(--workflow-muted); line-height: 18px; }
+.workflow-step-summary strong { color: var(--node-color); font-weight: 600; }
+.workflow-step-port { position: relative; line-height: 27px; text-align: right; padding-right: 4px; }
+.workflow-step .react-flow__handle {
+  --port-color: var(--workflow-primary);
+  width: 26px;
+  height: 26px;
+  border: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  touch-action: none;
+}
+.workflow-step .react-flow__handle::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--workflow-surface);
+  border-radius: 50%;
+  background: var(--port-color);
+  pointer-events: none;
+}
+.workflow-step .react-flow__handle-left::after { background: var(--workflow-surface); border-color: var(--port-color); }
+.workflow-step-port .react-flow__handle { right: -14px; }
+.workflow-step-error .react-flow__handle { --port-color: var(--workflow-error); }
+.workflow-step .react-flow__handle.connectionindicator:hover,
+.workflow-step .react-flow__handle.connectingto.valid {
+  background: color-mix(in srgb, var(--port-color) 22%, transparent);
+}
+.workflow-step .react-flow__handle.connectingto.valid::after { background: var(--port-color); }
+.workflow-step .react-flow__handle.connectingto:not(.valid)::after { border-color: var(--workflow-error); }
+.workflow-edge-next { --workflow-edge: var(--workflow-primary); }
+.workflow-edge-error { --workflow-edge: var(--workflow-error); }
+.workflow-edge-error .react-flow__edge-path { stroke-dasharray: 6 4; }
+.workflow-canvas :is(.workflow-edge-next, .workflow-edge-error) .react-flow__edge-path {
+  stroke: var(--workflow-edge);
+  stroke-width: 2;
+}
+.workflow-canvas :is(.workflow-edge-next, .workflow-edge-error).selected .react-flow__edge-path { stroke-width: 3.5; }
+.workflow-link-grip { fill: var(--workflow-surface); stroke: var(--workflow-edge); stroke-width: 2.5; }
+.workflow-link-hit { fill: transparent; pointer-events: all; cursor: grab; touch-action: none; }
+
+@media (max-width: 1320px) {
+  .workflow-grid-json .workflow-canvas-card { display: none; }
+  .workflow-grid-json { grid-template-columns: minmax(200px, 235px) minmax(0, 1fr); }
+  .workflow-grid-json.workflow-plugin-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .workflow-mode-wide { display: none; }
+  .workflow-mode-narrow { display: inline; }
+}
+
+@media (max-width: 1150px) {
+  .workflow-grid { grid-template-columns: minmax(200px, 235px) minmax(0, 1fr); }
+  .workflow-plugin-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .workflow-node-sidebar { grid-column: 1 / -1; max-height: none; }
+}
+
+@media (max-width: 700px) {
+  .workflow-grid, .workflow-grid-json.workflow-plugin-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .workflow-sidebar { max-height: none; }
+  .workflow-grid-json .workflow-json-card { grid-row: 1; }
+}

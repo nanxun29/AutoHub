@@ -1,0 +1,53 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.kapt")
+}
+
+android {
+    namespace = "dev.autohub.app"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "dev.autohub.app"
+        minSdk = 33
+        targetSdk = 35
+        versionCode = 6
+        versionName = "0.2.4"
+        ndk { abiFilters += "arm64-v8a" }
+        val publicKey = providers.gradleProperty("autohubPublicKey").orElse("").get()
+        require(publicKey.matches(Regex("[A-Za-z0-9+/=]*"))) { "autohubPublicKey must be base64" }
+        buildConfigField("String", "PLUGIN_PUBLIC_KEY", "\"$publicKey\"")
+    }
+    buildFeatures { compose = true; aidl = true; buildConfig = true }
+    androidResources { noCompress += "ocrpack" }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            // The upstream ARM64 binaries must survive packaging byte for byte.
+            keepDebugSymbols += "**/arm64-v8a/*.so"
+        }
+    }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+tasks.named("preBuild") {
+    doFirst {
+        check(file("src/main/assets/maa-ocr/zh-cn.ocrpack").isFile) { "Run scripts/setup-maa.ps1 to prepare the bundled OCR models." }
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.05.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.room:room-ktx:2.7.1")
+    kapt("androidx.room:room-compiler:2.7.1")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+}

@@ -1,0 +1,240 @@
+package dev.autohub.app
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.IBinder
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.ceil
+
+class AutoHubApplication : Application() {
+    val repository: Repository by lazy { Repository(this) }
+}
+
+class ConnectionService : Service() {
+    private val repository get() = (application as AutoHubApplication).repository
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("autohub", "设备连接", NotificationManager.IMPORTANCE_LOW))
+        startForeground(35, Notification.Builder(this, "autohub").setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("AutoHub").setContentText("正在维护设备连接").setOngoing(true).build())
+        repository.startConnection()
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
+    override fun onDestroy() { repository.closeConnection(); super.onDestroy() }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val repository = (application as AutoHubApplication).repository
+        setContent { AutoHub(repository) }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun AutoHub(repository: Repository) {
+        val paired by repository.paired.collectAsState()
+        val online by repository.connected.collectAsState()
+        val installed by repository.installed.collectAsState()
+        val history by repository.history.collectAsState()
+        val plans by repository.plans.collectAsState()
+        val config by repository.taskCounts.collectAsState()
+        val notice by repository.notice.collectAsState()
+        val scope = rememberCoroutineScope()
+        var page by remember { mutableIntStateOf(0) }
+        var checked by remember { mutableStateOf(setOf<String>()) }
+        var options by remember { mutableStateOf<JSONObject?>(null) }
+        var showLogs by remember { mutableStateOf(false) }
+        var addPlan by remember { mutableStateOf(false) }
+        var editingPlan by remember { mutableStateOf<JSONObject?>(null) }
+        var address by remember { mutableStateOf("") }
+        var code by remember { mutableStateOf("") }
+        var name by remember { mutableStateOf(android.os.Build.MODEL) }
+        var dark by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(false) }
+        val latest = history.firstOrNull { it.optString("status") == "running" } ?: history.firstOrNull()
+        val running = history.any { it.optString("status") == "running" }
+        val tasks = remember(installed) { repository.localItems() }
+        fun key(item: JSONObject) = "${item.getString("pluginId")}:${item.getString("actionId")}"
+        val selected = tasks.filter { key(it) in checked }
+        val tabs = listOf("首页", "任务", "计划", "设置")
+        val icons = listOf(Icons.Default.Home, Icons.Default.List, Icons.Default.DateRange, Icons.Default.Settings)
+        LaunchedEffect(paired) { if (paired) repository.enableForegroundConnection() }
+        LaunchedEffect(running) { if (running) showLogs = true }
+
+        MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFA9CDAE)) else lightColorScheme(primary = Color(0xFF44654D), background = Color(0xFFFAF9F6))) {
+            Scaffold(topBar = { TopAppBar(title = { Text(if (page == 0) "AutoHub" else tabs[page]) }) }, bottomBar = {
+                NavigationBar {
+                    tabs.forEachIndexed { index, title -> NavigationBarItem(selected = page == index, onClick = { page = index }, icon = { Icon(icons[index], null) }, label = { Text(title) }) }
+                }
+            }) { padding ->
+                when (page) {
+                    0 -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item { Section("设备概览") { Text(android.os.Build.MODEL); Text(if (online) "已连接" else if (paired) "云端离线" else "未绑定") } }
+                        item { Section("资源") { Text("${installed.size} 个已安装插件"); installed.forEach { Text("${it.getString("name")} ${it.getString("version")}") } } }
+                        item { Section("控制器与权限") { Text("Android 本机 · Shizuku"); OutlinedButton(onClick = {
+                            runCatching { repository.maa.requestPermission() }.onFailure { repository.notice.value = it.message.orEmpty() }
+                        }) { Text("检查或授予权限") } } }
+                        item { Button(onClick = { page = 1 }, Modifier.fillMaxWidth()) { Text("进入任务") } }
+                        if (notice.isNotBlank()) item { Text(notice, color = MaterialTheme.colorScheme.error) }
+                    }
+                    1 -> Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Card(Modifier.fillMaxWidth().height(104.dp)) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(if (running) "测试应用正在执行" else "设备待命") } }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(!showLogs, { showLogs = false }, { Text("任务列表") })
+                            FilterChip(showLogs, { showLogs = true }, { Text("运行日志") })
+                        }
+                        if (showLogs) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (latest == null) Text("暂无运行记录") else {
+                                    val progress = latest.optInt("progress")
+                                    val events = latest.getJSONArray("events").objects()
+                                    val last = events.lastOrNull()
+                                    val lastTime = last?.optString("time").orEmpty()
+                                    val activeLog = latest.optString("status") == "running"
+                                    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                                    LaunchedEffect(activeLog) {
+                                        while (activeLog) {
+                                            now = System.currentTimeMillis()
+                                            delay(1000)
+                                        }
+                                    }
+                                    val elapsed = runCatching { (now - Instant.parse(lastTime).toEpochMilli()) / 1000 }.getOrDefault(0)
+                                    val total = latest.optJSONArray("items")?.length() ?: 0
+                                    val done = ceil(progress * total / 100.0).toInt()
+                                    Text("${runStatus(latest.optString("status"))} · 已完成 $done/$total 项任务")
+                                    LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+                                    if (last != null) {
+                                        Text(last.optString("message"), style = MaterialTheme.typography.bodyMedium)
+                                        Text("更新于 ${runTime(lastTime)}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (activeLog && elapsed >= 30) Text("已等待 $elapsed 秒，暂无新的执行阶段")
+                                    if (activeLog && paired && !online) Text("与管理端断开，日志将在重连后补传")
+                                    LazyColumn(Modifier.weight(1f)) { items(events.asReversed()) { event ->
+                                        ListItem(headlineContent = { Text(event.getString("message")) }, supportingContent = { Text(runTime(event.getString("time"))) })
+                                    } }
+                                }
+                            }
+                        } else LazyColumn(Modifier.weight(1f)) {
+                            if (tasks.isEmpty()) item { Text("暂无已安装的插件任务") }
+                            items(tasks, key = { key(it) }) { task ->
+                                val id = key(task)
+                                ListItem(headlineContent = { Text(task.getString("name")) }, supportingContent = { Text("${task.getString("pluginId")} · 执行 ${config[id] ?: 1} 次") },
+                                    leadingContent = { Checkbox(id in checked, { checked = if (it) checked + id else checked - id }, enabled = !running) },
+                                    trailingContent = { TextButton(onClick = { options = task }, enabled = !running) { Text("配置") } })
+                            }
+                        }
+                        if (notice.isNotBlank()) Text(notice)
+                        Button(onClick = {
+                            if (running) repository.stop() else scope.launch {
+                                val items = selected.map { JSONObject(it.toString()).put("configuration", JSONObject().put("count", config[key(it)] ?: 1)) }
+                                repository.startLocal(items)
+                                showLogs = true
+                            }
+                        }, modifier = Modifier.fillMaxWidth(), enabled = running || selected.isNotEmpty()) { Text(if (running) "停止执行" else "开始执行（${selected.size}）") }
+                    }
+                    2 -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { Button(enabled = selected.isNotEmpty(), onClick = { addPlan = true }) { Text("为所选任务新增计划") } }
+                        if (selected.isEmpty()) item { Text("先在任务页勾选计划要执行的任务。") }
+                        items(plans, key = { it.getString("id") }) { plan ->
+                            ListItem(headlineContent = { TextButton(onClick = { editingPlan = plan }) { Text(plan.getString("time")) } }, supportingContent = { Text("每天 · ${plan.getJSONArray("tasks").length()} 项任务") }, trailingContent = {
+                                Switch(plan.getBoolean("enabled"), onCheckedChange = { enabled -> scope.launch {
+                                    val updated = JSONObject(plan.toString()).put("enabled", enabled)
+                                    saveSchedule(this@MainActivity, repository, updated)
+                                } })
+                            })
+                        }
+                    }
+                    else -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item { Section("连接与托管") {
+                            Text(if (online) "已连接" else if (paired) "等待重连" else "未绑定")
+                            OutlinedTextField(address, { address = it }, label = { Text("服务地址") }, placeholder = { Text("192.168.1.10:8080") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(code, { code = it.filter { digit -> digit in '0'..'9' }.take(6) }, label = { Text("6 位配对码") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(name, { name = it }, label = { Text("设备名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Button(enabled = !busy && !paired && address.isNotBlank() && code.length == 6, onClick = {
+                                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+                                busy = true
+                                scope.launch {
+                                    runCatching { repository.pair(address.trim(), code, name) }.onFailure { repository.notice.value = it.message ?: "配对失败" }
+                                    busy = false
+                                }
+                            }) { Text("绑定设备") }
+                        } }
+                        item { Section("显示") { Row(verticalAlignment = Alignment.CenterVertically) { Text("深色主题", Modifier.weight(1f)); Switch(dark, { dark = it }) } } }
+                        if (notice.isNotBlank()) item { Text(notice, color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+            options?.let { task ->
+                val id = key(task)
+                var count by remember(id) { mutableStateOf((config[id] ?: 1).toString()) }
+                ModalBottomSheet(onDismissRequest = { options = null }) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(task.getString("name"), style = MaterialTheme.typography.titleLarge)
+                        OutlinedTextField(count, { count = it }, label = { Text("执行次数（1–5）") })
+                        Button(enabled = count.toIntOrNull()?.let { it in 1..5 } == true, onClick = { scope.launch { repository.saveCount(id, count.toInt()); options = null } }) { Text("保存参数") }
+                    }
+                }
+            }
+            if (addPlan || editingPlan != null) {
+                val previous = editingPlan
+                fun closeEditor() { addPlan = false; editingPlan = null }
+                var time by remember(previous) { mutableStateOf(previous?.getString("time") ?: "09:00") }
+                val valid = Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]").matches(time)
+                AlertDialog(onDismissRequest = ::closeEditor, title = { Text(if (previous == null) "新增计划" else "编辑计划") }, text = { OutlinedTextField(time, { time = it }, label = { Text("每天执行时间（HH:mm）") }) },
+                    confirmButton = { TextButton(enabled = valid, onClick = { scope.launch {
+                        val plan = if (previous != null) JSONObject(previous.toString()).put("time", time) else
+                            JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("time", time).put("enabled", true)
+                                .put("tasks", org.json.JSONArray(selected.map { JSONObject(it.toString()).put("configuration", JSONObject().put("count", config[key(it)] ?: 1)) }))
+                        saveSchedule(this@MainActivity, repository, plan)
+                        closeEditor()
+                    } }) { Text("保存") } }, dismissButton = { TextButton(onClick = ::closeEditor) { Text("取消") } })
+            }
+        }
+    }
+}
+
+private val runTimeFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+private fun runTime(value: String): String = runCatching { runTimeFormat.format(Instant.parse(value)) }.getOrDefault(value)
+
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(title, style = MaterialTheme.typography.titleMedium); content() } }
+}
+
+private fun runStatus(status: String) = when (status) { "running" -> "执行中"; "done" -> "已完成"; "stopped" -> "已停止"; "failed" -> "执行失败"; else -> "等待执行" }

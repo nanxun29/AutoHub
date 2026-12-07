@@ -1,0 +1,376 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path"
+	"slices"
+	"sort"
+	"strings"
+)
+
+func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
+	var graph Workflow
+	var assets workflowAssets
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return graph, assets, badRequest("无法读取已发布的 ZIP")
+	}
+	files := slices.Clone(archive.File)
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	locations := map[string]string{}
+	var incompatibilities []string
+	var expanded uint64
+	for _, file := range files {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		expanded += file.UncompressedSize64
+		if file.UncompressedSize64 > uint64(archiveFileLimit(file.Name)) || expanded > maxExpanded {
+			return graph, assets, badRequest(file.Name + "：文件超出大小限制")
+		}
+		reader, err := file.Open()
+		if err != nil {
+			return graph, assets, err
+		}
+		data, err := io.ReadAll(io.LimitReader(reader, archiveFileLimit(file.Name)+1))
+		reader.Close()
+		if err != nil || uint64(len(data)) != file.UncompressedSize64 {
+			return graph, assets, badRequest(file.Name + "：文件读取失败")
+		}
+		switch {
+		case file.Name == "plugin.json":
+			fields, err := workflowObject(data)
+			if err != nil {
+				return graph, assets, badRequest("plugin.json：" + err.Error())
+			}
+			if err := workflowFields(fields, "id", "name", "version", "description", "tasks"); err != nil {
+				return graph, assets, badRequest("plugin.json：" + err.Error())
+			}
+			var tasks []json.RawMessage
+			if err := json.Unmarshal(fields["tasks"], &tasks); err != nil {
+				return graph, assets, badRequest("plugin.json · tasks 无效")
+			}
+			for i, task := range tasks {
+				values, err := workflowObject(task)
+				if err == nil {
+					err = workflowFields(values, "id", "name", "entry")
+				}
+				if err != nil {
+					return graph, assets, badRequest(fmt.Sprintf("plugin.json · tasks[%d]：%s", i, err))
+				}
+			}
+			if err := json.Unmarshal(data, &graph.Manifest); err != nil {
+				return graph, assets, badRequest("plugin.json：字段格式无效")
+			}
+		case strings.HasPrefix(file.Name, "image/"):
+			image, err := decodeWorkflowImage(strings.TrimPrefix(file.Name, "image/"), data)
+			if err != nil {
+				return graph, assets, badRequest(file.Name + "：" + err.Error())
+			}
+			assets.Images = append(assets.Images, image)
+		case strings.HasPrefix(file.Name, "model/"):
+			kind, name, ok := modelArchivePath(file.Name)
+			if !ok || !validONNX(data) {
+				return graph, assets, badRequest(file.Name + "：ONNX 模型路径或内容无效")
+			}
+			assets.Models = append(assets.Models, WorkflowModel{Kind: kind, Name: name, Content: data, Size: int64(len(data))})
+		case strings.HasPrefix(file.Name, "pipeline/") && strings.HasSuffix(file.Name, ".json"):
+			if strings.EqualFold(path.Base(file.Name), "default_pipeline.json") {
+				return graph, assets, badRequest(file.Name + "：不支持全局 Pipeline 默认配置")
+			}
+			nodes, err := workflowObject(data)
+			if err != nil {
+				return graph, assets, badRequest(file.Name + "：" + err.Error())
+			}
+			for _, id := range sortedWorkflowKeys(nodes) {
+				location := file.Name + " · " + id
+				if previous := locations[id]; previous != "" {
+					return graph, assets, badRequest(location + "：节点重复，首次定义在 " + previous)
+				}
+				node, err := importNode(id, nodes[id])
+				if err != nil {
+					incompatibilities = append(incompatibilities, location+"："+err.Error())
+					continue
+				}
+				graph.Nodes = append(graph.Nodes, node)
+				locations[id] = location
+			}
+		default:
+			return graph, assets, badRequest(file.Name + "：文件类型不支持转换")
+		}
+	}
+	if len(incompatibilities) > 0 {
+		return graph, assets, badRequest(strings.Join(incompatibilities, "\n"))
+	}
+	if raw, ok := strings.CutPrefix(archive.Comment, workflowLabelsPrefix); ok {
+		labels := strings.Split(raw, "\n")
+		if len(labels) == len(graph.Nodes) && locationsAreGenerated(locations) {
+			for i := range graph.Nodes {
+				graph.Nodes[i].Label = labels[i]
+			}
+		}
+	}
+	resources := map[string]bool{}
+	for _, image := range assets.Images {
+		resources[image.Name] = true
+	}
+	for _, node := range graph.Nodes {
+		for _, edge := range []struct{ name, target string }{{"next", node.Next}, {"on_error", node.OnError}} {
+			if edge.target != "" && locations[edge.target] == "" {
+				return graph, assets, badRequest(fmt.Sprintf("%s · %s：找不到后继节点 %q", locations[node.ID], edge.name, edge.target))
+			}
+		}
+		if _, err := nodePipeline(node, resources, workflowModelNames(assets.Models)); err != nil {
+			return graph, assets, badRequest(locations[node.ID] + "：" + err.Error())
+		}
+	}
+	if _, err := compileWorkflow(graph, assets.Images, assets.Models...); err != nil {
+		return graph, assets, err
+	}
+	layoutWorkflow(&graph)
+	return graph, assets, nil
+}
+
+func locationsAreGenerated(locations map[string]string) bool {
+	for _, location := range locations {
+		if !strings.HasPrefix(location, "pipeline/workflow.json · ") {
+			return false
+		}
+	}
+	return true
+}
+
+func workflowObject(data []byte) (map[string]json.RawMessage, error) {
+	reader := json.NewDecoder(bytes.NewReader(data))
+	start, err := reader.Token()
+	if err != nil || start != json.Delim('{') {
+		return nil, fmt.Errorf("必须为 JSON 对象")
+	}
+	fields := map[string]json.RawMessage{}
+	for reader.More() {
+		token, err := reader.Token()
+		if err != nil {
+			return nil, fmt.Errorf("JSON 字段无效")
+		}
+		key, ok := token.(string)
+		if !ok {
+			return nil, fmt.Errorf("JSON 字段无效")
+		}
+		if _, exists := fields[key]; exists {
+			return nil, fmt.Errorf("重复字段 %q", key)
+		}
+		var value json.RawMessage
+		if err := reader.Decode(&value); err != nil {
+			return nil, fmt.Errorf("%s 格式无效", key)
+		}
+		fields[key] = value
+	}
+	if _, err := reader.Token(); err != nil {
+		return nil, fmt.Errorf("JSON 对象不完整")
+	}
+	if _, err := reader.Token(); err != io.EOF {
+		return nil, fmt.Errorf("JSON 对象后有额外内容")
+	}
+	return fields, nil
+}
+
+func sortedWorkflowKeys(fields map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func workflowFields(fields map[string]json.RawMessage, allowed ...string) error {
+	var unsupported []string
+	for _, key := range sortedWorkflowKeys(fields) {
+		if !slices.Contains(allowed, key) {
+			unsupported = append(unsupported, fmt.Sprintf("%q", key))
+		}
+		if bytes.Equal(fields[key], []byte("null")) {
+			return fmt.Errorf("%s：不支持 null", key)
+		}
+	}
+	if len(unsupported) > 0 {
+		return fmt.Errorf("不支持字段 %s", strings.Join(unsupported, "、"))
+	}
+	return nil
+}
+
+func importNode(id string, data []byte) (WorkflowNode, error) {
+	return readPipelineNode(id, data, false)
+}
+
+func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, error) {
+	node := WorkflowNode{ID: id, Label: id, Recognition: "DirectHit", Action: "DoNothing"}
+	fields, err := workflowObject(data)
+	if err != nil {
+		return node, err
+	}
+	read := func(name string, dst any) error {
+		if value, exists := fields[name]; exists && (bytes.Equal(value, []byte("null")) || json.Unmarshal(value, dst) != nil) {
+			return fmt.Errorf("%s：字段格式不支持", name)
+		}
+		return nil
+	}
+	recoFields, err := importRecognition(fields, &node, 0, incomplete)
+	if err != nil {
+		return node, err
+	}
+	if err := read("action", &node.Action); err != nil {
+		return node, err
+	}
+	params := map[string]any{"timeout": &node.Timeout}
+	allowed := append(recoFields, "action", "next", "on_error")
+	switch node.Action {
+	case "DoNothing", "":
+		node.Action = "DoNothing"
+	case "Click":
+		allowed = append(allowed, "target")
+	case "LongPress":
+		allowed = append(allowed, "target")
+		params["duration"] = &node.Duration
+	case "Swipe":
+		params["begin"], params["end"], params["duration"] = &node.Begin, &node.End, &node.Duration
+	case "StartApp", "StopApp":
+		params["package"] = &node.Package
+	case "ClickKey":
+		allowed = append(allowed, "key")
+	case "InputText":
+		params["input_text"] = &node.InputText
+	case "MultiSwipe":
+		allowed = append(allowed, "swipes")
+	case "StopTask":
+	default:
+		return node, fmt.Errorf("action：不支持 %q", node.Action)
+	}
+	for _, name := range sortedWorkflowKeys(fields) {
+		if dst, exists := params[name]; exists {
+			if err := read(name, dst); err != nil {
+				return node, err
+			}
+		}
+	}
+	for name := range params {
+		allowed = append(allowed, name)
+	}
+	if err := workflowFields(fields, allowed...); err != nil {
+		return node, err
+	}
+	if value, exists := fields["key"]; exists {
+		var code int
+		if json.Unmarshal(value, &code) == nil {
+			node.KeyCodes = []int{code}
+		} else if err := read("key", &node.KeyCodes); err != nil {
+			return node, err
+		}
+	}
+	if value, exists := fields["swipes"]; exists {
+		var err error
+		node.Swipes, err = importSwipes(value, incomplete)
+		if err != nil {
+			return node, err
+		}
+	}
+	if value, exists := fields["target"]; exists && !bytes.Equal(value, []byte("true")) {
+		if err := read("target", &node.Target); err != nil {
+			return node, err
+		}
+		if !incomplete && !coordinate(node.Target) {
+			return node, fmt.Errorf("target：只支持固定坐标 [X, Y]")
+		}
+	}
+	for _, item := range []struct {
+		key string
+		dst *string
+	}{{"next", &node.Next}, {"on_error", &node.OnError}} {
+		value, exists := fields[item.key]
+		if !exists {
+			continue
+		}
+		if json.Unmarshal(value, item.dst) != nil {
+			var list []string
+			if json.Unmarshal(value, &list) != nil || len(list) > 1 {
+				return node, fmt.Errorf("%s：只支持单个值", item.key)
+			}
+			if len(list) == 0 {
+				continue
+			}
+			*item.dst = list[0]
+		}
+		if *item.dst == "" {
+			return node, fmt.Errorf("%s：空名称无效", item.key)
+		}
+		if strings.ContainsAny(*item.dst, "[]") {
+			return node, fmt.Errorf("%s：不支持流程指令 %q", item.key, *item.dst)
+		}
+	}
+	return node, nil
+}
+
+func importSwipes(raw json.RawMessage, incomplete bool) ([]WorkflowSwipe, error) {
+	var list []json.RawMessage
+	if err := json.Unmarshal(raw, &list); err != nil || (!incomplete && len(list) == 0) || len(list) > 16 {
+		return nil, fmt.Errorf("swipes：须包含 1 至 16 条轨迹")
+	}
+	swipes := make([]WorkflowSwipe, len(list))
+	for i, item := range list {
+		fields, err := workflowObject(item)
+		if err == nil {
+			err = workflowFields(fields, "begin", "end", "starting", "duration")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("swipes[%d]：%w", i, err)
+		}
+		for _, key := range []string{"begin", "end"} {
+			if _, exists := fields[key]; incomplete && !exists {
+				continue
+			}
+			var pair []*int
+			if err := json.Unmarshal(fields[key], &pair); err != nil || len(pair) != 2 || pair[0] == nil || pair[1] == nil {
+				return nil, fmt.Errorf("swipes[%d] · %s：只支持固定坐标 [X, Y]", i, key)
+			}
+		}
+		for _, key := range []string{"starting", "duration"} {
+			if value, exists := fields[key]; exists && json.Unmarshal(value, new(int)) != nil {
+				return nil, fmt.Errorf("swipes[%d] · %s：只支持单个整数", i, key)
+			}
+		}
+		if err := json.Unmarshal(item, &swipes[i]); err != nil {
+			return nil, fmt.Errorf("swipes[%d]：轨迹格式无效", i)
+		}
+	}
+	return swipes, nil
+}
+
+func layoutWorkflow(graph *Workflow) {
+	indices := map[string]int{}
+	for i, node := range graph.Nodes {
+		indices[node.ID] = i
+	}
+	rows, placed := map[int]int{}, map[string]bool{}
+	var place func(string, int)
+	place = func(id string, depth int) {
+		if id == "" || placed[id] {
+			return
+		}
+		placed[id] = true
+		node := &graph.Nodes[indices[id]]
+		node.X, node.Y = float64(depth*245), float64(rows[depth]*140)
+		rows[depth]++
+		place(node.Next, depth+1)
+		place(node.OnError, depth+1)
+	}
+	for _, task := range graph.Manifest.Tasks {
+		place(task.Entry, 0)
+	}
+	for _, node := range graph.Nodes {
+		place(node.ID, 0)
+	}
+}

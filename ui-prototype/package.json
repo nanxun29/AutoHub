@@ -1,0 +1,41 @@
+{
+  "name": "autohub-ui-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "max dev --host 127.0.0.1 --port 8000",
+    "build": "max build",
+    "build:app": "node scripts/build-app.cjs",
+    "preview": "max preview --host 127.0.0.1 --port 8000",
+    "typecheck": "max setup && tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@ant-design/plots": "2.6.8",
+    "@ant-design/pro-components": "3.1.14-2",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lint": "^6.9.8",
+    "@uiw/react-codemirror": "^4.25.14",
+    "@umijs/max": "4.7.27",
+    "@xyflow/react": "12.10.0",
+    "@xyflow/system": "0.0.74",
+    "antd": "6.6.7",
+    "jsonc-parser": "^3.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "~5.9.3"
+  },
+  "overrides": {
+    "@umijs/plugins": {
+      "@ant-design/pro-components": "$@ant-design/pro-components"
+    }
+  }
+}

@@ -1,0 +1,222 @@
+import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons';
+import { Button, Card, Flex, Form, Input, InputNumber, Select, Space, Switch } from 'antd';
+import type { ReactNode } from 'react';
+
+export const recognitionLabels = {
+  DirectHit: '直接命中', ColorMatch: '颜色识别', TemplateMatch: '图片模板匹配', OCR: '文字识别',
+  FeatureMatch: '特征匹配', NeuralNetworkClassify: '神经网络分类', NeuralNetworkDetect: '神经网络检测',
+  And: '全部满足', Or: '任一满足', Custom: '自定义识别',
+};
+
+export type Recognition = keyof typeof recognitionLabels;
+export type ModelKind = 'classify' | 'detect';
+export type WorkflowModel = { kind: ModelKind; name: string; size: number };
+export type RecognitionSpec = {
+  recognition: Recognition;
+  lower?: number[];
+  upper?: number[];
+  count?: number;
+  connected?: boolean;
+  template?: string;
+  templates?: string[];
+  threshold?: number;
+  roi?: number[];
+  roiReference?: string;
+  inverse?: boolean;
+  detector?: string;
+  ratio?: number;
+  expected?: (string | number)[];
+  regex?: boolean;
+  model?: string;
+  labels?: string[];
+  conditions?: Condition[];
+  boxIndex?: number;
+  customRecognition?: string;
+};
+type Condition = { node?: string; alias?: string; inline?: RecognitionSpec };
+type Option = { value: string; label: string };
+
+export function modelKind(type: Recognition): ModelKind | undefined {
+  if (type === 'NeuralNetworkClassify') return 'classify';
+  if (type === 'NeuralNetworkDetect') return 'detect';
+  return undefined;
+}
+
+export function templatesFor(spec: RecognitionSpec): string[] {
+  if (spec.recognition !== 'TemplateMatch' && spec.recognition !== 'FeatureMatch') return [];
+  return spec.templates?.length ? spec.templates : spec.template ? [spec.template] : [];
+}
+
+export function usesRecognition(spec: RecognitionSpec, match: (value: RecognitionSpec) => boolean,
+  lookup: (id: string) => RecognitionSpec | undefined, visited = new Set<string>()): boolean {
+  if (match(spec)) return true;
+  if (spec.recognition !== 'And' && spec.recognition !== 'Or') return false;
+  return (spec.conditions ?? []).some(({ inline, node }) => {
+    if (inline) return usesRecognition(inline, match, lookup, visited);
+    if (!node || visited.has(node)) return false;
+    visited.add(node);
+    const reference = lookup(node);
+    return !!reference && usesRecognition(reference, match, lookup, visited);
+  });
+}
+
+export function Field({ label, children }: { label: string; children: ReactNode }) {
+  return <Form.Item label={label}>{children}</Form.Item>;
+}
+
+export function VectorInputs({ value, labels, max = 32767, onChange }: {
+  value?: number[]; labels: string[]; max?: number; onChange: (values?: number[]) => void;
+}) {
+  return <Space.Compact block>{labels.map((label, index) => {
+    const part = value?.[index] ?? -1;
+    return <InputNumber key={label} aria-label={label} placeholder={label} min={0} max={max} precision={0}
+      style={{ width: `${100 / labels.length}%` }} value={part >= 0 ? part : null}
+      onChange={(raw) => {
+        const values = labels.map((_, i) => i === index ? raw ?? -1 : value?.[i] ?? -1);
+        onChange(values.every((coordinate) => coordinate === -1) ? undefined : values);
+      }} />;
+  })}</Space.Compact>;
+}
+
+type Choice = string | number;
+
+function Values({ label, values, numeric, update }: {
+  label: string; values: Choice[]; numeric?: boolean; update: (values: Choice[]) => void;
+}) {
+  function replace(index: number, value: Choice) {
+    update(values.map((current, i) => i === index ? value : current));
+  }
+  return <Field label={label}>
+    <Flex vertical gap="small">
+      {values.map((value, index) => <Space.Compact block key={index}>
+        {typeof value === 'number'
+          ? <InputNumber aria-label={`${label} ${index + 1}（编号）`} min={0} max={2147483647} precision={0}
+            value={value < 0 ? null : value} onChange={(next) => replace(index, next ?? -1)} style={{ width: '100%' }} />
+          : <Input aria-label={`${label} ${index + 1}`} value={value} onChange={(event) => replace(index, event.target.value)} />}
+        <Button aria-label={`删除${label} ${index + 1}`} icon={<DeleteOutlined />} onClick={() => update(values.filter((_, i) => i !== index))} />
+      </Space.Compact>)}
+      <Space wrap>
+        <Button size="small" icon={<PlusOutlined />} onClick={() => update([...values, ''])}>{numeric ? '添加名称' : `添加${label}`}</Button>
+        {numeric && <Button size="small" onClick={() => update([...values, 0])}>添加编号</Button>}
+      </Space>
+    </Flex>
+  </Field>;
+}
+
+const regionLabels = ['区域 X', '区域 Y', '区域宽', '区域高'];
+const algorithmOptions = (Object.keys(recognitionLabels) as Recognition[]).map((value) => ({ value, label: recognitionLabels[value] }));
+const confidence = (label: string, placeholder: string, value: number | undefined, change: (value?: number) => void) =>
+  <Field label={label}><InputNumber aria-label={label} min={0} max={1} step={0.05} placeholder={placeholder}
+    value={value ?? null} onChange={(next) => change(next ?? undefined)} /></Field>;
+
+type Props = {
+  spec: RecognitionSpec;
+  update: (patch: Partial<RecognitionSpec>) => void;
+  images: Option[];
+  models: WorkflowModel[];
+  nodes: Option[];
+  depth?: number;
+};
+
+export function RecognitionFields({ spec, update, images, models, nodes, depth = 0 }: Props) {
+  const type = spec.recognition;
+  const kind = modelKind(type);
+  const conditions = spec.conditions ?? [];
+  const regionMode = spec.roiReference !== undefined ? 'reference' : spec.roi ? 'rectangle' : 'all';
+
+  function updateCondition(index: number, condition: Condition) {
+    update({ conditions: conditions.map((current, i) => index === i ? condition : current) });
+  }
+
+  function dropCondition(index: number) {
+    const box = spec.boxIndex;
+    update({
+      conditions: conditions.filter((_, i) => i !== index),
+      boxIndex: box === undefined || box === index ? undefined : box > index ? box - 1 : box,
+    });
+  }
+
+  function moveCondition(index: number, delta: number) {
+    const target = index + delta;
+    const reordered = [...conditions];
+    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
+    const box = spec.boxIndex;
+    update({ conditions: reordered, boxIndex: box === index ? target : box === target ? index : box });
+  }
+
+  return <>
+    <Field label="识别方式"><Select aria-label="识别方式" value={type}
+      options={algorithmOptions.filter(({ value }) => depth < 16 || (value !== 'And' && value !== 'Or'))}
+      onChange={(recognition) => update(recognition === 'Custom' ? { recognition, customRecognition: 'CheckIsAndroid' } : { recognition })} /></Field>
+    {(type !== 'DirectHit' || regionMode !== 'all') && <>
+      <Field label="识别区域"><Select aria-label="识别区域" value={regionMode} options={[
+        { value: 'all', label: '全屏' }, { value: 'rectangle', label: '固定区域' }, { value: 'reference', label: '引用识别位置' },
+      ]} onChange={(mode) => update({
+        roi: mode === 'rectangle' ? [0, 0, 0, 0] : undefined, roiReference: mode === 'reference' ? '' : undefined,
+      })} /></Field>
+      {regionMode === 'rectangle' && <Field label="固定区域坐标">
+        <Flex gap="small" wrap>{regionLabels.map((label, index) => <InputNumber key={label} aria-label={label} placeholder={label} precision={0}
+          value={spec.roi?.[index] ?? 0} style={{ width: '46%' }}
+          onChange={(value) => update({ roi: regionLabels.map((_, i) => i === index ? value ?? 0 : spec.roi?.[i] ?? 0) })} />)}</Flex>
+      </Field>}
+      {regionMode === 'reference' && <Field label="节点标识或前置条件别名"><Input aria-label="引用识别位置" value={spec.roiReference ?? ''}
+        onChange={(event) => update({ roiReference: event.target.value })} /></Field>}
+    </>}
+    {type !== 'DirectHit' && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
+    {type === 'ColorMatch' && <>
+      <Field label="RGB 下限"><VectorInputs value={spec.lower} labels={['下限 R', '下限 G', '下限 B']} max={255} onChange={(lower) => update({ lower })} /></Field>
+      <Field label="RGB 上限"><VectorInputs value={spec.upper} labels={['上限 R', '上限 G', '上限 B']} max={255} onChange={(upper) => update({ upper })} /></Field>
+      <Field label="最少像素数"><InputNumber aria-label="最少像素数" placeholder="默认 1" min={0} precision={0} value={spec.count ?? null} onChange={(count) => update({ count: count ?? undefined })} /></Field>
+      <Field label="仅计算连通像素"><Switch aria-label="仅计算连通像素" checked={!!spec.connected} onChange={(connected) => update({ connected })} /></Field>
+    </>}
+    {(type === 'TemplateMatch' || type === 'FeatureMatch') && <Field label="模板 PNG"><Select aria-label="模板 PNG" mode="multiple" placeholder="选择已上传的 PNG"
+      options={images} value={templatesFor(spec)} onChange={(templates) => update({ templates, template: undefined })} /></Field>}
+    {type === 'TemplateMatch' && confidence('匹配阈值', '默认 0.7', spec.threshold, (threshold) => update({ threshold }))}
+    {type === 'FeatureMatch' && <>
+      <Field label="特征检测器"><Select aria-label="特征检测器" placeholder="默认 SIFT" allowClear value={spec.detector}
+        options={['SIFT', 'KAZE', 'AKAZE', 'BRISK', 'ORB'].map((value) => ({ value, label: value }))} onChange={(detector) => update({ detector })} /></Field>
+      <Field label="最少匹配点数"><InputNumber aria-label="最少匹配点数" placeholder="默认 4" min={0} precision={0}
+        value={spec.count ?? null} onChange={(count) => update({ count: count ?? undefined })} /></Field>
+      {confidence('匹配比例', '默认 0.6', spec.ratio, (ratio) => update({ ratio }))}
+    </>}
+    {type === 'OCR' && <>
+      <Field label="按正则匹配"><Switch aria-label="按正则匹配" checked={!!spec.regex} onChange={(regex) => update({ regex })} /></Field>
+      <Values label="预期文字" values={spec.expected ?? []} update={(expected) => update({ expected })} />
+      {confidence('文字置信度', '默认 0.3', spec.threshold, (threshold) => update({ threshold }))}
+    </>}
+    {kind && <>
+      <Field label="ONNX 模型"><Select aria-label="ONNX 模型" placeholder="在资源面板上传模型" value={spec.model}
+        options={models.filter((model) => model.kind === kind).map(({ name }) => ({ value: name, label: name }))}
+        onChange={(model) => update({ model })} /></Field>
+      <Values label="预期类别" numeric values={spec.expected ?? []} update={(expected) => update({ expected })} />
+      <Values label="标签" values={spec.labels ?? []} update={(labels) => update({ labels: labels.map(String) })} />
+      {kind === 'detect' && confidence('检测置信度', '默认 0.3', spec.threshold, (threshold) => update({ threshold }))}
+    </>}
+    {type === 'Custom' && <Field label="内置识别"><Select aria-label="内置识别"
+      options={[{ value: 'CheckIsAndroid', label: '当前是 Android' }]} value={spec.customRecognition}
+      onChange={(customRecognition) => update({ customRecognition })} /></Field>}
+    {(type === 'And' || type === 'Or') && <Flex vertical gap="small">
+      {conditions.map((condition, index) => <Card key={index} size="small" title={`条件 ${index + 1}`} extra={
+        <Space size={0}>
+          <Button type="text" size="small" aria-label={`上移条件 ${index + 1}`} icon={<ArrowUpOutlined />} disabled={index === 0} onClick={() => moveCondition(index, -1)} />
+          <Button type="text" size="small" aria-label={`下移条件 ${index + 1}`} icon={<ArrowDownOutlined />} disabled={index + 1 === conditions.length} onClick={() => moveCondition(index, 1)} />
+          <Button type="text" size="small" aria-label={`删除条件 ${index + 1}`} icon={<DeleteOutlined />} onClick={() => dropCondition(index)} />
+        </Space>}>
+        {condition.inline ? <>
+          <Field label="条件别名"><Input aria-label={`条件 ${index + 1} 别名`} value={condition.alias ?? ''}
+            onChange={(event) => updateCondition(index, { ...condition, alias: event.target.value || undefined })} /></Field>
+          <RecognitionFields spec={condition.inline} update={(patch) => updateCondition(index, { ...condition, inline: { ...condition.inline!, ...patch } })}
+            images={images} models={models} nodes={nodes} depth={depth + 1} />
+        </> : <Field label="引用节点"><Select aria-label={`条件 ${index + 1} 引用节点`} placeholder="选择节点"
+          value={condition.node || undefined} options={nodes} onChange={(node) => updateCondition(index, { node })} /></Field>}
+      </Card>)}
+      <Space wrap>
+        <Button size="small" icon={<PlusOutlined />} onClick={() => update({ conditions: [...conditions, { inline: { recognition: 'OCR' } }] })}>添加识别条件</Button>
+        <Button size="small" onClick={() => update({ conditions: [...conditions, { node: '' }] })}>引用节点</Button>
+      </Space>
+      {type === 'And' && conditions.length > 0 && <Field label="动作位置来源"><Select aria-label="动作位置来源"
+        value={spec.boxIndex ?? 0} options={conditions.map((condition, i) => ({ value: i, label: condition.alias || `条件 ${i + 1}` }))}
+        onChange={(boxIndex) => update({ boxIndex })} /></Field>}
+    </Flex>}
+  </>;
+}

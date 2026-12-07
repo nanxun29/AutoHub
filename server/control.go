@@ -1,0 +1,317 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type badRequest string
+
+func (e badRequest) Error() string { return string(e) }
+func report(c *gin.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	var invalid badRequest
+	var conflict workflowConflict
+	switch {
+	case errors.As(err, &conflict):
+		fail(c, 409, conflict.Error())
+	case errors.As(err, &invalid):
+		fail(c, 400, invalid.Error())
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		fail(c, 404, "记录不存在")
+	case errors.Is(err, gorm.ErrDuplicatedKey):
+		fail(c, 409, "操作冲突，请刷新后重试")
+	default:
+		internal(c, err)
+	}
+	return true
+}
+
+func httpMax(c *gin.Context, limit int64) io.ReadCloser {
+	return http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+}
+func bind(c *gin.Context, value any) bool {
+	c.Request.Body = httpMax(c, 256<<10)
+	if c.ShouldBindJSON(value) != nil {
+		fail(c, 400, "请求参数无效")
+		return false
+	}
+	return true
+}
+
+func (s *server) workspace(c *gin.Context) {
+	devices, plugins, versions, tasks, runs := []Device{}, []Plugin{}, []Version{}, []Task{}, []Run{}
+	for _, query := range []struct {
+		into any
+		db   *gorm.DB
+	}{
+		{&devices, s.db.Where("revoked = false").Order("name")}, {&plugins, s.db.Order("updated_at DESC")},
+		{&versions, s.db.Omit("archive").Order("created_at DESC")}, {&tasks, s.db.Order("position")},
+		{&runs, s.db.Order("created_at DESC").Limit(100)},
+	} {
+		if report(c, query.db.Find(query.into).Error) {
+			return
+		}
+	}
+	onlineDrafts := []string{}
+	if report(c, s.db.Model(&WorkflowDraft{}).Pluck("plugin_id", &onlineDrafts).Error) {
+		return
+	}
+	c.JSON(200, gin.H{"devices": devices, "plugins": plugins, "versions": versions, "tasks": tasks, "runs": runs, "workflowIds": onlineDrafts})
+}
+
+var pairingCodePattern = regexp.MustCompile(`^[0-9]{6}$`)
+
+func (s *server) createPairingCode(c *gin.Context) {
+	expires := time.Now().Add(5 * time.Minute)
+	for range 8 {
+		number, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+		if report(c, err) {
+			return
+		}
+		code := fmt.Sprintf("%06d", number.Int64())
+		result := s.db.WithContext(c.Request.Context()).Exec(`
+			INSERT INTO pairing_codes (hash, expires_at) VALUES (?, ?)
+			ON CONFLICT (hash) DO UPDATE SET expires_at = EXCLUDED.expires_at
+			WHERE pairing_codes.expires_at <= now()`, digest(code), expires)
+		if report(c, result.Error) {
+			return
+		}
+		if result.RowsAffected == 1 {
+			c.JSON(201, gin.H{"code": code, "expiresAt": expires})
+			return
+		}
+	}
+	fail(c, 503, "暂时无法生成配对码，请重试")
+}
+
+func (s *server) pairDevice(c *gin.Context) {
+	var input struct {
+		Code string `json:"code"`
+		Name string `json:"name"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	input.Code = strings.TrimSpace(input.Code)
+	if !pairingCodePattern.MatchString(input.Code) || input.Name == "" || len(input.Name) > 240 {
+		fail(c, 400, "请输入 6 位数字配对码和设备名称")
+		return
+	}
+	secret := randomID() + randomID()
+	device := Device{ID: randomID(), Name: input.Name, TokenHash: digest(secret), LastSeen: time.Now(), Installed: JSON(`{}`)}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Where("hash = ? AND expires_at > now()", digest(input.Code)).Delete(&PairingCode{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return badRequest("配对码已使用或已过期")
+		}
+		return tx.Create(&device).Error
+	})
+	if report(c, err) {
+		return
+	}
+	c.JSON(201, gin.H{"deviceId": device.ID, "token": secret})
+}
+
+func available(device Device) bool {
+	return !device.Revoked && time.Since(device.LastSeen) < 18*time.Second
+}
+
+func (s *server) install(c *gin.Context) {
+	var input struct {
+		ID      string `json:"pluginId"`
+		Version string `json:"version"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var device Device
+		if err := tx.First(&device, "id = ? AND revoked = false", c.Param("device")).Error; err != nil {
+			return err
+		}
+		if !available(device) {
+			return badRequest("设备离线")
+		}
+		var version Version
+		if err := tx.Omit("archive").First(&version, "plugin_id = ? AND version = ?", input.ID, input.Version).Error; err != nil {
+			return err
+		}
+		return tx.Create(&Command{ID: randomID(), DeviceID: device.ID, Kind: "install", Payload: encoded(input)}).Error
+	})
+	if !report(c, err) {
+		c.Status(202)
+	}
+}
+
+func deviceItem(tx *gorm.DB, device Device, task Task) (Item, error) {
+	var installed map[string]string
+	if err := json.Unmarshal(device.Installed, &installed); err != nil {
+		return Item{}, err
+	}
+	version := installed[task.PluginID]
+	if version == "" {
+		return Item{}, badRequest("设备未安装任务所属插件")
+	}
+	var plugin Version
+	if err := tx.Omit("archive").First(&plugin, "plugin_id = ? AND version = ?", task.PluginID, version).Error; err != nil {
+		return Item{}, err
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(plugin.Manifest, &manifest); err != nil {
+		return Item{}, err
+	}
+	var configuration Configuration
+	if err := json.Unmarshal(task.Configuration, &configuration); err != nil {
+		return Item{}, err
+	}
+	for _, action := range manifest.Tasks {
+		if action.ID == task.ActionID {
+			return Item{task.ID, task.Name, task.PluginID, version, action.ID, action.Entry, configuration}, nil
+		}
+	}
+	return Item{}, badRequest("已安装版本未提供此任务")
+}
+
+func (s *server) saveTask(c *gin.Context) {
+	var input struct {
+		DeviceID      string        `json:"deviceId"`
+		PluginID      string        `json:"pluginId"`
+		ActionID      string        `json:"actionId"`
+		Name          string        `json:"name"`
+		Configuration Configuration `json:"configuration"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || len(input.Name) > 240 || input.Configuration.Count < 1 || input.Configuration.Count > 5 {
+		fail(c, 400, "请填写任务名称，执行次数须为 1 至 5")
+		return
+	}
+	id := c.Param("id")
+	task := Task{ID: id, DeviceID: input.DeviceID, Name: input.Name, PluginID: input.PluginID, ActionID: input.ActionID, Configuration: encoded(input.Configuration)}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var device Device
+		if err := tx.First(&device, "id = ? AND revoked = false", input.DeviceID).Error; err != nil {
+			return err
+		}
+		if _, err := deviceItem(tx, device, task); err != nil {
+			return err
+		}
+		if id == "" {
+			task.ID = randomID()
+			return tx.Create(&task).Error
+		}
+		result := tx.Model(&Task{}).Where("id = ?", id).Select("DeviceID", "PluginID", "ActionID", "Name", "Configuration").Updates(task)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.First(&task, "id = ?", id).Error
+	})
+	if !report(c, err) {
+		c.JSON(200, task)
+	}
+}
+
+func (s *server) deleteTask(c *gin.Context) {
+	result := s.db.Where("id = ?", c.Param("id")).Delete(&Task{})
+	if report(c, result.Error) {
+		return
+	}
+	if result.RowsAffected == 0 {
+		fail(c, 404, "任务不存在")
+		return
+	}
+	c.Status(204)
+}
+
+func (s *server) startRun(c *gin.Context) {
+	var request struct {
+		DeviceID string   `json:"deviceId"`
+		TaskIDs  []string `json:"taskIds"`
+	}
+	if !bind(c, &request) {
+		return
+	}
+	if len(request.TaskIDs) == 0 || len(request.TaskIDs) > 50 {
+		fail(c, 400, "请选择 1 至 50 项任务")
+		return
+	}
+	run := Run{ID: randomID(), DeviceID: request.DeviceID, Source: "web", Status: "queued"}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var device Device
+		if err := tx.First(&device, "id = ? AND revoked = false", request.DeviceID).Error; err != nil {
+			return err
+		}
+		if !available(device) {
+			return badRequest("设备离线")
+		}
+		var tasks []Task
+		if err := tx.Where("device_id = ? AND id IN ?", request.DeviceID, request.TaskIDs).Order("position").Find(&tasks).Error; err != nil {
+			return err
+		}
+		if len(tasks) != len(request.TaskIDs) {
+			return badRequest("选中的任务已变更，请刷新任务列表")
+		}
+		items := make([]Item, 0, len(tasks))
+		for _, task := range tasks {
+			item, err := deviceItem(tx, device, task)
+			if err != nil {
+				return err
+			}
+			items = append(items, item)
+		}
+		run.Items = encoded(items)
+		if err := tx.Create(&run).Error; err != nil {
+			return err
+		}
+		return tx.Create(&Command{ID: run.ID, DeviceID: device.ID, Kind: "run", Payload: encoded(run)}).Error
+	})
+	if !report(c, err) {
+		c.JSON(202, run)
+	}
+}
+
+func (s *server) stopRun(c *gin.Context) {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var run Run
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", c.Param("id")).Error; err != nil {
+			return err
+		}
+		if run.Status == "stopping" {
+			return nil
+		}
+		if run.Status != "queued" && run.Status != "running" {
+			return badRequest("任务已结束")
+		}
+		if err := tx.Model(&run).Update("status", "stopping").Error; err != nil {
+			return err
+		}
+		return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
+	})
+	if !report(c, err) {
+		c.Status(202)
+	}
+}

@@ -1,0 +1,227 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type deviceMessage struct {
+	Kind      string            `json:"kind"`
+	ID        string            `json:"id"`
+	Installed map[string]string `json:"installed"`
+}
+
+func (s *server) socket(c *gin.Context) {
+	id := c.GetString("device")
+	upgrader := websocket.Upgrader{}
+	connection, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		return
+	}
+	defer connection.Close()
+	connection.SetReadLimit(64 << 10)
+	_ = connection.SetReadDeadline(time.Now().Add(25 * time.Second))
+	connection.SetPongHandler(func(string) error { return connection.SetReadDeadline(time.Now().Add(25 * time.Second)) })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			var message deviceMessage
+			if err := connection.ReadJSON(&message); err != nil {
+				return
+			}
+			switch message.Kind {
+			case "ack":
+				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND acknowledged_at IS NULL", message.ID, id).Update("acknowledged_at", time.Now()).Error; err != nil {
+					return
+				}
+			case "inventory":
+				if len(message.Installed) > 250 {
+					return
+				}
+				for key, version := range message.Installed {
+					if !identifier.MatchString(key) || !versionPattern.MatchString(version) {
+						return
+					}
+				}
+				if err := s.db.Model(&Device{}).Where("id = ? AND revoked = false", id).Update("installed", encoded(message.Installed)).Error; err != nil {
+					return
+				}
+			}
+		}
+	}()
+	commands := time.NewTicker(time.Second)
+	defer commands.Stop()
+	heartbeat := time.NewTicker(6 * time.Second)
+	defer heartbeat.Stop()
+	refresh := func() bool {
+		result := s.db.Model(&Device{}).Where("id = ? AND revoked = false", id).Update("last_seen", time.Now())
+		return result.Error == nil && result.RowsAffected == 1
+	}
+	if !refresh() {
+		return
+	}
+	for {
+		select {
+		case <-done:
+			return
+		case <-c.Request.Context().Done():
+			return
+		case <-heartbeat.C:
+			if !refresh() || connection.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
+				return
+			}
+		case <-commands.C:
+			var pending []Command
+			if s.db.Where("device_id = ? AND acknowledged_at IS NULL", id).Order("created_at, id").Limit(64).Find(&pending).Error != nil {
+				return
+			}
+			for _, command := range pending {
+				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+				if connection.WriteJSON(command) != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+type eventInput struct {
+	RunID  string `json:"runId"`
+	Items  []Item `json:"items"`
+	Events []struct {
+		Sequence    int       `json:"sequence"`
+		Status      string    `json:"status"`
+		CurrentItem int       `json:"currentItem"`
+		Progress    int       `json:"progress"`
+		Message     string    `json:"message"`
+		Time        time.Time `json:"time"`
+	} `json:"events"`
+}
+
+func terminal(status string) bool {
+	return status == "done" || status == "failed" || status == "stopped"
+}
+
+func (s *server) receiveEvents(c *gin.Context) {
+	var input eventInput
+	if !bind(c, &input) {
+		return
+	}
+	if len(input.RunID) != 32 || len(input.Events) == 0 || len(input.Events) > 100 {
+		fail(c, 400, "运行记录无效")
+		return
+	}
+	device := c.GetString("device")
+	last := 0
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var run Run
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", input.RunID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) && len(input.Items) > 0 && len(input.Items) <= 50 && input.Events[0].Sequence == 1 {
+			run = Run{ID: input.RunID, DeviceID: device, Source: "android", Items: encoded(input.Items), Status: "queued"}
+			err = tx.Create(&run).Error
+		}
+		if err != nil {
+			return err
+		}
+		if run.DeviceID != device {
+			return gorm.ErrRecordNotFound
+		}
+		var items []Item
+		if err := json.Unmarshal(run.Items, &items); err != nil {
+			return err
+		}
+		if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&last).Error; err != nil {
+			return err
+		}
+		changed := false
+		for _, event := range input.Events {
+			if event.Sequence > 0 && event.Sequence <= last {
+				continue
+			}
+			if event.Sequence != last+1 || terminal(run.Status) || (event.Status != "running" && !terminal(event.Status)) ||
+				event.CurrentItem < run.CurrentItem || event.CurrentItem > len(items) || event.Progress < run.Progress || event.Progress > 100 || len(event.Message) > 4000 || strings.TrimSpace(event.Message) == "" {
+				return badRequest("运行事件顺序或状态无效")
+			}
+			if event.Time.IsZero() {
+				event.Time = time.Now()
+			}
+			last = event.Sequence
+			entry := RunEvent{DeviceID: device, RunID: run.ID, Sequence: last, Status: event.Status, CurrentItem: event.CurrentItem, Progress: event.Progress, Message: event.Message, CreatedAt: event.Time}
+			// The lock orders stream IDs by commit as well as by insertion, so SSE cursors cannot skip a concurrent commit.
+			if !changed {
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Create(&entry).Error; err != nil {
+				return err
+			}
+			changed = true
+			if run.Status != "stopping" || terminal(event.Status) {
+				run.Status = event.Status
+			}
+			run.CurrentItem, run.Progress = event.CurrentItem, event.Progress
+		}
+		if !changed {
+			return nil
+		}
+		return tx.Model(&run).Updates(map[string]any{"status": run.Status, "current_item": run.CurrentItem, "progress": run.Progress, "updated_at": time.Now()}).Error
+	})
+	if !report(c, err) {
+		c.JSON(200, gin.H{"sequence": last})
+	}
+}
+
+func (s *server) runEvents(c *gin.Context) {
+	entries := []RunEvent{}
+	if !report(c, s.db.Where("run_id = ?", c.Param("id")).Order("sequence").Find(&entries).Error) {
+		c.JSON(200, entries)
+	}
+}
+
+func (s *server) stream(c *gin.Context) {
+	cursor, _ := strconv.ParseInt(c.GetHeader("Last-Event-ID"), 10, 64)
+	if cursor <= 0 {
+		if report(c, s.db.Model(&RunEvent{}).Select("COALESCE(MAX(stream_id), 0)").Scan(&cursor).Error) {
+			return
+		}
+	}
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("X-Accel-Buffering", "no")
+	fmt.Fprint(c.Writer, ": begin\n\n")
+	c.Writer.Flush()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case <-ticker.C:
+			var entries []RunEvent
+			if s.db.Where("stream_id > ?", cursor).Order("stream_id").Limit(100).Find(&entries).Error != nil {
+				return
+			}
+			for _, entry := range entries {
+				if _, err := fmt.Fprintf(c.Writer, "id: %d\ndata: %s\n\n", entry.StreamID, encoded(entry)); err != nil {
+					return
+				}
+				cursor = entry.StreamID
+			}
+			if _, err := fmt.Fprint(c.Writer, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		}
+	}
+}

@@ -1,0 +1,37 @@
+export type Action = { id: string; name: string; entry: string };
+export type Manifest = { id: string; name: string; version: string; description: string; tasks: Action[] };
+export type Device = { id: string; name: string; lastSeen: string; installed: Record<string, string> };
+export type Task = { id: string; deviceId: string; pluginId: string; actionId: string; name: string; configuration: { count: number }; position: number };
+export type Run = { id: string; deviceId: string; source: 'web' | 'android'; status: string; currentItem: number; progress: number; createdAt: string; items: { name: string; pluginId: string; version: string }[] };
+export type RunEvent = { runId: string; sequence: number; status: string; progress: number; currentItem: number; message: string; createdAt: string };
+export type Workspace = {
+  devices: Device[]; tasks: Task[]; runs: Run[];
+  workflowIds: string[];
+  plugins: { id: string; draft: Manifest }[];
+  versions: { pluginId: string; version: string; manifest: Manifest }[];
+};
+
+export class APIError extends Error {
+  constructor(public readonly status: number, message: string, public readonly details?: {
+    document?: string; line?: number; column?: number;
+  }) { super(message); }
+}
+
+export async function api<T = void>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch(`/api/v1${path}`, { ...options, credentials: 'same-origin' });
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined) as ({ error?: string } & APIError['details']);
+    throw new APIError(response.status, body?.error ?? `请求失败（${response.status}）`, body);
+  }
+  return response.status === 204 || response.status === 202 && response.headers.get('Content-Length') === '0'
+    ? undefined as T : response.text().then((body) => body ? JSON.parse(body) as T : undefined as T);
+}
+
+export function json(method: string, body: unknown): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+export const online = (device: Device) => Date.now() - Date.parse(device.lastSeen) < 18000;
+export const active = (run: Run) => ['queued', 'running', 'stopping'].includes(run.status);
+export const statusLabel: Record<string, string> = { queued: '等待设备确认', running: '执行中', stopping: '停止中', stopped: '已停止', failed: '失败', done: '已完成' };
+export const displayTime = (time: string) => new Date(time).toLocaleString('zh-CN', { hour12: false });

@@ -1,0 +1,225 @@
+package dev.autohub.app
+
+import android.content.ComponentName
+import android.os.Process
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
+import com.sun.jna.Callback
+import com.sun.jna.Pointer
+import com.sun.jna.Structure
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** Exposes the MaaFramework v5.15 custom controller ABI from the Shizuku process. */
+@Structure.FieldOrder("connect", "connected", "uuid", "features", "startApp", "stopApp", "screencap",
+    "click", "swipe", "touchDown", "touchMove", "touchUp", "clickKey", "inputText", "keyDown", "keyUp",
+    "scroll", "relativeMove", "shell", "inactive", "info")
+class ShellControllerCallbacks : Structure() {
+    fun interface Check : Callback { fun call(arg: Pointer?): Byte }
+    fun interface Write : Callback { fun call(arg: Pointer?, buffer: Pointer): Byte }
+    fun interface Features : Callback { fun call(arg: Pointer?): Long }
+    fun interface Text : Callback { fun call(value: String, arg: Pointer?): Byte }
+    fun interface Point : Callback { fun call(x: Int, y: Int, arg: Pointer?): Byte }
+    fun interface Swipe : Callback { fun call(x1: Int, y1: Int, x2: Int, y2: Int, time: Int, arg: Pointer?): Byte }
+    fun interface Touch : Callback { fun call(contact: Int, x: Int, y: Int, pressure: Int, arg: Pointer?): Byte }
+    fun interface Code : Callback { fun call(code: Int, arg: Pointer?): Byte }
+    fun interface Shell : Callback { fun call(command: String, timeout: Long, arg: Pointer?, buffer: Pointer): Byte }
+
+    @JvmField var connect: Check? = null
+    @JvmField var connected: Check? = null
+    @JvmField var uuid: Write? = null
+    @JvmField var features: Features? = null
+    @JvmField var startApp: Text? = null
+    @JvmField var stopApp: Text? = null
+    @JvmField var screencap: Write? = null
+    @JvmField var click: Point? = null
+    @JvmField var swipe: Swipe? = null
+    @JvmField var touchDown: Touch? = null
+    @JvmField var touchMove: Touch? = null
+    @JvmField var touchUp: Code? = null
+    @JvmField var clickKey: Code? = null
+    @JvmField var inputText: Text? = null
+    @JvmField var keyDown: Code? = null
+    @JvmField var keyUp: Code? = null
+    @JvmField var scroll: Point? = null
+    @JvmField var relativeMove: Point? = null
+    @JvmField var shell: Shell? = null
+    @JvmField var inactive: Check? = null
+    @JvmField var info: Write? = null
+}
+
+internal class ShellController(private val maa: Maa, private val work: File, private val report: (String) -> Unit) {
+    private data class Contact(val x: Int, val y: Int, val pressure: Int)
+    private val contacts = linkedMapOf<Int, Contact>()
+    private val keys = mutableMapOf<Int, Long>()
+    private var touchStart = 0L
+    private var injectEvent: ((InputEvent) -> Boolean)? = null
+    @Volatile var failure: String? = null
+        private set
+
+    val callbacks = ShellControllerCallbacks().apply {
+        connect = ShellControllerCallbacks.Check { perform("初始化 Android 控制器") {
+            check(Process.myUid() == 2000 || Process.myUid() == 0) { "Shizuku 执行进程未以 shell 或 root 身份运行" }
+            injectEvent = inputInjector()
+        } }
+        connected = ShellControllerCallbacks.Check { if (injectEvent != null) 1 else 0 }
+        features = ShellControllerCallbacks.Features { 3L } // Use touch and key down/up through Maa's gesture scheduler.
+        uuid = ShellControllerCallbacks.Write { _, buffer -> maa.MaaStringBufferSet(buffer, "autohub-android") }
+        startApp = ShellControllerCallbacks.Text { name, _ -> perform("打开应用") {
+            startApp(name)
+        } }
+        stopApp = ShellControllerCallbacks.Text { name, _ -> perform("关闭应用") {
+            check(packageName.matches(name)) { "无效的 Android 包名" }
+            command(null, "/system/bin/am", "force-stop", name)
+        } }
+        screencap = ShellControllerCallbacks.Write { _, buffer -> perform("获取手机截图") {
+            val output = File(work, "screen.png")
+            command(output, "/system/bin/screencap", "-p")
+            val png = output.readBytes()
+            check(png.isNotEmpty() && maa.MaaImageBufferSetEncoded(buffer, png, png.size.toLong()).toInt() != 0) { "截图解码失败" }
+        } }
+        click = ShellControllerCallbacks.Point { x, y, _ -> perform("点击") { down(0, x, y, 1); up(0) } }
+        swipe = ShellControllerCallbacks.Swipe { x1, y1, x2, y2, duration, _ -> perform("滑动") {
+            command(null, "/system/bin/input", "swipe", "$x1", "$y1", "$x2", "$y2", "$duration", timeoutSeconds = 70)
+        } }
+        touchDown = ShellControllerCallbacks.Touch { id, x, y, pressure, _ -> perform("触摸按下") { down(id, x, y, pressure) } }
+        touchMove = ShellControllerCallbacks.Touch { id, x, y, pressure, _ -> perform("触摸移动") {
+            check(id in contacts) { "触点尚未按下" }
+            contacts[id] = Contact(x, y, pressure)
+            motion(MotionEvent.ACTION_MOVE)
+        } }
+        touchUp = ShellControllerCallbacks.Code { id, _ -> perform("触摸抬起") { up(id) } }
+        clickKey = ShellControllerCallbacks.Code { code, _ -> perform("按键") { key(code, true); key(code, false) } }
+        inputText = ShellControllerCallbacks.Text { text, _ -> perform("输入文本") {
+            val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())
+            checkNotNull(events) { "Android 虚拟键盘无法输入这段文本" }.forEach { send(it) }
+        } }
+        keyDown = ShellControllerCallbacks.Code { code, _ -> perform("按键按下") { key(code, true) } }
+        keyUp = ShellControllerCallbacks.Code { code, _ -> perform("按键抬起") { key(code, false) } }
+        scroll = ShellControllerCallbacks.Point { _, _, _ -> 0 }
+        relativeMove = ShellControllerCallbacks.Point { _, _, _ -> 0 }
+        shell = ShellControllerCallbacks.Shell { _, _, _, _ -> 0 }
+        inactive = ShellControllerCallbacks.Check { 1 }
+        info = ShellControllerCallbacks.Write { _, buffer -> maa.MaaStringBufferSet(buffer, "{\"type\":\"autohub_shizuku\"}") }
+    }
+
+    private fun perform(action: String, block: () -> Unit): Byte {
+        failure = null
+        return try {
+            block()
+            1
+        } catch (error: Exception) {
+            val detail = (error.cause ?: error).let { it.message ?: it.javaClass.simpleName }
+            failure = "$action 失败：${detail.take(300)}"
+            if (action == "获取手机截图") report(failure.orEmpty())
+            0
+        }
+    }
+
+    private fun inputInjector(): (InputEvent) -> Boolean {
+        // Input injection is a system API available to the authorized Shizuku shell process.
+        val type = try { Class.forName("android.hardware.input.InputManagerGlobal") }
+        catch (_: ClassNotFoundException) { Class.forName("android.hardware.input.InputManager") }
+        val manager = type.getDeclaredMethod("getInstance").invoke(null)
+        val inject = type.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+        return { event -> inject.invoke(manager, event, 1) == true }
+    }
+
+    private fun send(event: InputEvent) {
+        check(injectEvent?.invoke(event) == true) { "Android 拒绝注入输入事件" }
+    }
+
+    private fun motion(action: Int) {
+        val properties = contacts.keys.map { id ->
+            MotionEvent.PointerProperties().apply { this.id = id; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        }.toTypedArray()
+        val coords = contacts.values.map { contact -> MotionEvent.PointerCoords().apply {
+            x = contact.x.toFloat()
+            y = contact.y.toFloat()
+            pressure = if (contact.pressure > 0) 1f else 0f
+            size = 1f
+        } }.toTypedArray()
+        val event = MotionEvent.obtain(touchStart, SystemClock.uptimeMillis(), action, coords.size, properties, coords,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try { send(event) } finally { event.recycle() }
+    }
+
+    private fun down(id: Int, x: Int, y: Int, pressure: Int) {
+        check(id in 0..31 && id !in contacts) { "触点无效或已经按下" }
+        if (contacts.isEmpty()) touchStart = SystemClock.uptimeMillis()
+        val index = contacts.size
+        contacts[id] = Contact(x, y, pressure)
+        try {
+            motion(if (index == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_POINTER_DOWN or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+        } catch (error: Exception) {
+            contacts.remove(id)
+            throw error
+        }
+    }
+
+    private fun up(id: Int) {
+        val index = contacts.keys.indexOf(id)
+        check(index >= 0) { "触点尚未按下" }
+        motion(if (contacts.size == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_POINTER_UP or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT))
+        contacts.remove(id)
+    }
+
+    private fun key(code: Int, down: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val start = keys[code] ?: now
+        send(KeyEvent(start, now, if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, code, 0, 0,
+            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
+        if (down) keys[code] = start else keys.remove(code)
+    }
+
+    private fun startApp(name: String) {
+        check(packageName.matches(name)) { "无效的 Android 包名" }
+        val query = textCommand("/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "current",
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", name)
+        val component = query.lineSequence().map { ComponentName.unflattenFromString(it.trim()) }
+            .lastOrNull { it?.packageName == name }
+            ?: error("当前 Android 用户下找不到 $name 的启动入口。${query.trim().take(160)}")
+        val result = textCommand("/system/bin/cmd", "activity", "start-activity", "--user", "current", "-W",
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", component.flattenToShortString(),
+            timeoutSeconds = 15)
+        check(result.lineSequence().any { it.trim().equals("Status: ok", ignoreCase = true) }) {
+            result.trim().ifEmpty { "系统没有确认打开 $name" }
+        }
+    }
+
+    private fun textCommand(vararg args: String, timeoutSeconds: Long = 8): String {
+        val output = File(work, "command.txt")
+        command(output, *args, timeoutSeconds = timeoutSeconds, includeOutputOnFailure = true)
+        return output.readText()
+    }
+
+    private fun command(output: File?, vararg args: String, timeoutSeconds: Long = 8, includeOutputOnFailure: Boolean = false) {
+        val errors = File(work, "command.err")
+        val process = ProcessBuilder(*args).redirectError(errors)
+            .redirectOutput(output ?: File("/dev/null")).start()
+        if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            error("系统命令超时")
+        }
+        check(process.exitValue() == 0) {
+            listOf(errors.readText().trim(), if (includeOutputOnFailure) output?.readText()?.trim().orEmpty() else "")
+                .filter(String::isNotEmpty).joinToString("\n").take(300).ifEmpty { "系统命令退出码 ${process.exitValue()}" }
+        }
+    }
+
+    fun close() {
+        if (contacts.isNotEmpty()) runCatching { motion(MotionEvent.ACTION_CANCEL) }
+        contacts.clear()
+        keys.keys.toList().forEach { runCatching { key(it, false) } }
+        keys.clear()
+        java.lang.ref.Reference.reachabilityFence(callbacks)
+    }
+
+    private companion object {
+        val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+    }
+}

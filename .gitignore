@@ -1,0 +1,10 @@
+.cache/
+.env
+*.log
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/**/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/maa-ocr/
+examples/dist/

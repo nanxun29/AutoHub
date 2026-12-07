@@ -1,0 +1,369 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"image/png"
+	"math"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+type Workflow struct {
+	Manifest Manifest          `json:"manifest"`
+	Nodes    []WorkflowNode    `json:"nodes"`
+	Viewport *WorkflowViewport `json:"viewport,omitempty"`
+}
+
+type WorkflowViewport struct {
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	Zoom float64 `json:"zoom"`
+}
+
+type WorkflowNode struct {
+	RecognitionOptions
+	ID          string          `json:"id"`
+	Label       string          `json:"label"`
+	X           float64         `json:"x"`
+	Y           float64         `json:"y"`
+	Recognition string          `json:"recognition"`
+	Action      string          `json:"action"`
+	Next        string          `json:"next,omitempty"`
+	OnError     string          `json:"onError,omitempty"`
+	Lower       []int           `json:"lower,omitempty"`
+	Upper       []int           `json:"upper,omitempty"`
+	Count       *int            `json:"count,omitempty"`
+	Connected   *bool           `json:"connected,omitempty"`
+	Template    string          `json:"template,omitempty"`
+	Threshold   *float64        `json:"threshold,omitempty"`
+	Target      []int           `json:"target,omitempty"`
+	Begin       []int           `json:"begin,omitempty"`
+	End         []int           `json:"end,omitempty"`
+	Duration    *int            `json:"duration,omitempty"`
+	Timeout     *int            `json:"timeout,omitempty"`
+	Package     string          `json:"package,omitempty"`
+	KeyCodes    []int           `json:"keyCodes,omitempty"`
+	InputText   string          `json:"inputText,omitempty"`
+	Swipes      []WorkflowSwipe `json:"swipes,omitempty"`
+}
+
+type WorkflowSwipe struct {
+	Begin    []int `json:"begin,omitempty"`
+	End      []int `json:"end,omitempty"`
+	Starting *int  `json:"starting,omitempty"`
+	Duration *int  `json:"duration,omitempty"`
+}
+
+var androidPackage = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
+
+// A ZIP comment keeps the signed display names compatible with older Android
+// clients, whose extractor only accepts the existing set of files.
+const workflowLabelsPrefix = "AutoHub-Node-Labels/1\n"
+
+type WorkflowImage struct {
+	PluginID string `gorm:"primaryKey" json:"-"`
+	Name     string `gorm:"primaryKey" json:"name"`
+	Content  []byte `json:"-"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+}
+
+func imageName(name string) bool {
+	return name != "" && len(name) <= 180 && path.Clean(name) == name && !strings.HasPrefix(name, "/") &&
+		!strings.HasPrefix(name, "../") && !strings.ContainsAny(name, "\\:\x00\r\n") && strings.EqualFold(path.Ext(name), ".png")
+}
+
+func decodeWorkflowImage(name string, body []byte) (WorkflowImage, error) {
+	if !imageName(name) || len(body) == 0 || len(body) > maxImage {
+		return WorkflowImage{}, badRequest("图片须为大小不超过 16 MiB 的 PNG")
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(body))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > 8192 || config.Height > 8192 || config.Width*config.Height > 16*1024*1024 {
+		return WorkflowImage{}, badRequest("无效的 PNG 或图片尺寸过大")
+	}
+	if _, err := png.Decode(bytes.NewReader(body)); err != nil {
+		return WorkflowImage{}, badRequest("PNG 文件已损坏")
+	}
+	return WorkflowImage{Name: name, Content: body, Width: config.Width, Height: config.Height}, nil
+}
+
+func validateDraft(graph Workflow) error {
+	return validateWorkflowShape(graph, false)
+}
+
+func validateWorkflowShape(graph Workflow, incomplete bool) error {
+	if v := graph.Viewport; v != nil && (math.Abs(v.X) > 1000000 || math.Abs(v.Y) > 1000000 || v.Zoom < 0.1 || v.Zoom > 2) {
+		return badRequest("画布缩放或位置超限")
+	}
+	m := graph.Manifest
+	if (!incomplete || m.ID != "") && !identifier.MatchString(m.ID) ||
+		!incomplete && strings.TrimSpace(m.Name) == "" || len(m.Name) > 240 ||
+		(!incomplete || m.Version != "") && !versionPattern.MatchString(m.Version) || len(m.Description) > 4000 {
+		return badRequest("请填写有效的插件标识、名称和版本（例如 1.0.0）")
+	}
+	if len(graph.Nodes) > 250 || len(m.Tasks) > 100 {
+		return badRequest("节点或任务数量超限")
+	}
+	ids := map[string]bool{}
+	for _, node := range graph.Nodes {
+		if strings.TrimSpace(node.ID) != node.ID || node.ID == "" || len(node.ID) > 128 || strings.ContainsAny(node.ID, "[]\x00\r\n") || ids[node.ID] {
+			return badRequest(fmt.Sprintf("节点标识无效或重复：%q", node.ID))
+		}
+		if len(node.Label) > 240 || math.Abs(node.X) > 100000 || math.Abs(node.Y) > 100000 {
+			return badRequest("节点名称或画布位置超限")
+		}
+		ids[node.ID] = true
+	}
+	return nil
+}
+
+func coordinate(value []int) bool {
+	if len(value) != 2 {
+		return false
+	}
+	return value[0] >= 0 && value[1] >= 0 && value[0] <= 32767 && value[1] <= 32767
+}
+
+func nodePipeline(n WorkflowNode, images, models map[string]bool) (map[string]any, error) {
+	return buildNodePipeline(n, images, models, false)
+}
+
+func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplete bool) (map[string]any, error) {
+	invalid := func(message string) (map[string]any, error) {
+		return nil, badRequest(fmt.Sprintf("节点「%s」：%s", n.ID, message))
+	}
+	fields, err := recognitionFields(n, images, models, 0, incomplete)
+	if err != nil {
+		return invalid(err.Error())
+	}
+	fields["action"] = n.Action
+	switch n.Action {
+	case "DoNothing":
+	case "Click", "LongPress":
+		if len(n.Target) > 0 {
+			if !incomplete && !coordinate(n.Target) {
+				return invalid("动作坐标须填写有效的 X、Y")
+			}
+			fields["target"] = n.Target
+		}
+		if n.Action == "LongPress" && n.Duration != nil {
+			if !validActionTime(n.Duration) {
+				return invalid("长按时长须在 0 至 60000 毫秒")
+			}
+			fields["duration"] = *n.Duration
+		}
+	case "Swipe":
+		if !incomplete && (!coordinate(n.Begin) || !coordinate(n.End)) {
+			return invalid("滑动须填写有效的起点和终点坐标")
+		}
+		if len(n.Begin) > 0 {
+			fields["begin"] = n.Begin
+		}
+		if len(n.End) > 0 {
+			fields["end"] = n.End
+		}
+		if n.Duration != nil {
+			if !validActionTime(n.Duration) {
+				return invalid("滑动时长须在 0 至 60000 毫秒")
+			}
+			fields["duration"] = *n.Duration
+		}
+	case "StartApp", "StopApp":
+		if !incomplete && !validAndroidPackage(n.Package) {
+			return invalid("请填写 Android 应用包名，例如 com.example.app")
+		}
+		fields["package"] = n.Package
+	case "ClickKey":
+		if !incomplete && len(n.KeyCodes) == 0 {
+			return invalid("请填写至少一个 Android 键码")
+		}
+		for _, key := range n.KeyCodes {
+			if (!incomplete && key == 0) || key < 0 || key > math.MaxInt32 {
+				return invalid("Android 键码须为有效的正整数")
+			}
+		}
+		if len(n.KeyCodes) > 0 {
+			fields["key"] = n.KeyCodes
+		}
+	case "InputText":
+		if !incomplete && n.InputText == "" {
+			return invalid("请输入要发送的文本")
+		}
+		fields["input_text"] = n.InputText
+	case "MultiSwipe":
+		if (!incomplete && len(n.Swipes) == 0) || len(n.Swipes) > 16 {
+			return invalid("多段滑动须包含 1 至 16 条轨迹")
+		}
+		for i, swipe := range n.Swipes {
+			if !incomplete && (!coordinate(swipe.Begin) || !coordinate(swipe.End)) {
+				return invalid(fmt.Sprintf("第 %d 条轨迹须填写有效的起点和终点坐标", i+1))
+			}
+			if !validActionTime(swipe.Starting) || !validActionTime(swipe.Duration) {
+				return invalid(fmt.Sprintf("第 %d 条轨迹的起始延迟和时长须在 0 至 60000 毫秒", i+1))
+			}
+		}
+		if len(n.Swipes) > 0 {
+			fields["swipes"] = n.Swipes
+		}
+	case "StopTask":
+		if !incomplete && (n.Next != "" || n.OnError != "") {
+			return invalid("停止当前任务是终点，请清除下一步和异常连线")
+		}
+	default:
+		return invalid("动作不受支持")
+	}
+	if n.Timeout != nil {
+		if *n.Timeout < 0 || *n.Timeout > 120000 {
+			return invalid("后继识别超时须在 0 至 120000 毫秒")
+		}
+		fields["timeout"] = *n.Timeout
+	}
+	if n.Next != "" {
+		fields["next"] = []string{n.Next}
+	}
+	if n.OnError != "" {
+		fields["on_error"] = []string{n.OnError}
+	}
+	return fields, nil
+}
+
+func validActionTime(value *int) bool {
+	return value == nil || (*value >= 0 && *value <= 60000)
+}
+
+func validAndroidPackage(value string) bool {
+	return len(value) <= 255 && androidPackage.MatchString(value)
+}
+
+func compileWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowModel) (map[string]map[string]any, error) {
+	if err := validateDraft(graph); err != nil {
+		return nil, err
+	}
+	if err := validateManifest(graph.Manifest); err != nil {
+		return nil, badRequest("任务须填写唯一标识、名称和入口节点")
+	}
+	if err := validateWorkflowLinks(graph, false); err != nil {
+		return nil, err
+	}
+	resources := map[string]bool{}
+	for _, image := range images {
+		resources[image.Name] = true
+	}
+	modelNames := workflowModelNames(models)
+	pipeline := make(map[string]map[string]any, len(graph.Nodes))
+	for _, node := range graph.Nodes {
+		fields, err := nodePipeline(node, resources, modelNames)
+		if err != nil {
+			return nil, err
+		}
+		pipeline[node.ID] = fields
+	}
+	return pipeline, nil
+}
+
+func validateWorkflowLinks(graph Workflow, incomplete bool) error {
+	nodes := make(map[string]WorkflowNode, len(graph.Nodes))
+	for _, node := range graph.Nodes {
+		nodes[node.ID] = node
+	}
+	for _, task := range graph.Manifest.Tasks {
+		if _, exists := nodes[task.Entry]; !exists && !(incomplete && task.Entry == "") {
+			return badRequest(fmt.Sprintf("任务「%s」的入口节点 %q 不存在", task.Name, task.Entry))
+		}
+	}
+	for _, node := range graph.Nodes {
+		if node.Action == "StopTask" && (node.Next != "" || node.OnError != "") {
+			return badRequest(fmt.Sprintf("节点「%s」：停止当前任务是终点，请清除下一步和异常连线", node.ID))
+		}
+		for _, to := range []string{node.Next, node.OnError} {
+			if _, exists := nodes[to]; !exists && to != "" {
+				return badRequest(fmt.Sprintf("节点「%s」连到不存在的节点 %q", node.ID, to))
+			}
+		}
+	}
+	if err := validateRecognitionReferences(nodes); err != nil {
+		return err
+	}
+	colors := map[string]int{}
+	var visit func(string) error
+	visit = func(id string) error {
+		if id == "" || colors[id] == 2 {
+			return nil
+		}
+		if colors[id] == 1 {
+			return badRequest(fmt.Sprintf("节点「%s」存在循环连线", id))
+		}
+		colors[id] = 1
+		if err := visit(nodes[id].Next); err != nil {
+			return err
+		}
+		if err := visit(nodes[id].OnError); err != nil {
+			return err
+		}
+		colors[id] = 2
+		return nil
+	}
+	for _, node := range graph.Nodes {
+		if err := visit(node.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowModel) ([]byte, error) {
+	pipeline, err := compileWorkflow(graph, images, models...)
+	if err != nil {
+		return nil, err
+	}
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	ordered := append([]WorkflowNode(nil), graph.Nodes...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	labels := make([]string, len(ordered))
+	for i, node := range ordered {
+		labels[i] = strings.NewReplacer("\r", " ", "\n", " ", "\x00", " ").Replace(node.Label)
+	}
+	if err := writer.SetComment(workflowLabelsPrefix + strings.Join(labels, "\n")); err != nil {
+		return nil, err
+	}
+	write := func(name string, data []byte) error {
+		file, err := writer.Create(name)
+		if err != nil {
+			return err
+		}
+		_, err = file.Write(data)
+		return err
+	}
+	if err := write("plugin.json", encoded(graph.Manifest)); err != nil {
+		return nil, err
+	}
+	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {
+		return nil, err
+	}
+	sort.Slice(images, func(i, j int) bool { return images[i].Name < images[j].Name })
+	for _, image := range images {
+		if err := write("image/"+image.Name, image.Content); err != nil {
+			return nil, err
+		}
+	}
+	for _, model := range models {
+		if err := write("model/"+model.Kind+"/"+model.Name, model.Content); err != nil {
+			return nil, err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	if archive.Len() > maxArchive {
+		return nil, badRequest("生成的插件包超过 64 MiB，请减少资源")
+	}
+	if _, err := validateArchive(archive.Bytes()); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	return archive.Bytes(), nil
+}

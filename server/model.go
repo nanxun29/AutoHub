@@ -1,0 +1,134 @@
+package main
+
+import (
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+type JSON json.RawMessage
+
+func (j JSON) Value() (driver.Value, error)      { return string(j), nil }
+func (j JSON) MarshalJSON() ([]byte, error)      { return json.RawMessage(j).MarshalJSON() }
+func (j *JSON) UnmarshalJSON(value []byte) error { return (*json.RawMessage)(j).UnmarshalJSON(value) }
+func (j *JSON) Scan(value any) error {
+	switch data := value.(type) {
+	case []byte:
+		*j = append((*j)[:0], data...)
+	case string:
+		*j = append((*j)[:0], data...)
+	case nil:
+		*j = nil
+	default:
+		return fmt.Errorf("unexpected JSON value %T", value)
+	}
+	return nil
+}
+func encoded(value any) JSON {
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+type Action struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Entry string `json:"entry"`
+}
+
+type Manifest struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Description string   `json:"description"`
+	Tasks       []Action `json:"tasks"`
+}
+
+type Device struct {
+	ID        string    `gorm:"primaryKey" json:"id"`
+	Name      string    `json:"name"`
+	TokenHash string    `json:"-"`
+	LastSeen  time.Time `json:"lastSeen"`
+	Revoked   bool      `json:"revoked"`
+	Installed JSON      `json:"installed"`
+}
+
+type PairingCode struct {
+	Hash      string `gorm:"primaryKey"`
+	ExpiresAt time.Time
+}
+
+type Plugin struct {
+	ID        string    `gorm:"primaryKey" json:"id"`
+	Draft     JSON      `json:"draft"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type Version struct {
+	PluginID  string    `gorm:"primaryKey" json:"pluginId"`
+	Version   string    `gorm:"primaryKey" json:"version"`
+	Manifest  JSON      `json:"manifest"`
+	Archive   []byte    `json:"-"`
+	Signature string    `json:"signature"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Configuration struct {
+	Count int `json:"count"`
+}
+
+type Task struct {
+	ID            string `gorm:"primaryKey" json:"id"`
+	DeviceID      string `json:"deviceId"`
+	PluginID      string `json:"pluginId"`
+	ActionID      string `json:"actionId"`
+	Name          string `json:"name"`
+	Configuration JSON   `json:"configuration"`
+	Position      int64  `gorm:"default:(-)" json:"position"`
+}
+
+type Item struct {
+	TaskID        string        `json:"taskId,omitempty"`
+	Name          string        `json:"name"`
+	PluginID      string        `json:"pluginId"`
+	Version       string        `json:"version"`
+	ActionID      string        `json:"actionId"`
+	Entry         string        `json:"entry"`
+	Configuration Configuration `json:"configuration"`
+}
+
+type Run struct {
+	ID          string    `gorm:"primaryKey" json:"id"`
+	DeviceID    string    `json:"deviceId"`
+	Source      string    `json:"source"`
+	Items       JSON      `json:"items"`
+	Status      string    `json:"status"`
+	CurrentItem int       `json:"currentItem"`
+	Progress    int       `json:"progress"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type RunEvent struct {
+	StreamID    int64     `gorm:"autoIncrement" json:"streamId"`
+	DeviceID    string    `json:"-"`
+	RunID       string    `gorm:"primaryKey" json:"runId"`
+	Sequence    int       `gorm:"primaryKey;autoIncrement:false" json:"sequence"`
+	Status      string    `json:"status"`
+	CurrentItem int       `json:"currentItem"`
+	Progress    int       `json:"progress"`
+	Message     string    `json:"message"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+type Command struct {
+	ID             string     `gorm:"primaryKey" json:"id"`
+	DeviceID       string     `json:"-"`
+	Kind           string     `json:"kind"`
+	Payload        JSON       `json:"payload"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	AcknowledgedAt *time.Time `json:"-"`
+}

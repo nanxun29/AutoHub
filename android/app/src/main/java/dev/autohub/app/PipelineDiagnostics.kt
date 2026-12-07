@@ -1,0 +1,148 @@
+package dev.autohub.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+
+internal const val NODE_LABELS_PREFIX = "AutoHub-Node-Labels/1\n"
+
+internal class PipelineDiagnostics(private val report: (String) -> Unit) {
+    private val nodes = mutableMapOf<String, JSONObject>()
+    private val labels = mutableMapOf<String, String>()
+    private var wait = ""
+    private var hit = false
+    private var branch = false
+    private var hasAction = false
+    private var last = ""
+
+    fun inspect(root: File, comment: String): Boolean {
+        var needsOCR = false
+        File(root, "pipeline").walkTopDown().filter { it.isFile && it.extension == "json" }.forEach { file ->
+            // Diagnostics are optional for third-party Pipeline files. Maa still loads the original file.
+            val pipeline = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return@forEach
+            needsOCR = needsOCR || usesOCR(pipeline)
+            // Match Go's UTF-8 string ordering independently of JSONObject iteration order.
+            val names = pipeline.keys().asSequence().sortedWith { left, right -> compareNodeIds(left, right) }.toList()
+            names.forEach { name -> pipeline.optJSONObject(name)?.let { nodes[name] = it } }
+            if (file.relativeTo(root).invariantSeparatorsPath == "pipeline/workflow.json" && comment.startsWith(NODE_LABELS_PREFIX)) {
+                val authored = comment.removePrefix(NODE_LABELS_PREFIX).split('\n')
+                if (authored.size == names.size) names.zip(authored).forEach { (name, label) ->
+                    if (label.isNotBlank()) labels[name] = label
+                }
+            }
+        }
+        return needsOCR
+    }
+
+    private fun compareNodeIds(left: String, right: String): Int {
+        val a = left.codePoints().iterator()
+        val b = right.codePoints().iterator()
+        while (a.hasNext() && b.hasNext()) {
+            val difference = a.nextInt().compareTo(b.nextInt())
+            if (difference != 0) return difference
+        }
+        return a.hasNext().compareTo(b.hasNext())
+    }
+
+    @Synchronized
+    fun stage(message: String) {
+        if (last == message) return
+        last = message
+        report(message.take(900))
+    }
+
+    @Synchronized
+    fun failure(reason: String): String = if (last.isEmpty() || reason == last) reason else "$last · $reason"
+
+    @Synchronized
+    fun native(event: String, json: String, controllerError: () -> String?) {
+        val details = runCatching { JSONObject(json) }.getOrNull() ?: return
+        val id = details.optString("name").takeIf(String::isNotBlank) ?: return
+        val name = display(id)
+        when (event) {
+            "Node.PipelineNode.Starting" -> {
+                wait = ""; hit = false
+                val owner = nodes[id]
+                val candidates = if (!hasAction && !branch) listOf(id) else references(owner?.opt(if (branch) "on_error" else "next"))
+                awaiting(name, candidates)
+            }
+            "Node.NextList.Starting" -> {
+                val candidates = references(details.opt("list"))
+                awaiting(name, candidates)
+            }
+            "Node.NextList.Succeeded" -> hit = true
+            "Node.Action.Starting" -> {
+                hasAction = true
+                stage("识别命中「$name」")
+                stage("节点「$name」· 正在${action(id)}")
+            }
+            "Node.Action.Succeeded" -> {
+                branch = false
+                stage("节点「$name」· ${action(id)}成功")
+            }
+            "Node.Action.Failed" -> {
+                branch = true
+                val detail = controllerError()?.let { " · $it" }.orEmpty()
+                stage("节点「$name」· ${action(id)}失败$detail")
+            }
+            "Node.PipelineNode.Failed" -> {
+                if (!hit) {
+                    val spent = if (wait.isEmpty()) name else wait
+                    stage("识别超时或未命中「$spent」")
+                    branch = true
+                }
+            }
+        }
+    }
+
+    private fun awaiting(owner: String, candidates: List<String>) {
+        if (candidates.isEmpty()) {
+            stage(if (branch) "节点「$owner」· 等待异常分支" else "节点「$owner」· 等待后继识别")
+            return
+        }
+        val destination = candidates.take(6).joinToString("、") { id ->
+            val recognition = type(nodes[id], "recognition")
+            val label = display(id)
+            if (recognition == "OCR") "$label（OCR）" else label
+        }
+        if (wait == destination) return
+        wait = destination
+        val phase = if (branch) "进入异常分支，等待识别" else "等待识别"
+        stage("节点「$owner」· $phase「$destination」")
+    }
+
+    private fun display(id: String) = (labels[id] ?: id).take(128)
+
+    private fun action(id: String): String {
+        val value = type(nodes[id], "action").ifBlank { "DoNothing" }
+        return actions[value.lowercase(Locale.ROOT)] ?: "执行 $value"
+    }
+
+    private fun type(node: JSONObject?, key: String): String = when (val value = node?.opt(key)) {
+        is JSONObject -> value.optString("type")
+        is String -> value
+        else -> ""
+    }
+
+    private fun references(value: Any?): List<String> = when (value) {
+        is JSONArray -> (0 until value.length()).flatMap { references(value.opt(it)) }
+        is JSONObject -> listOf(value.optString("name")).filter(String::isNotBlank)
+        is String -> listOf(value).filter(String::isNotBlank)
+        else -> emptyList()
+    }
+
+    private fun usesOCR(value: Any?): Boolean = when (value) {
+        is JSONObject -> type(value, "recognition") == "OCR" || value.keys().asSequence().any { usesOCR(value.opt(it)) }
+        is JSONArray -> (0 until value.length()).any { usesOCR(value.opt(it)) }
+        else -> false
+    }
+
+    private companion object {
+        val actions = mapOf(
+            "startapp" to "打开应用", "stopapp" to "关闭应用", "click" to "点击", "longpress" to "长按",
+            "swipe" to "滑动", "multiswipe" to "多段滑动", "clickkey" to "按键",
+            "inputtext" to "输入文本", "stoptask" to "停止任务", "donothing" to "空操作",
+        )
+    }
+}

@@ -1,0 +1,4 @@
+{
+  "Audit": { "recognition": "DirectHit", "action": "StartApp", "package": "dev.autohub.fixture", "next": ["HitAudit"], "timeout": 6000 },
+  "HitAudit": { "recognition": "ColorMatch", "method": 4, "lower": [217, 20, 40], "upper": [244, 53, 72], "connected": true, "count": 500, "action": "Click" }
+}

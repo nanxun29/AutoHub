@@ -1,0 +1,328 @@
+import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Input, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import { ApartmentOutlined, AppstoreOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { PageContainer, ProForm, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
+import { history, Link, useLocation } from '@umijs/max';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import defaultSettings from '../../config/defaultSettings';
+import { APIError, active, api, displayTime, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
+import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
+
+const routes = [
+  { path: '/', name: '运行总览', icon: <DashboardOutlined /> },
+  { path: '/devices', name: '设备管理', icon: <ApartmentOutlined /> },
+  { path: '/plugins', name: '插件中心', icon: <AppstoreOutlined /> },
+  { path: '/tasks', name: '任务管理', icon: <UnorderedListOutlined /> },
+  { path: '/logs', name: '执行记录', icon: <FileTextOutlined /> },
+];
+type Detail = { kind: 'pair' } | { kind: 'plugin'; id: string } | { kind: 'publish'; id?: string }
+  | { kind: 'task'; task?: Task } | { kind: 'run'; id: string } | { kind: 'convert'; id: string };
+
+function ConvertPlugin({ id, versions }: { id: string; versions: string[] }) {
+  const [version, setVersion] = useState(versions[0]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  return <Form layout="vertical" onFinish={async () => {
+    setLoading(true);
+    setError('');
+    try {
+      await api(`${workflowPath(id)}/convert`, json('POST', { version }));
+      history.push(editorPath(id));
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }}>
+    <Form.Item label="已发布版本"><Select aria-label="已发布版本" value={version} onChange={setVersion} disabled={loading}
+      options={versions.map((value) => ({ value, label: value }))} /></Form.Item>
+    {error && <Form.Item><Alert type="error" showIcon title={<span style={{ whiteSpace: 'pre-line' }}>{error}</span>} /></Form.Item>}
+    <Button type="primary" htmlType="submit" loading={loading} disabled={!version}>转换并打开</Button>
+  </Form>;
+}
+
+function Login({ success }: { success: () => void }) {
+  const { message } = App.useApp();
+  return <Flex justify="center" align="center" style={{ minHeight: '100vh' }}><Card title="登录 AutoHub" style={{ width: 'min(360px, 100% - 24px)' }}>
+    <ProForm<{ token: string }> submitter={{ resetButtonProps: false, searchConfig: { submitText: '登录' } }} onFinish={async ({ token }) => {
+      try { await api('/session', json('POST', { token })); success(); }
+      catch (error) { void message.error((error as Error).message); }
+    }}><Form.Item name="token" label="管理员令牌" rules={[{ required: true }]}><Input.Password autoComplete="current-password" /></Form.Item></ProForm>
+  </Card></Flex>;
+}
+
+function PluginEditor({ draft, save }: { draft: Manifest; save: (value: Manifest) => Promise<void> }) {
+  return <ProForm<Manifest> initialValues={draft} onFinish={save} submitter={{ resetButtonProps: false, searchConfig: { submitText: '保存草稿' } }}>
+    <ProFormText name="id" label="插件标识" readonly />
+    <ProFormText name="name" label="插件名称" placeholder="例如 测试应用巡检" rules={[{ required: true }]} />
+    <ProFormText name="version" label="版本" placeholder="例如 1.0.0" rules={[{ required: true }]} />
+    <ProFormTextArea name="description" label="简介" placeholder="例如 识别并点击红色巡检按钮" />
+    <ProFormList name="tasks" label="插件任务" min={1} alwaysShowItemLabel creatorButtonProps={{ creatorButtonText: '新增插件任务' }}
+      itemRender={({ listDom, action }, { index }) => <Card size="small" title={`任务 ${index + 1}`} extra={action} style={{ marginBottom: 12 }}>{listDom}</Card>}>
+      <ProFormText name="id" label="任务标识" placeholder="例如 audit" extra="同一插件内须唯一。" rules={[{ required: true }]} />
+      <ProFormText name="name" label="任务名称" placeholder="例如 巡检" rules={[{ required: true }]} />
+      <ProFormText name="entry" label="Pipeline 入口" placeholder="例如 Audit" extra="填写插件包 pipeline JSON 的起始节点名，区分大小写。" rules={[{ required: true }]} />
+    </ProFormList>
+  </ProForm>;
+}
+
+function Publish({ id, published }: { id?: string; published: () => Promise<void> }) {
+  const [preview, setPreview] = useState<{ file: File; manifest: Manifest }>();
+  const [busy, setBusy] = useState<'inspect' | 'publish'>();
+  const [error, setError] = useState('');
+  const query = id ? `?pluginId=${encodeURIComponent(id)}` : '';
+
+  async function inspect(file?: File) {
+    setPreview(undefined);
+    setError('');
+    if (!file) return;
+    setBusy('inspect');
+    try {
+      const manifest = await api<Manifest>(`/plugins/inspect${query}`, { method: 'POST', body: file });
+      setPreview({ file, manifest });
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(undefined); }
+  }
+
+  return <Form layout="vertical" onFinish={async () => {
+    if (!preview || busy) return;
+    setBusy('publish');
+    setError('');
+    try {
+      await api(`/plugins/import${query}`, { method: 'POST', body: preview.file });
+      await published();
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setBusy(undefined); }
+  }}><Form.Item label="插件包（ZIP）" htmlFor="workspace-archive">
+    <Input id="workspace-archive" type="file" accept=".zip" disabled={!!busy} onChange={(event) => void inspect(event.currentTarget.files?.[0])} />
+  </Form.Item>
+    {busy === 'inspect' && <Typography.Paragraph role="status">正在读取插件清单…</Typography.Paragraph>}
+    {error && <Form.Item><Alert showIcon type="error" title={error} /></Form.Item>}
+    {preview && <>
+      <Descriptions size="small" column={1} items={[
+        { label: '插件名称', children: preview.manifest.name }, { label: '插件标识', children: preview.manifest.id },
+        { label: '版本', children: preview.manifest.version },
+        ...(preview.manifest.description ? [{ label: '简介', children: preview.manifest.description }] : []),
+      ]} />
+      <Typography.Title level={5}>插件任务</Typography.Title>
+      <ul>{preview.manifest.tasks.map((task) => <li key={task.id}>{task.name} · <Typography.Text code>{task.entry}</Typography.Text></li>)}</ul>
+    </>}
+    <Button htmlType="submit" type="primary" loading={busy === 'publish'} disabled={!preview || busy === 'inspect'}>确认发布</Button>
+  </Form>;
+}
+
+function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device: Device; task?: Task; save: (value: Task) => Promise<void> }) {
+  const options = data.versions.filter((version) => device.installed[version.pluginId] === version.version).flatMap((version) => version.manifest.tasks.map((action) => ({
+    value: `${version.pluginId}:${action.id}`, label: `${version.manifest.name} · ${action.name}`,
+  })));
+  return <ProForm<{ name: string; action: string; count: number }> initialValues={{ name: task?.name, action: task ? `${task.pluginId}:${task.actionId}` : undefined, count: task?.configuration.count ?? 1 }}
+    onFinish={async ({ name, action, count }) => { const [pluginId, actionId] = action.split(':'); await save({ id: task?.id ?? '', position: task?.position ?? 0, deviceId: device.id, name, pluginId, actionId, configuration: { count } }); }}
+    submitter={{ resetButtonProps: false, searchConfig: { submitText: '保存任务' } }}>
+    <ProFormText name="name" label="任务名称" rules={[{ required: true, whitespace: true }]} />
+    <ProFormSelect name="action" label="设备已安装的插件任务" options={options} rules={[{ required: true }]} />
+    <ProFormDigit name="count" label="执行次数" min={1} max={5} rules={[{ required: true, type: 'integer', min: 1, max: 5 }]} />
+  </ProForm>;
+}
+
+function RunPanel({ run, events, device, stop }: { run: Run; events: RunEvent[]; device?: Device; stop: () => void }) {
+  const [now, setNow] = useState(Date.now);
+  const pending = active(run);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [pending]);
+  const latest = events.at(-1);
+  const lastReport = Date.parse(latest?.createdAt ?? run.createdAt);
+  const disconnected = !device || now - Date.parse(device.lastSeen) >= 18000;
+  const elapsed = Math.max(0, Math.floor((now - lastReport) / 1000));
+  const warning = pending && (disconnected ? '设备离线，等待回报' :
+    elapsed >= 30 ? `已等待 ${elapsed} 秒，暂无新的执行阶段` : undefined);
+  const completed = Math.ceil(run.progress * run.items.length / 100);
+  return <Flex vertical gap="middle">
+    <Descriptions size="small" column={1} items={[
+      { label: '状态', children: <span role="status">{statusLabel[run.status]}</span> },
+      { label: '当前任务', children: run.currentItem ? `${run.currentItem}/${run.items.length} · ${run.items[run.currentItem-1]?.name ?? ''}` : '—' },
+      { label: '最后记录', children: latest?.message ?? '等待设备回报' },
+      { label: '更新时间', children: displayTime(latest?.createdAt ?? run.createdAt) },
+      { label: '已完成任务', children: `${completed}/${run.items.length}` },
+    ]} />
+    {warning && <Alert showIcon type="warning" title={warning} />}
+    <Progress percent={run.progress} status={run.status === 'failed' ? 'exception' : undefined} />
+    {active(run) && <div><Button danger disabled={run.status === 'stopping'} onClick={stop}>停止执行</Button></div>}
+    <Typography.Title level={5}>执行顺序</Typography.Title>
+    <ol>{run.items.map((item, i) => <li key={i}>{item.name} · {item.pluginId} {item.version}</li>)}</ol>
+    <Typography.Title level={5}>运行日志</Typography.Title>
+    <div role="log"><Timeline items={events.map((event) => ({ content: `${displayTime(event.createdAt)} · ${event.message}` }))} /></div>
+  </Flex>;
+}
+
+function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void }) {
+  const { message } = App.useApp();
+  const { pathname, search } = useLocation();
+  const editingWorkflow = pathname === '/plugin-editor';
+  const workflowId = new URLSearchParams(search).get('id') ?? '';
+  const page = routes.find((route) => route.path === (editingWorkflow ? '/plugins' : pathname)) ?? routes[0];
+  const [data, setData] = useState<WorkspaceData>();
+  const [login, setLogin] = useState(false);
+  const [error, setError] = useState('');
+  const [selectedDevice, selectDevice] = useState('');
+  const [selected, select] = useState<string[]>([]);
+  const [detail, setDetail] = useState<Detail>();
+  const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
+  const [events, setEvents] = useState<RunEvent[]>([]);
+  const [starting, setStarting] = useState(false);
+  const revision = useRef(0);
+  const runID = detail?.kind === 'run' ? detail.id : undefined;
+  const refresh = useCallback(async () => {
+    const ticket = ++revision.current;
+    try { const next = await api<WorkspaceData>('/workspace'); if (ticket === revision.current) { setData(next); setError(''); setLogin(false); } }
+    catch (failure) {
+      if (ticket !== revision.current) return;
+      if (failure instanceof APIError && failure.status === 401) { setLogin(true); setData(undefined); }
+      else setError((failure as Error).message);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { setDetail(undefined); }, [pathname]);
+  useEffect(() => { if (pathname === '/plugins') void refresh(); }, [pathname, refresh]);
+  useEffect(() => {
+    if (!data) return;
+    const stream = new EventSource('/api/v1/events');
+    const timer = window.setInterval(() => void refresh(), 5000);
+    stream.onmessage = () => void refresh();
+    return () => { stream.close(); clearInterval(timer); };
+  }, [!!data, refresh]);
+  useEffect(() => {
+    let cancelled = false;
+    let request = 0;
+    setEvents([]);
+    if (!runID) return;
+    const reload = () => {
+      const ticket = ++request;
+      return api<RunEvent[]>(`/runs/${runID}/events`).then((list) => {
+        if (!cancelled && request === ticket) setEvents(list);
+      }).catch(() => undefined);
+    };
+    void reload();
+    const stream = new EventSource('/api/v1/events');
+    stream.onmessage = (event) => { if (JSON.parse(event.data).runId === runID) void reload(); };
+    const timer = window.setInterval(reload, 3500);
+    return () => { cancelled = true; stream.close(); clearInterval(timer); };
+  }, [runID]);
+
+  const action = async (work: () => Promise<void>) => {
+    try { await work(); await refresh(); }
+    catch (failure) { void message.error((failure as Error).message); }
+  };
+
+  if (login) return <Login success={() => void refresh()} />;
+  if (!data) return <Flex vertical align="center" gap="middle" style={{ padding: 32 }}>
+    <Typography.Text>{error || '正在连接 AutoHub…'}</Typography.Text>{error && <Button onClick={() => void refresh()}>重试</Button>}
+  </Flex>;
+
+  const device = data.devices.find(({ id }) => id === selectedDevice) ?? data.devices[0];
+  const deviceTasks = data.tasks.filter((task) => task.deviceId === device?.id);
+  const runnable = deviceTasks.filter(({ id }) => selected.includes(id));
+  const run = data.runs.find(({ id }) => id === runID);
+  const inProgress = data.runs.some((item) => item.deviceId === device?.id && active(item));
+  const heading = detail?.kind === 'pair' ? '设备配对' : detail?.kind === 'plugin' ? '编辑插件草稿' : detail?.kind === 'publish' ? '上传插件 ZIP' : detail?.kind === 'convert' ? '转为节点草稿' : detail?.kind === 'task' ? (detail.task ? '编辑任务' : '新增任务') : '执行详情';
+  const devicePicker = <Select aria-label="执行设备" placeholder="选择设备" value={device?.id} onChange={(id) => { selectDevice(id); select([]); }} options={data.devices.map((target) => ({ value: target.id, label: `${target.name}${online(target) ? '' : '（离线）'}` }))} />;
+  const taskButtons = <Space wrap>{devicePicker}<Button disabled={!device || !Object.keys(device.installed).length} onClick={() => setDetail({ kind: 'task' })}>新增任务</Button>
+    <Button type="primary" loading={starting} disabled={!device || !online(device) || !runnable.length || inProgress} onClick={async () => {
+      setStarting(true);
+      try { await action(async () => { const started = await api<Run>('/runs', json('POST', { deviceId: device.id, taskIds: runnable.map(({ id }) => id) })); setDetail({ kind: 'run', id: started.id }); }); }
+      finally { setStarting(false); }
+    }}>开始执行{runnable.length ? `（${runnable.length}）` : ''}</Button></Space>;
+
+  function devices() {
+    return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices} pagination={false} scroll={{ x: 580 }} columns={[
+      { title: '设备', dataIndex: 'name' }, { title: '连接状态', render: (_, target) => <Badge status={online(target) ? 'success' : 'default'} text={online(target) ? '在线' : '离线'} /> },
+      { title: '最近同步', render: (_, target) => displayTime(target.lastSeen) }, { title: '插件', render: (_, target) => Object.entries(target.installed).map(([key, version]) => <Tag key={key}>{key} {version}</Tag>) },
+    ]} />;
+  }
+
+  function drawer() {
+    if (!detail) return null;
+    if (detail.kind === 'pair') return pair ? <Descriptions column={1} items={[{ label: '配对码', children: <Typography.Text copyable code>{pair.code}</Typography.Text> }, { label: '过期时间', children: displayTime(pair.expiresAt) }]} /> : null;
+    if (detail.kind === 'plugin') {
+      const existing = data!.plugins.find((plugin) => plugin.id === detail.id);
+      if (!existing) return <Empty description="插件不存在" />;
+      return <PluginEditor key={detail.id} draft={existing.draft} save={(value) => action(async () => {
+        const manifest = { ...value, id: existing.id, description: value.description ?? '' };
+        await api(`/plugins/${encodeURIComponent(manifest.id)}`, json('PUT', manifest)); setDetail(undefined);
+      })} />;
+    }
+    if (detail.kind === 'publish') return <Publish key={detail.id ?? 'upload'} id={detail.id} published={async () => {
+      setDetail(undefined);
+      void message.success('插件已发布');
+      await refresh();
+    }} />;
+    if (detail.kind === 'convert') return <ConvertPlugin key={detail.id} id={detail.id}
+      versions={data!.versions.filter((version) => version.pluginId === detail.id).map(({ version }) => version)} />;
+    if (detail.kind === 'task' && device) return <TaskEditor key={detail.task?.id ?? 'new'} data={data!} device={device} task={detail.task} save={(task) => action(async () => {
+      await api(task.id ? `/tasks/${task.id}` : '/tasks', json(task.id ? 'PUT' : 'POST', task)); setDetail(undefined);
+    })} />;
+    if (run) return <RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
+      stop={() => void action(() => api(`/runs/${run.id}/stop`, { method: 'POST' }))} />;
+    return <Empty />;
+  }
+
+  return <ProLayout {...defaultSettings} title="AutoHub" logo={<AppstoreOutlined />} locale="zh-CN" navTheme={dark ? 'realDark' : 'light'} location={{ pathname: page.path }} route={{ path: '/', routes }}
+    menuItemRender={(item, children) => item.path ? <Link aria-label={item.name} to={item.path}>{children}</Link> : children}
+    actionsRender={() => [<Button type="text" key="theme" aria-label="切换主题" icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={changeTheme} />, <Button type="text" key="logout" onClick={() => void action(() => api('/session', { method: 'DELETE' }))}>退出</Button>]}>
+    {editingWorkflow ? <PageContainer title="插件节点编辑器" breadcrumbRender={false}>
+      <WorkflowEditor key={workflowId} id={workflowId} />
+    </PageContainer> : <PageContainer title={page.name} breadcrumbRender={false} extra={page.path === '/tasks' ? [taskButtons] : page.path === '/devices' ? [<Button key="pair" type="primary" onClick={() => void action(async () => {
+      setPair(await api('/pairing-codes', { method: 'POST' })); setDetail({ kind: 'pair' });
+    })}>配对设备</Button>] : page.path === '/plugins' ? [
+      <Button key="upload" onClick={() => setDetail({ kind: 'publish' })}>上传插件 ZIP</Button>,
+      <Button key="create" type="primary" onClick={() => history.push(editorPath())}>在线新建</Button>,
+    ] : undefined}>
+      <Flex vertical gap="middle">
+        {page.path === '/' && <><Row gutter={[16, 16]}>{[
+          ['设备', data.devices.length], ['在线', data.devices.filter(online).length], ['运行中', data.runs.filter(active).length], ['已发布插件', new Set(data.versions.map((version) => version.pluginId)).size],
+        ].map(([title, value]) => <Col xs={12} lg={6} key={title}><Card><Statistic title={title} value={value} /></Card></Col>)}</Row>{devices()}</>}
+        {page.path === '/devices' && devices()}
+        {page.path === '/plugins' && <>{devicePicker}<ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins} scroll={{ x: 620 }} columns={[
+          { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },
+          { title: '已发布版本', render: (_, item) => data.versions.find((version) => version.pluginId === item.id)?.version ?? '—' },
+          { title: '设备版本', render: (_, item) => device?.installed[item.id] ?? '—' },
+          { title: '操作', valueType: 'option', render: (_, item) => {
+            const published = data.versions.find((version) => version.pluginId === item.id);
+            const hasWorkflow = data.workflowIds?.includes(item.id);
+            return [
+              hasWorkflow ? <Button key="edit" type="link" onClick={() => history.push(editorPath(item.id))}>节点编辑</Button>
+                : <Button key="edit" type="link" onClick={() => setDetail({ kind: 'plugin', id: item.id })}>编辑草稿</Button>,
+              published && (hasWorkflow
+                ? <Tooltip key="convert" title="已有在线草稿，请打开节点编辑"><span tabIndex={0}><Button type="link" disabled>转为节点草稿</Button></span></Tooltip>
+                : <Button key="convert" type="link" onClick={() => setDetail({ kind: 'convert', id: item.id })}>转为节点草稿</Button>),
+              <Button key="publish" type="link" onClick={() => setDetail({ kind: 'publish', id: item.id })}>{published ? '上传新版本' : '上传插件包'}</Button>,
+              <Button key="install" type="link" disabled={!device || !online(device) || !published || device.installed[item.id] === published.version} onClick={() => void action(async () => {
+                await api(`/devices/${device.id}/install`, json('POST', { pluginId: item.id, version: published?.version })); void message.success('已请求设备安装');
+              })}>{device?.installed[item.id] ? '更新' : '安装'}</Button>];
+          } },
+        ]} /></>}
+        {page.path === '/tasks' && <ProTable<Task> rowKey="id" search={false} options={false} pagination={false} dataSource={deviceTasks} scroll={{ x: 560 }}
+          rowSelection={{ selectedRowKeys: runnable.map(({ id }) => id), onChange: (keys) => select(keys.map(String)) }} columns={[
+            { title: '任务', dataIndex: 'name' }, { title: '插件', dataIndex: 'pluginId' }, { title: '执行次数', dataIndex: ['configuration', 'count'] },
+            { title: '操作', valueType: 'option', render: (_, task) => [<Button key="edit" type="link" onClick={() => setDetail({ kind: 'task', task })}>编辑</Button>,
+              <Popconfirm key="delete" title={`删除「${task.name}」？`} description="执行记录会保留。" onConfirm={() => action(() => api(`/tasks/${task.id}`, { method: 'DELETE' }))}><Button danger type="link">删除</Button></Popconfirm>] },
+          ]} />}
+        {page.path === '/logs' && <ProTable<Run> rowKey="id" search={false} options={false} dataSource={data.runs} scroll={{ x: 600 }} columns={[
+          { title: '任务批次', render: (_, item) => item.items.length > 1 ? `${item.items[0]?.name}等 ${item.items.length} 项` : item.items[0]?.name },
+          { title: '状态', render: (_, item) => <Tag>{statusLabel[item.status]}</Tag> }, { title: '进度', render: (_, item) => <Progress percent={item.progress} size="small" /> },
+          { title: '启动时间', render: (_, item) => displayTime(item.createdAt) },
+          { title: '操作', valueType: 'option', render: (_, item) => <Button type="link" onClick={() => setDetail({ kind: 'run', id: item.id })}>日志</Button> },
+        ]} />}
+      </Flex>
+      <Drawer open={!!detail} title={heading} size={520} destroyOnHidden onClose={() => setDetail(undefined)}>{drawer()}</Drawer>
+    </PageContainer>}
+  </ProLayout>;
+}
+
+export default function Workspace() {
+  const [dark, setDark] = useState(false);
+  return <ConfigProvider locale={zhCN} theme={{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}><App><Manager dark={dark} changeTheme={() => setDark((value) => !value)} /></App></ConfigProvider>;
+}

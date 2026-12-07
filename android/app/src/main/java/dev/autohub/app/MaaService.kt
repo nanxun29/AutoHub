@@ -1,0 +1,164 @@
+package dev.autohub.app
+
+import android.content.res.AssetFileDescriptor
+import android.os.ParcelFileDescriptor
+import com.sun.jna.Callback
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.NativeLibrary
+import com.sun.jna.Pointer
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipInputStream
+
+/** Called through a Shizuku UserService so the native controller runs with the granted shell identity. */
+class MaaService : IMaaService.Stub() {
+    private val running = AtomicBoolean(false)
+    private val handles = Any()
+    private var active: Pair<Maa, Pointer>? = null
+    private var stopped = false
+
+    override fun destroy() { stop() }
+
+    override fun stop() {
+        synchronized(handles) {
+            stopped = true
+            active?.let { (maa, tasker) -> maa.MaaTaskerPostStop(tasker) }
+        }
+    }
+
+    override fun execute(archive: ParcelFileDescriptor, ocr: AssetFileDescriptor, entry: String, libraryDirectory: String,
+        labelComment: String, progress: IMaaProgress): String {
+        if (!running.compareAndSet(false, true)) { archive.close(); ocr.close(); return "执行引擎正忙" }
+        val diagnostics = PipelineDiagnostics { message -> runCatching { progress.report(message) } }
+        var work: File? = null
+        try {
+            synchronized(handles) { stopped = false }
+            diagnostics.stage("正在解包插件")
+            val root = java.nio.file.Files.createTempDirectory(File("/data/local/tmp").toPath(), "autohub-").toFile()
+            work = root
+            ParcelFileDescriptor.AutoCloseInputStream(archive).use { unpack(it, root) }
+            if (diagnostics.inspect(root, labelComment)) {
+                diagnostics.stage("正在准备 OCR 模型")
+                prepareOCR(ocr, root)
+            }
+            diagnostics.stage("正在加载 MaaFramework 原生库")
+            val library = File(libraryDirectory, "libMaaFramework.so")
+            check(library.isFile) { "APK 缺少 MaaFramework ARM64 原生库" }
+            System.setProperty("jna.boot.library.path", libraryDirectory)
+            NativeLibrary.addSearchPath("MaaFramework", libraryDirectory)
+            val maa = Native.load(library.absolutePath, Maa::class.java)
+            diagnostics.stage("正在加载 Pipeline 和插件资源")
+            val resource = checkNotNull(maa.MaaResourceCreate()) { "无法初始化 Maa 资源" }
+            val local = ShellController(maa, root, diagnostics::stage)
+            var controller: Pointer? = null
+            var tasker: Pointer? = null
+            val checkAndroid = CustomRecognition { _, _, _, _, _, _, roi, _, box, detail ->
+                val written = maa.MaaRectSet(box, maa.MaaRectGetX(roi), maa.MaaRectGetY(roi),
+                    maa.MaaRectGetW(roi).coerceAtLeast(1), maa.MaaRectGetH(roi).coerceAtLeast(1))
+                maa.MaaStringBufferSet(detail, "{}")
+                written
+            }
+            val contextSink = MaaEventSink { _, event, details, _ ->
+                if (event != null && details != null) {
+                    runCatching { diagnostics.native(event, details) { local.failure } }
+                }
+            }
+            try {
+                check(maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0) {
+                    "无法注册内置 Android 识别"
+                }
+                val bundle = maa.MaaResourcePostBundle(resource, root.absolutePath)
+                check(bundle != 0L && maa.MaaResourceWait(resource, bundle) == SUCCEEDED) { "加载 Pipeline 失败" }
+                synchronized(handles) { check(!stopped) { "任务已停止" } }
+                diagnostics.stage("正在连接 Android 本机控制器")
+                controller = checkNotNull(maa.MaaCustomControllerCreate(local.callbacks, null)) { "无法创建 Android 本机控制器" }
+                val connect = maa.MaaControllerPostConnection(controller)
+                check(connect != 0L && maa.MaaControllerWait(controller, connect) == SUCCEEDED) {
+                    local.failure ?: "Android 本机控制器连接失败"
+                }
+                tasker = checkNotNull(maa.MaaTaskerCreate()) { "无法创建 Maa 执行器" }
+                check(maa.MaaTaskerBindResource(tasker, resource).toInt() != 0 && maa.MaaTaskerBindController(tasker, controller).toInt() != 0) { "无法绑定 Maa 资源或控制器" }
+                check(maa.MaaTaskerAddContextSink(tasker, contextSink, null) > 0L) { "无法订阅 Maa 执行事件" }
+                diagnostics.stage("正在启动 Pipeline")
+                val task = synchronized(handles) {
+                    check(!stopped) { "任务已停止" }
+                    active = maa to tasker
+                    maa.MaaTaskerPostTask(tasker, entry, "{}")
+                }
+                check(task != 0L && maa.MaaTaskerWait(tasker, task) == SUCCEEDED) {
+                    "Maa Pipeline 执行失败或已停止"
+                }
+            } finally {
+                synchronized(handles) { active = null }
+                tasker?.let(maa::MaaTaskerDestroy)
+                controller?.let(maa::MaaControllerDestroy)
+                local.close()
+                maa.MaaResourceDestroy(resource)
+                java.lang.ref.Reference.reachabilityFence(checkAndroid)
+                java.lang.ref.Reference.reachabilityFence(contextSink)
+            }
+            return ""
+        } catch (failure: Exception) {
+            return diagnostics.failure(failure.message ?: "Maa 执行失败")
+        } catch (failure: LinkageError) {
+            return diagnostics.failure(failure.message ?: "无法加载 Maa 原生库")
+        } finally {
+            runCatching { archive.close() }
+            runCatching { ocr.close() }
+            work?.deleteRecursively()
+            running.set(false)
+        }
+    }
+
+    private companion object { const val SUCCEEDED = 3000 }
+}
+
+private fun prepareOCR(ocr: AssetFileDescriptor, root: File) {
+    val folder = File(root, "model/ocr").apply { mkdirs() }
+    val remaining = mutableSetOf("det.onnx", "rec.onnx", "keys.txt")
+    ZipInputStream(ocr.createInputStream()).use { zip ->
+        while (true) {
+            val entry = zip.nextEntry ?: break
+            check(!entry.isDirectory && remaining.remove(entry.name)) { "内置 OCR 模型文件无效" }
+            File(folder, entry.name).outputStream().use { zip.copyTo(it) }
+        }
+    }
+    check(remaining.isEmpty()) { "内置 OCR 模型不完整" }
+}
+
+fun interface CustomRecognition : Callback {
+    fun invoke(context: Pointer, taskId: Long, node: Pointer, name: Pointer, params: Pointer,
+        image: Pointer, roi: Pointer, argument: Pointer?, box: Pointer, detail: Pointer): Byte
+}
+
+fun interface MaaEventSink : Callback {
+    fun invoke(handle: Pointer?, message: String?, details: String?, argument: Pointer?)
+}
+
+interface Maa : Library {
+    fun MaaResourceCreate(): Pointer?
+    fun MaaResourcePostBundle(resource: Pointer, path: String): Long
+    fun MaaResourceWait(resource: Pointer, task: Long): Int
+    fun MaaResourceRegisterCustomRecognition(resource: Pointer, name: String, recognition: CustomRecognition, argument: Pointer?): Byte
+    fun MaaRectSet(rect: Pointer, x: Int, y: Int, width: Int, height: Int): Byte
+    fun MaaRectGetX(rect: Pointer): Int
+    fun MaaRectGetY(rect: Pointer): Int
+    fun MaaRectGetW(rect: Pointer): Int
+    fun MaaRectGetH(rect: Pointer): Int
+    fun MaaStringBufferSet(buffer: Pointer, value: String): Byte
+    fun MaaResourceDestroy(resource: Pointer)
+    fun MaaCustomControllerCreate(callbacks: ShellControllerCallbacks, arg: Pointer?): Pointer?
+    fun MaaImageBufferSetEncoded(buffer: Pointer, data: ByteArray, size: Long): Byte
+    fun MaaControllerPostConnection(controller: Pointer): Long
+    fun MaaControllerWait(controller: Pointer, task: Long): Int
+    fun MaaControllerDestroy(controller: Pointer)
+    fun MaaTaskerCreate(): Pointer?
+    fun MaaTaskerAddContextSink(tasker: Pointer, sink: MaaEventSink, argument: Pointer?): Long
+    fun MaaTaskerBindResource(tasker: Pointer, resource: Pointer): Byte
+    fun MaaTaskerBindController(tasker: Pointer, controller: Pointer): Byte
+    fun MaaTaskerPostTask(tasker: Pointer, entry: String, override: String): Long
+    fun MaaTaskerWait(tasker: Pointer, task: Long): Int
+    fun MaaTaskerPostStop(tasker: Pointer): Long
+    fun MaaTaskerDestroy(tasker: Pointer)
+}
