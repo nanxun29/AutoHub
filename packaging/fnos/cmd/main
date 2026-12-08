@@ -95,6 +95,9 @@ start_postgres() {
     chown "$RUN_USER:$RUN_GROUP" "$PGSOCK" || true
     chmod 700 "$PGSOCK" || true
     rotate "$PGLOG" 10485760
+    # pg_ctl 会以应用用户身份重新打开这个日志文件，必须是它的
+    : >> "$PGLOG" 2>/dev/null || true
+    chown "$RUN_USER:$RUN_GROUP" "$PGLOG" 2>/dev/null || true
 
     log_msg "启动 PostgreSQL（socket 目录 $PGSOCK）"
     if ! as_app "$PGBIN/pg_ctl" -D "$PGDATA" -l "$PGLOG" \

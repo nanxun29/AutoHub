@@ -52,6 +52,7 @@ grep -q "\"port\": \"$PORT1\"" "$ROOT/target/ui/config" || { echo "ui/config 端
 echo "3) main start"
 if ! "$ROOT/cmd/main" start; then
     echo "启动失败"
+    ls -ld "$ROOT" "$ROOT/var" "$ROOT/var/pgdata" "$ROOT/var/pgdata"/*.log 2>/dev/null || true
     tail -n 40 "$ROOT/var/autohub.log" || true
     tail -n 20 "$ROOT/var/postgres.log" || true
     exit 1
