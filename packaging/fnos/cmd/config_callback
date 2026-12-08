@@ -18,6 +18,7 @@ TOKEN_FILE="$ETC/admin-token.txt"
 
 die() {
     echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - 配置失败: $*" >> "$VAR/autohub.log" 2>/dev/null || true
     exit 1
 }
 
@@ -79,8 +80,10 @@ if [ "$NEW_TOKEN" != "$CURRENT_TOKEN" ]; then
 fi
 
 log "重启服务使配置生效"
-if ! "$APP/cmd/main" restart; then
-    die "配置已保存，但重启失败，请在应用中心手动启动并查看 $VAR/autohub.log"
+"$APP/cmd/main" restart
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    die "配置已保存，但重启失败（exit=$rc），请在应用中心手动启动并查看 $VAR/autohub.log"
 fi
 
 exit 0

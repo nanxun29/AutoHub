@@ -114,7 +114,9 @@ start_postgres() {
 }
 
 start_process() {
+    log_msg "start_process 开始（端口 ${AUTOHUB_PORT:-默认}）"
     if app_running && pg_ready; then
+        log_msg "服务与数据库已在运行，跳过启动"
         return 0
     fi
     # 服务在跑但数据库掉了：先收掉服务进程，避免重复启动
@@ -170,6 +172,7 @@ start_process() {
 
 stop_process() {
     local pid count=0
+    log_msg "stop_process 开始"
 
     if pid="$(pid_of)"; then
         if check_process "$pid"; then
