@@ -32,7 +32,8 @@ internal fun unpack(stream: InputStream, folder: File) {
             check(output.canonicalPath.startsWith(folder.canonicalPath + File.separator)) { "插件包路径无效" }
             if (entry.isDirectory) { output.mkdirs(); continue }
             val model = (name.startsWith("model/classify/") || name.startsWith("model/detect/")) && name.endsWith(".onnx")
-            check(model || name == "plugin.json" || name.startsWith("pipeline/") && name.endsWith(".json") || name.startsWith("image/") && name.endsWith(".png", true)) { "插件文件类型无效" }
+            check(model || name == "plugin.json" || name == COORDINATE_MARKER || name == LOOP_SCREEN_MARKER ||
+                name.startsWith("pipeline/") && name.endsWith(".json") || name.startsWith("image/") && name.endsWith(".png", true)) { "插件文件类型无效" }
             val entryLimit = if (model) MODEL_LIMIT else ENTRY_LIMIT
             output.parentFile?.mkdirs()
             output.outputStream().use { file ->

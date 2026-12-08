@@ -18,6 +18,7 @@ type RecognitionOptions struct {
 	Ratio             *float64               `json:"ratio,omitempty"`
 	Expected          []any                  `json:"expected,omitempty"`
 	Regex             bool                   `json:"regex,omitempty"`
+	Exact             bool                   `json:"exact,omitempty"`
 	Model             string                 `json:"model,omitempty"`
 	Labels            []string               `json:"labels,omitempty"`
 	Conditions        []RecognitionCondition `json:"conditions,omitempty"`
@@ -139,14 +140,20 @@ func recognitionFields(n WorkflowNode, images, models map[string]bool, depth int
 			fields["ratio"] = *n.Ratio
 		}
 	case "OCR":
+		if !incomplete && n.Exact && len(n.Expected) == 0 {
+			return nil, fmt.Errorf("等于或不等于匹配须填写预期文字")
+		}
 		expected := make([]string, 0, len(n.Expected))
 		for _, value := range n.Expected {
 			input, ok := value.(string)
 			if !ok || (!incomplete && input == "") {
 				return nil, fmt.Errorf("预期文字须为非空文本")
 			}
-			if !n.Regex {
+			if !n.Regex || n.Exact {
 				input = regexp.QuoteMeta(input)
+			}
+			if n.Exact {
+				input = "^" + input + "$"
 			}
 			expected = append(expected, input)
 		}

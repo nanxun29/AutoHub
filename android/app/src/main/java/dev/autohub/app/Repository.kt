@@ -17,12 +17,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -116,7 +118,8 @@ class Repository(private val context: Context) {
             if (!enabled || socket != null) return
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
-            val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}").build()
+            val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -153,6 +156,10 @@ class Repository(private val context: Context) {
 
     private suspend fun handle(message: JSONObject) {
         val id = message.getString("id")
+        if (message.getString("kind") == "screenshot") {
+            reportScreenshot(id)
+            return
+        }
         if (store.get("command:$id") == null) {
             val payload = message.getJSONObject("payload")
             when (message.getString("kind")) {
@@ -178,6 +185,26 @@ class Repository(private val context: Context) {
             store.put(Record("command:$id", "1"))
         }
         send(JSONObject().put("kind", "ack").put("id", id))
+    }
+
+    private suspend fun reportScreenshot(id: String) {
+        if (!id.matches(Regex("[0-9a-f]{32}"))) return
+        val output = File.createTempFile("autohub-preview-", ".png", context.cacheDir)
+        try {
+            val capture = runCatching {
+                runLock.withLock {
+                    check(activeRun == null) { "设备正在执行任务，暂时无法截图" }
+                    maa.screenshot(output)
+                }
+            }
+            val payload = capture.fold(
+                onSuccess = { output.asRequestBody("image/png".toMediaType()) },
+                onFailure = { JSONObject().put("error", it.message ?: "设备截图失败").toString().toRequestBody(JSON_TYPE) },
+            )
+            client.newCall(deviceRequest("/screenshots/$id").put(payload).build()).execute().close()
+        } finally {
+            output.delete()
+        }
     }
 
     private fun download(id: String, version: String): JSONObject {
@@ -336,6 +363,8 @@ class Repository(private val context: Context) {
     private fun deviceRequest(path: String): Request.Builder {
         val secret = checkNotNull(credentials)
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
+            .header("X-AutoHub-Capability", "coordinates-v1")
+            .header("X-AutoHub-Loop-Screen", "1")
     }
 
     private fun body(response: Response): String {

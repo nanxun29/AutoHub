@@ -56,7 +56,7 @@ func TestWorkflowJSONRejectsInvalidDocuments(t *testing.T) {
 		{"syntax", workflowJSONDocuments{"{\n \"Start\": }", docs.Manifest}, "pipeline", "invalid character", 2},
 		{"duplicate", workflowJSONDocuments{`{"Start":{"action":"Click","action":"DoNothing"}}`, docs.Manifest}, "pipeline", "重复字段", 0},
 		{"unsupported", workflowJSONDocuments{`{"Start":{"pre_delay":100}}`, docs.Manifest}, "pipeline", "pre_delay", 0},
-		{"branch", workflowJSONDocuments{`{"Start":{"next":["A","B"]}}`, docs.Manifest}, "pipeline", "next", 0},
+		{"branch", workflowJSONDocuments{`{"Start":{"next":["A","A"]},"A":{}}`, docs.Manifest}, "pipeline", "重复的下一步", 0},
 		{"terminal", workflowJSONDocuments{`{"Start":{"action":"StopTask","next":["End"]},"End":{}}`, docs.Manifest}, "pipeline", "终点", 0},
 		{"cycle", workflowJSONDocuments{`{"Start":{"next":["Other"]},"Other":{"on_error":["Start"]}}`, docs.Manifest}, "pipeline", "循环连线", 0},
 		{"dangling link", workflowJSONDocuments{`{"Start":{"on_error":["Absent"]}}`, docs.Manifest}, "pipeline", "Absent", 0},

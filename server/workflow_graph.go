@@ -26,29 +26,33 @@ type WorkflowViewport struct {
 
 type WorkflowNode struct {
 	RecognitionOptions
-	ID          string          `json:"id"`
-	Label       string          `json:"label"`
-	X           float64         `json:"x"`
-	Y           float64         `json:"y"`
-	Recognition string          `json:"recognition"`
-	Action      string          `json:"action"`
-	Next        string          `json:"next,omitempty"`
-	OnError     string          `json:"onError,omitempty"`
-	Lower       []int           `json:"lower,omitempty"`
-	Upper       []int           `json:"upper,omitempty"`
-	Count       *int            `json:"count,omitempty"`
-	Connected   *bool           `json:"connected,omitempty"`
-	Template    string          `json:"template,omitempty"`
-	Threshold   *float64        `json:"threshold,omitempty"`
-	Target      []int           `json:"target,omitempty"`
-	Begin       []int           `json:"begin,omitempty"`
-	End         []int           `json:"end,omitempty"`
-	Duration    *int            `json:"duration,omitempty"`
-	Timeout     *int            `json:"timeout,omitempty"`
-	Package     string          `json:"package,omitempty"`
-	KeyCodes    []int           `json:"keyCodes,omitempty"`
-	InputText   string          `json:"inputText,omitempty"`
-	Swipes      []WorkflowSwipe `json:"swipes,omitempty"`
+	ID           string                      `json:"id"`
+	Label        string                      `json:"label"`
+	X            float64                     `json:"x"`
+	Y            float64                     `json:"y"`
+	Recognition  string                      `json:"recognition"`
+	Action       string                      `json:"action"`
+	Next         string                      `json:"next,omitempty"`
+	NextBranches []string                    `json:"nextBranches,omitempty"`
+	OnError      string                      `json:"onError,omitempty"`
+	ReturnTo     string                      `json:"returnTo,omitempty"`
+	Loop         *WorkflowLoop               `json:"loop,omitempty"`
+	Lower        []int                       `json:"lower,omitempty"`
+	Upper        []int                       `json:"upper,omitempty"`
+	Count        *int                        `json:"count,omitempty"`
+	Connected    *bool                       `json:"connected,omitempty"`
+	Template     string                      `json:"template,omitempty"`
+	Threshold    *float64                    `json:"threshold,omitempty"`
+	Target       []int                       `json:"target,omitempty"`
+	Begin        []int                       `json:"begin,omitempty"`
+	End          []int                       `json:"end,omitempty"`
+	Duration     *int                        `json:"duration,omitempty"`
+	Timeout      *int                        `json:"timeout,omitempty"`
+	Package      string                      `json:"package,omitempty"`
+	KeyCodes     []int                       `json:"keyCodes,omitempty"`
+	InputText    string                      `json:"inputText,omitempty"`
+	Swipes       []WorkflowSwipe             `json:"swipes,omitempty"`
+	Coordinates  map[string]RelativePosition `json:"coordinates,omitempty"`
 }
 
 type WorkflowSwipe struct {
@@ -140,6 +144,16 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	if err != nil {
 		return invalid(err.Error())
 	}
+	if err := validateRelativePositions(n); err != nil {
+		return invalid(err.Error())
+	}
+	if len(n.Coordinates) != 0 {
+		fields["attach"] = map[string]any{"autohubCoordinates": n.Coordinates}
+	}
+	usable := func(key string, point []int) bool {
+		_, relative := n.Coordinates[key]
+		return coordinate(point) || relative
+	}
 	fields["action"] = n.Action
 	switch n.Action {
 	case "DoNothing":
@@ -157,7 +171,7 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			fields["duration"] = *n.Duration
 		}
 	case "Swipe":
-		if !incomplete && (!coordinate(n.Begin) || !coordinate(n.End)) {
+		if !incomplete && (!usable("begin", n.Begin) || !usable("end", n.End)) {
 			return invalid("滑动须填写有效的起点和终点坐标")
 		}
 		if len(n.Begin) > 0 {
@@ -199,7 +213,7 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			return invalid("多段滑动须包含 1 至 16 条轨迹")
 		}
 		for i, swipe := range n.Swipes {
-			if !incomplete && (!coordinate(swipe.Begin) || !coordinate(swipe.End)) {
+			if !incomplete && (!usable(fmt.Sprintf("swipes.%d.begin", i), swipe.Begin) || !usable(fmt.Sprintf("swipes.%d.end", i), swipe.End)) {
 				return invalid(fmt.Sprintf("第 %d 条轨迹须填写有效的起点和终点坐标", i+1))
 			}
 			if !validActionTime(swipe.Starting) || !validActionTime(swipe.Duration) {
@@ -210,7 +224,7 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			fields["swipes"] = n.Swipes
 		}
 	case "StopTask":
-		if !incomplete && (n.Next != "" || n.OnError != "") {
+		if !incomplete && (len(n.nextNodes()) != 0 || n.OnError != "" || n.ReturnTo != "") {
 			return invalid("停止当前任务是终点，请清除下一步和异常连线")
 		}
 	default:
@@ -222,8 +236,8 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		}
 		fields["timeout"] = *n.Timeout
 	}
-	if n.Next != "" {
-		fields["next"] = []string{n.Next}
+	if next := n.nextNodes(); len(next) != 0 {
+		fields["next"] = next
 	}
 	if n.OnError != "" {
 		fields["on_error"] = []string{n.OnError}
@@ -254,15 +268,7 @@ func compileWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		resources[image.Name] = true
 	}
 	modelNames := workflowModelNames(models)
-	pipeline := make(map[string]map[string]any, len(graph.Nodes))
-	for _, node := range graph.Nodes {
-		fields, err := nodePipeline(node, resources, modelNames)
-		if err != nil {
-			return nil, err
-		}
-		pipeline[node.ID] = fields
-	}
-	return pipeline, nil
+	return buildWorkflowPipeline(graph, resources, modelNames, false)
 }
 
 func validateWorkflowLinks(graph Workflow, incomplete bool) error {
@@ -276,13 +282,25 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 		}
 	}
 	for _, node := range graph.Nodes {
-		if node.Action == "StopTask" && (node.Next != "" || node.OnError != "") {
+		if node.Action == "StopTask" && (len(node.nextNodes()) != 0 || node.OnError != "" || node.ReturnTo != "") {
 			return badRequest(fmt.Sprintf("节点「%s」：停止当前任务是终点，请清除下一步和异常连线", node.ID))
 		}
-		for _, to := range []string{node.Next, node.OnError} {
+		seen := map[string]bool{}
+		for _, to := range node.nextNodes() {
+			if to == "" || seen[to] {
+				return badRequest(fmt.Sprintf("节点「%s」存在空白或重复的下一步", node.ID))
+			}
+			seen[to] = true
+		}
+		for _, to := range node.outgoing() {
 			if _, exists := nodes[to]; !exists && to != "" {
 				return badRequest(fmt.Sprintf("节点「%s」连到不存在的节点 %q", node.ID, to))
 			}
+		}
+	}
+	for _, node := range graph.Nodes {
+		if err := validateCoordinateAnchors(nodes, node); err != nil {
+			return err
 		}
 	}
 	if err := validateRecognitionReferences(nodes); err != nil {
@@ -298,11 +316,10 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 			return badRequest(fmt.Sprintf("节点「%s」存在循环连线", id))
 		}
 		colors[id] = 1
-		if err := visit(nodes[id].Next); err != nil {
-			return err
-		}
-		if err := visit(nodes[id].OnError); err != nil {
-			return err
+		for _, to := range nodes[id].outgoing() {
+			if err := visit(to); err != nil {
+				return err
+			}
 		}
 		colors[id] = 2
 		return nil
@@ -312,7 +329,7 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 			return err
 		}
 	}
-	return nil
+	return validateWorkflowLoops(graph, nodes, incomplete)
 }
 
 func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowModel) ([]byte, error) {
@@ -322,11 +339,21 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	}
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
-	ordered := append([]WorkflowNode(nil), graph.Nodes...)
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	byID := map[string]string{}
+	for _, node := range graph.Nodes {
+		byID[node.ID] = node.Label
+		for _, role := range loopRoles {
+			byID[loopHelper(node.ID, role)] = node.Label + " · " + loopRoleLabels[role]
+		}
+	}
+	ordered := make([]string, 0, len(pipeline))
+	for id := range pipeline {
+		ordered = append(ordered, id)
+	}
+	sort.Strings(ordered)
 	labels := make([]string, len(ordered))
-	for i, node := range ordered {
-		labels[i] = strings.NewReplacer("\r", " ", "\n", " ", "\x00", " ").Replace(node.Label)
+	for i, id := range ordered {
+		labels[i] = strings.NewReplacer("\r", " ", "\n", " ", "\x00", " ").Replace(byID[id])
 	}
 	if err := writer.SetComment(workflowLabelsPrefix + strings.Join(labels, "\n")); err != nil {
 		return nil, err
@@ -344,6 +371,22 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	}
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {
 		return nil, err
+	}
+	for _, node := range graph.Nodes {
+		if node.Loop != nil && node.Loop.Mode == "screen" {
+			if err := write(loopScreenMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	for _, node := range graph.Nodes {
+		if len(node.Coordinates) != 0 {
+			if err := write(coordinateMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	sort.Slice(images, func(i, j int) bool { return images[i].Name < images[j].Name })
 	for _, image := range images {

@@ -154,7 +154,9 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if !ed25519.Verify(pub, request("GET", "/device/plugins/"+manifest.ID+"/1.0.0", nil, auth.Token, 200), signature) {
 		t.Fatal("invalid retrieved package signature")
 	}
-	socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(host.URL, "http")+"/api/v1/device/socket", http.Header{"Authorization": {"Bearer " + auth.Token}})
+	socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(host.URL, "http")+"/api/v1/device/socket", http.Header{
+		"Authorization": {"Bearer " + auth.Token}, coordinateCapabilityHeader: {coordinateCapability},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +174,38 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 			t.Fatal("inventory did not arrive")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	screenshotEndpoint := "/devices/" + auth.DeviceID + "/screenshots"
+	var shot struct{ ID string }
+	if err := json.Unmarshal(request("POST", screenshotEndpoint, nil, "", 202), &shot); err != nil {
+		t.Fatal(err)
+	}
+	socket.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var capture deviceMessage
+	if err := socket.ReadJSON(&capture); err != nil || capture.Kind != "screenshot" || capture.ID != shot.ID {
+		t.Fatalf("screenshot command: %+v (%v)", capture, err)
+	}
+	socket.SetReadDeadline(time.Time{})
+	png := workflowPNG(t)
+	upload, err := http.NewRequest("PUT", host.URL+"/api/v1/device/screenshots/"+shot.ID, bytes.NewReader(png))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload.Header.Set("Authorization", "Bearer "+auth.Token)
+	upload.Header.Set("Content-Type", "image/png")
+	response, err := http.DefaultClient.Do(upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 204 {
+		t.Fatalf("screenshot upload: %d", response.StatusCode)
+	}
+	if status := httptestRequest(t, host.URL+"/api/v1/screenshots/"+shot.ID+"/image", "GET", auth.Token); status != 401 {
+		t.Fatalf("device credential could read screenshot: %d", status)
+	}
+	if data := request("GET", "/screenshots/"+shot.ID+"/image", nil, "", 200); !bytes.Equal(data, png) {
+		t.Fatal("screenshot did not match the device PNG")
 	}
 	var order []string
 	for _, action := range manifest.Tasks {

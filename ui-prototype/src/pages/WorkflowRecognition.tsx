@@ -1,5 +1,5 @@
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons';
-import { Button, Card, Flex, Form, Input, InputNumber, Select, Space, Switch } from 'antd';
+import { Button, Card, Flex, Form, Input, InputNumber, Select, Space, Switch, Typography } from 'antd';
 import type { ReactNode } from 'react';
 
 export const recognitionLabels = {
@@ -27,6 +27,7 @@ export type RecognitionSpec = {
   ratio?: number;
   expected?: (string | number)[];
   regex?: boolean;
+  exact?: boolean;
   model?: string;
   labels?: string[];
   conditions?: Condition[];
@@ -116,13 +117,17 @@ type Props = {
   models: WorkflowModel[];
   nodes: Option[];
   depth?: number;
+  captureRegion?: React.ReactNode;
+  relativeRegion?: string;
+  clearRelativeRegion?: () => void;
+  loopCondition?: boolean;
 };
 
-export function RecognitionFields({ spec, update, images, models, nodes, depth = 0 }: Props) {
+export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition }: Props) {
   const type = spec.recognition;
   const kind = modelKind(type);
   const conditions = spec.conditions ?? [];
-  const regionMode = spec.roiReference !== undefined ? 'reference' : spec.roi ? 'rectangle' : 'all';
+  const regionMode = relativeRegion ? 'relative' : spec.roiReference !== undefined ? 'reference' : spec.roi ? 'rectangle' : 'all';
 
   function updateCondition(index: number, condition: Condition) {
     update({ conditions: conditions.map((current, i) => index === i ? condition : current) });
@@ -146,14 +151,20 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
 
   return <>
     <Field label="识别方式"><Select aria-label="识别方式" value={type}
-      options={algorithmOptions.filter(({ value }) => depth < 16 || (value !== 'And' && value !== 'Or'))}
+      options={algorithmOptions.filter(({ value }) => (!loopCondition || value !== 'DirectHit') &&
+        (depth < 16 || (value !== 'And' && value !== 'Or')))}
       onChange={(recognition) => update(recognition === 'Custom' ? { recognition, customRecognition: 'CheckIsAndroid' } : { recognition })} /></Field>
     {(type !== 'DirectHit' || regionMode !== 'all') && <>
       <Field label="识别区域"><Select aria-label="识别区域" value={regionMode} options={[
-        { value: 'all', label: '全屏' }, { value: 'rectangle', label: '固定区域' }, { value: 'reference', label: '引用识别位置' },
-      ]} onChange={(mode) => update({
-        roi: mode === 'rectangle' ? [0, 0, 0, 0] : undefined, roiReference: mode === 'reference' ? '' : undefined,
-      })} /></Field>
+        { value: 'all', label: '全屏' }, { value: 'rectangle', label: '固定区域' },
+        ...(!loopCondition ? [{ value: 'reference', label: '引用识别位置' }] : []),
+        ...(relativeRegion ? [{ value: 'relative', label: '百分比区域', disabled: true }] : []),
+      ]} onChange={(mode) => {
+        clearRelativeRegion?.();
+        update({ roi: mode === 'rectangle' ? [0, 0, 0, 0] : undefined, roiReference: mode === 'reference' ? '' : undefined });
+      }} /></Field>
+      {relativeRegion && <Typography.Text>{relativeRegion}</Typography.Text>}
+      {captureRegion && <Field label="在截图上选识别区域">{captureRegion}</Field>}
       {regionMode === 'rectangle' && <Field label="固定区域坐标">
         <Flex gap="small" wrap>{regionLabels.map((label, index) => <InputNumber key={label} aria-label={label} placeholder={label} precision={0}
           value={spec.roi?.[index] ?? 0} style={{ width: '46%' }}
@@ -162,7 +173,7 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
       {regionMode === 'reference' && <Field label="节点标识或前置条件别名"><Input aria-label="引用识别位置" value={spec.roiReference ?? ''}
         onChange={(event) => update({ roiReference: event.target.value })} /></Field>}
     </>}
-    {type !== 'DirectHit' && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
+    {type !== 'DirectHit' && type !== 'OCR' && !loopCondition && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
     {type === 'ColorMatch' && <>
       <Field label="RGB 下限"><VectorInputs value={spec.lower} labels={['下限 R', '下限 G', '下限 B']} max={255} onChange={(lower) => update({ lower })} /></Field>
       <Field label="RGB 上限"><VectorInputs value={spec.upper} labels={['上限 R', '上限 G', '上限 B']} max={255} onChange={(upper) => update({ upper })} /></Field>
@@ -180,7 +191,19 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
       {confidence('匹配比例', '默认 0.6', spec.ratio, (ratio) => update({ ratio }))}
     </>}
     {type === 'OCR' && <>
-      <Field label="按正则匹配"><Switch aria-label="按正则匹配" checked={!!spec.regex} onChange={(regex) => update({ regex })} /></Field>
+      {!loopCondition && <Field label="文字匹配">
+        <Select aria-label="文字匹配" value={spec.exact ? spec.inverse ? 'not-equal' : 'equal' :
+          spec.regex ? spec.inverse ? 'not-regex' : 'regex' : spec.inverse ? 'not-contains' : 'contains'}
+          options={[
+            { value: 'contains', label: '包含' }, { value: 'not-contains', label: '不包含' },
+            { value: 'equal', label: '等于' }, { value: 'not-equal', label: '不等于' },
+            { value: 'regex', label: '匹配正则' }, { value: 'not-regex', label: '不匹配正则' },
+          ]} onChange={(mode) => update({
+            exact: mode === 'equal' || mode === 'not-equal',
+            regex: mode === 'regex' || mode === 'not-regex',
+            inverse: mode.startsWith('not-'),
+          })} />
+      </Field>}
       <Values label="预期文字" values={spec.expected ?? []} update={(expected) => update({ expected })} />
       {confidence('文字置信度', '默认 0.3', spec.threshold, (threshold) => update({ threshold }))}
     </>}

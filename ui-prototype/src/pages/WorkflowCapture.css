@@ -1,0 +1,48 @@
+.workflow-capture-scroll {
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+  min-width: 0;
+  max-height: 54vh;
+  background: var(--ant-color-fill-quaternary, #f5f5f5);
+}
+.workflow-capture-image {
+  position: relative;
+  max-width: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.workflow-capture-image img {
+  display: block;
+  max-height: 52vh;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+}
+.workflow-capture-zoomed { justify-content: flex-start; }
+.workflow-capture-zoomed .workflow-capture-image { max-width: none; flex: none; }
+.workflow-capture-zoomed img { max-height: 105vh; max-width: none; }
+.workflow-capture-box,
+.workflow-capture-line,
+.workflow-capture-point {
+  position: absolute;
+  pointer-events: none;
+}
+.workflow-capture-box {
+  border: 2px solid #1677ff;
+  box-shadow: inset 0 0 0 1px #fff;
+  background: #1677ff22;
+}
+.workflow-capture-anchor { border-color: #07956d; background: #07956d22; }
+.workflow-capture-line { inset: 0; width: 100%; height: 100%; }
+.workflow-capture-line line { stroke: #1677ff; stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+.workflow-capture-point {
+  width: 12px;
+  height: 12px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #1677ff;
+  transform: translate(-50%, -50%);
+}
+.workflow-capture-end { background: #07956d; }

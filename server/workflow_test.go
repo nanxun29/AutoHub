@@ -160,7 +160,7 @@ func TestWorkflowImportIncompatible(t *testing.T) {
 	for _, test := range []struct{ pipeline, diagnostic string }{
 		{`{"Start":{"action":"Screencap"}}`, "pipeline/custom.json · Start：action"},
 		{`{"Start":{"pre_delay":500}}`, "pre_delay"},
-		{`{"Start":{"next":["A","B"]},"A":{},"B":{}}`, "next"},
+		{`{"Start":{"next":[{"name":"A","jump_back":true}]},"A":{}}`, "next"},
 		{`{"Start":{"next":"Start"}}`, "循环"},
 		{`{"Start":{},"Start":{"action":"Click"}}`, "重复字段"},
 	} {

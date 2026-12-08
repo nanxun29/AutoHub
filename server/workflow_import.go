@@ -22,6 +22,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 	files := slices.Clone(archive.File)
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
 	locations := map[string]string{}
+	rawNodes := map[string]json.RawMessage{}
 	var incompatibilities []string
 	var expanded uint64
 	for _, file := range files {
@@ -42,6 +43,8 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
+		case file.Name == coordinateMarker || file.Name == loopScreenMarker:
+			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
 			if err != nil {
@@ -91,26 +94,41 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 				if previous := locations[id]; previous != "" {
 					return graph, assets, badRequest(location + "：节点重复，首次定义在 " + previous)
 				}
-				node, err := importNode(id, nodes[id])
-				if err != nil {
-					incompatibilities = append(incompatibilities, location+"："+err.Error())
-					continue
-				}
-				graph.Nodes = append(graph.Nodes, node)
+				rawNodes[id] = nodes[id]
 				locations[id] = location
 			}
 		default:
 			return graph, assets, badRequest(file.Name + "：文件类型不支持转换")
 		}
 	}
+	nodes, loops, returns, err := collapseWorkflowLoops(rawNodes)
+	if err != nil {
+		return graph, assets, badRequest(err.Error())
+	}
+	for _, id := range sortedWorkflowKeys(nodes) {
+		node, err := importNode(id, nodes[id])
+		if err != nil {
+			incompatibilities = append(incompatibilities, locations[id]+"："+err.Error())
+			continue
+		}
+		if loop, exists := loops[id]; exists {
+			node.Loop = &loop
+		}
+		node.ReturnTo = returns[id]
+		graph.Nodes = append(graph.Nodes, node)
+	}
 	if len(incompatibilities) > 0 {
 		return graph, assets, badRequest(strings.Join(incompatibilities, "\n"))
 	}
 	if raw, ok := strings.CutPrefix(archive.Comment, workflowLabelsPrefix); ok {
 		labels := strings.Split(raw, "\n")
-		if len(labels) == len(graph.Nodes) && locationsAreGenerated(locations) {
+		if len(labels) == len(rawNodes) && locationsAreGenerated(locations) {
+			byID := map[string]string{}
+			for i, id := range sortedWorkflowKeys(rawNodes) {
+				byID[id] = labels[i]
+			}
 			for i := range graph.Nodes {
-				graph.Nodes[i].Label = labels[i]
+				graph.Nodes[i].Label = byID[graph.Nodes[i].ID]
 			}
 		}
 	}
@@ -119,9 +137,9 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 		resources[image.Name] = true
 	}
 	for _, node := range graph.Nodes {
-		for _, edge := range []struct{ name, target string }{{"next", node.Next}, {"on_error", node.OnError}} {
-			if edge.target != "" && locations[edge.target] == "" {
-				return graph, assets, badRequest(fmt.Sprintf("%s · %s：找不到后继节点 %q", locations[node.ID], edge.name, edge.target))
+		for _, target := range node.outgoing() {
+			if target != "" && nodes[target] == nil {
+				return graph, assets, badRequest(fmt.Sprintf("%s：找不到后继节点 %q", locations[node.ID], target))
 			}
 		}
 		if _, err := nodePipeline(node, resources, workflowModelNames(assets.Models)); err != nil {
@@ -130,6 +148,11 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 	}
 	if _, err := compileWorkflow(graph, assets.Images, assets.Models...); err != nil {
 		return graph, assets, err
+	}
+	if len(loops) != 0 {
+		if err := verifyWorkflowLoopHelpers(graph, rawNodes, nil); err != nil {
+			return graph, assets, badRequest(err.Error())
+		}
 	}
 	layoutWorkflow(&graph)
 	return graph, assets, nil
@@ -228,6 +251,13 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 	}
 	params := map[string]any{"timeout": &node.Timeout}
 	allowed := append(recoFields, "action", "next", "on_error")
+	if raw, exists := fields["attach"]; exists {
+		node.Coordinates, err = readRelativePositions(raw)
+		if err != nil {
+			return node, fmt.Errorf("attach：%w", err)
+		}
+		allowed = append(allowed, "attach")
+	}
 	switch node.Action {
 	case "DoNothing", "":
 		node.Action = "DoNothing"
@@ -273,7 +303,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 	}
 	if value, exists := fields["swipes"]; exists {
 		var err error
-		node.Swipes, err = importSwipes(value, incomplete)
+		node.Swipes, err = importSwipes(value, incomplete || len(node.Coordinates) > 0)
 		if err != nil {
 			return node, err
 		}
@@ -286,29 +316,27 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			return node, fmt.Errorf("target：只支持固定坐标 [X, Y]")
 		}
 	}
-	for _, item := range []struct {
-		key string
-		dst *string
-	}{{"next", &node.Next}, {"on_error", &node.OnError}} {
-		value, exists := fields[item.key]
+	for _, key := range []string{"next", "on_error"} {
+		value, exists := fields[key]
 		if !exists {
 			continue
 		}
-		if json.Unmarshal(value, item.dst) != nil {
-			var list []string
-			if json.Unmarshal(value, &list) != nil || len(list) > 1 {
-				return node, fmt.Errorf("%s：只支持单个值", item.key)
-			}
-			if len(list) == 0 {
-				continue
-			}
-			*item.dst = list[0]
+		var id string
+		var targets []string
+		if json.Unmarshal(value, &id) == nil {
+			targets = []string{id}
+		} else if json.Unmarshal(value, &targets) != nil || key == "on_error" && len(targets) > 1 {
+			return node, fmt.Errorf("%s：后继节点格式不支持", key)
 		}
-		if *item.dst == "" {
-			return node, fmt.Errorf("%s：空名称无效", item.key)
+		for _, target := range targets {
+			if target == "" || strings.ContainsAny(target, "[]") {
+				return node, fmt.Errorf("%s：不支持空名称或流程指令 %q", key, target)
+			}
 		}
-		if strings.ContainsAny(*item.dst, "[]") {
-			return node, fmt.Errorf("%s：不支持流程指令 %q", item.key, *item.dst)
+		if key == "next" {
+			node.setNext(targets)
+		} else if len(targets) > 0 {
+			node.OnError = targets[0]
 		}
 	}
 	return node, nil
@@ -364,8 +392,9 @@ func layoutWorkflow(graph *Workflow) {
 		node := &graph.Nodes[indices[id]]
 		node.X, node.Y = float64(depth*245), float64(rows[depth]*140)
 		rows[depth]++
-		place(node.Next, depth+1)
-		place(node.OnError, depth+1)
+		for _, next := range node.outgoing() {
+			place(next, depth+1)
+		}
 	}
 	for _, task := range graph.Manifest.Tasks {
 		place(task.Entry, 0)

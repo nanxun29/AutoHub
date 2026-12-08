@@ -152,8 +152,14 @@ func (s *server) install(c *gin.Context) {
 			return badRequest("设备离线")
 		}
 		var version Version
-		if err := tx.Omit("archive").First(&version, "plugin_id = ? AND version = ?", input.ID, input.Version).Error; err != nil {
+		if err := tx.Select("plugin_id", "version", "archive").First(&version, "plugin_id = ? AND version = ?", input.ID, input.Version).Error; err != nil {
 			return err
+		}
+		if archiveNeedsCoordinates(version.Archive) && !s.screens.supports(device.ID) {
+			return badRequest("该插件使用百分比坐标，请升级 Android AutoHub 并重新连接")
+		}
+		if archiveHasMarker(version.Archive, loopScreenMarker) && !s.screens.supportsLoopScreen(device.ID) {
+			return badRequest("该插件使用循环画面判定，请升级 Android AutoHub 并重新连接")
 		}
 		return tx.Create(&Command{ID: randomID(), DeviceID: device.ID, Kind: "install", Payload: encoded(input)}).Error
 	})

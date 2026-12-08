@@ -1,12 +1,12 @@
-import { BaseEdge, getBezierPath, useStoreApi, type Edge, type EdgeProps } from '@xyflow/react';
+import { BaseEdge, getBezierPath, useStoreApi, type Connection, type Edge, type EdgeProps } from '@xyflow/react';
 import { XYHandle } from '@xyflow/system';
 import type { MouseEvent, TouchEvent } from 'react';
 
-export type CanvasLink = Edge<{ editable: boolean }, 'workflowLink'>;
+export type CanvasLink = Edge<{ editable: boolean; order?: number; reconnect: (connection: Connection) => void }, 'workflowLink'>;
 
 function WorkflowLink(edge: EdgeProps<CanvasLink>) {
   const store = useStoreApi();
-  const [path] = getBezierPath(edge);
+  const [path, labelX, labelY] = getBezierPath(edge);
 
   function dragTarget(event: MouseEvent<SVGCircleElement> | TouchEvent<SVGCircleElement>) {
     if (('button' in event && event.button !== 0) || !edge.sourceHandleId) return;
@@ -27,7 +27,7 @@ function WorkflowLink(edge: EdgeProps<CanvasLink>) {
       flowId: state.rfId,
       panBy: state.panBy,
       cancelConnection: state.cancelConnection,
-      onConnect: state.onConnect,
+      onConnect: edge.data?.reconnect,
       isValidConnection: state.isValidConnection,
       updateConnection: state.updateConnection,
       getTransform: () => store.getState().transform,
@@ -37,7 +37,8 @@ function WorkflowLink(edge: EdgeProps<CanvasLink>) {
   }
 
   return <>
-    <BaseEdge id={edge.id} path={path} interactionWidth={edge.interactionWidth} style={{ stroke: 'var(--workflow-edge)' }} />
+    <BaseEdge id={edge.id} path={path} interactionWidth={edge.interactionWidth} style={{ stroke: 'var(--workflow-edge)' }}
+      label={edge.data?.order} labelX={labelX} labelY={labelY} />
     {edge.selected && edge.data?.editable && <g>
       <circle cx={edge.targetX - 24} cy={edge.targetY} r={6} className="workflow-link-grip" aria-hidden="true" />
       <circle cx={edge.targetX - 24} cy={edge.targetY} r={13} className="workflow-link-hit nopan" aria-label="拖动改接连线"

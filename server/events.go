@@ -28,6 +28,7 @@ func (s *server) socket(c *gin.Context) {
 		return
 	}
 	defer connection.Close()
+	captureReady := c.GetHeader(coordinateCapabilityHeader) == coordinateCapability
 	connection.SetReadLimit(64 << 10)
 	_ = connection.SetReadDeadline(time.Now().Add(25 * time.Second))
 	connection.SetPongHandler(func(string) error { return connection.SetReadDeadline(time.Now().Add(25 * time.Second)) })
@@ -70,6 +71,8 @@ func (s *server) socket(c *gin.Context) {
 	if !refresh() {
 		return
 	}
+	s.screens.connect(id, connection, captureReady, c.GetHeader(loopScreenCapabilityHeader) == "1")
+	defer s.screens.disconnect(id, connection)
 	for {
 		select {
 		case <-done:
@@ -81,6 +84,12 @@ func (s *server) socket(c *gin.Context) {
 				return
 			}
 		case <-commands.C:
+			if capture := s.screens.take(id, connection); capture != "" {
+				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+				if connection.WriteJSON(gin.H{"id": capture, "kind": "screenshot", "payload": gin.H{}}) != nil {
+					return
+				}
+			}
 			var pending []Command
 			if s.db.Where("device_id = ? AND acknowledged_at IS NULL", id).Order("created_at, id").Limit(64).Find(&pending).Error != nil {
 				return

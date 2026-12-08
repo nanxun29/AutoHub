@@ -10,6 +10,8 @@ internal const val NODE_LABELS_PREFIX = "AutoHub-Node-Labels/1\n"
 internal class PipelineDiagnostics(private val report: (String) -> Unit) {
     private val nodes = mutableMapOf<String, JSONObject>()
     private val labels = mutableMapOf<String, String>()
+    private val loopStages = mutableMapOf<String, Pair<String, String>>()
+    private val rounds = mutableMapOf<String, Int>()
     private var wait = ""
     private var hit = false
     private var branch = false
@@ -25,6 +27,21 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
             // Match Go's UTF-8 string ordering independently of JSONObject iteration order.
             val names = pipeline.keys().asSequence().sortedWith { left, right -> compareNodeIds(left, right) }.toList()
             names.forEach { name -> pipeline.optJSONObject(name)?.let { nodes[name] = it } }
+            names.forEach { name ->
+                val head = pipeline.optJSONObject(name) ?: return@forEach
+                val loop = head.optJSONObject("attach")?.optJSONObject("autohubLoop") ?: return@forEach
+                val mode = loop.optString("mode")
+                references(head.opt("next")).forEach { helper ->
+                    val role = helper.substringAfterLast('_')
+                    val status = when (role) {
+                        "round" -> "round"
+                        "condition" -> if (mode == "screen") "列表区域连续两轮无明显变化" else "满足退出条件"
+                        "limit" -> if (mode == "count") "完成固定轮次" else "达到次数上限"
+                        else -> return@forEach
+                    }
+                    loopStages[helper] = name to status
+                }
+            }
             if (file.relativeTo(root).invariantSeparatorsPath == "pipeline/workflow.json" && comment.startsWith(NODE_LABELS_PREFIX)) {
                 val authored = comment.removePrefix(NODE_LABELS_PREFIX).split('\n')
                 if (authored.size == names.size) names.zip(authored).forEach { (name, label) ->
@@ -79,7 +96,16 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
             }
             "Node.Action.Succeeded" -> {
                 branch = false
-                stage("节点「$name」· ${action(id)}成功")
+                val loop = loopStages[id]
+                if (loop == null) stage("节点「$name」· ${action(id)}成功")
+                else {
+                    val (head, status) = loop
+                    val count = rounds[head] ?: 0
+                    if (status == "round") {
+                        rounds[head] = count + 1
+                        stage("循环「${display(head)}」· 第 ${count + 1} 轮")
+                    } else stage("循环「${display(head)}」· $status（$count 轮）")
+                }
             }
             "Node.Action.Failed" -> {
                 branch = true

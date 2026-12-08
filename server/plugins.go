@@ -61,7 +61,10 @@ func validateArchive(data []byte) (Manifest, error) {
 	resources := map[string]bool{}
 	required := map[string]string{}
 	recognitionNodes := map[string]WorkflowNode{}
+	adaptiveNodes := map[string]WorkflowNode{}
+	hasCoordinateMarker := false
 	var total uint64
+	var hasLoopScreenMarker, usesLoopScreen bool
 	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
 		if name == "" || name == "." || name == ".." || path.Clean(name) != name || strings.HasPrefix(name, "../") || strings.HasPrefix(name, "/") || strings.ContainsAny(name, `\:`) || seen[strings.ToLower(name)] {
@@ -78,7 +81,7 @@ func validateArchive(data []byte) (Manifest, error) {
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
 		_, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
-		if name != "plugin.json" && !pipeline && !isModel && !image {
+		if name != "plugin.json" && name != coordinateMarker && name != loopScreenMarker && !pipeline && !isModel && !image {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -96,7 +99,17 @@ func validateArchive(data []byte) (Manifest, error) {
 		if isModel || image {
 			resources[name] = true
 		}
-		if name == "plugin.json" {
+		if name == coordinateMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
+				return manifest, errors.New("百分比坐标版本标记无效")
+			}
+			hasCoordinateMarker = true
+		} else if name == loopScreenMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
+				return manifest, errors.New("循环画面判定版本标记无效")
+			}
+			hasLoopScreenMarker = true
+		} else if name == "plugin.json" {
 			if json.Unmarshal(body, &manifest) != nil {
 				return manifest, errors.New("plugin.json 无效")
 			}
@@ -108,11 +121,32 @@ func validateArchive(data []byte) (Manifest, error) {
 			for entry, raw := range nodes {
 				location := name + " · " + entry
 				var node struct {
-					Action  string `json:"action"`
-					Package string `json:"package"`
+					Action            string                     `json:"action"`
+					Package           string                     `json:"package"`
+					CustomRecognition string                     `json:"custom_recognition"`
+					Attach            map[string]json.RawMessage `json:"attach"`
 				}
 				if err := json.Unmarshal(raw, &node); err != nil {
 					return manifest, fmt.Errorf("%s：节点格式无效", location)
+				}
+				if _, exists := node.Attach["autohubCoordinates"]; exists {
+					authored, err := readPipelineNode(entry, raw, false)
+					if err == nil {
+						err = validateRelativePositions(authored)
+					}
+					if err != nil || len(authored.Coordinates) == 0 || name != "pipeline/workflow.json" {
+						return manifest, fmt.Errorf("%s：百分比坐标无效或文件不受支持：%v", location, err)
+					}
+					adaptiveNodes[entry] = authored
+				}
+				if node.CustomRecognition == loopScreenRecognition {
+					if name != "pipeline/workflow.json" || node.Action != "DoNothing" {
+						return manifest, fmt.Errorf("%s：循环画面判定位置无效", location)
+					}
+					usesLoopScreen = true
+					recognitionNodes[entry] = WorkflowNode{ID: entry, Recognition: "Custom"}
+					entries[entry] = true
+					continue
 				}
 				switch node.Action {
 				case "", "DoNothing", "Click", "Swipe", "Screencap", "LongPress", "ClickKey", "InputText", "MultiSwipe", "StopTask":
@@ -132,6 +166,12 @@ func validateArchive(data []byte) (Manifest, error) {
 				entries[entry] = true
 			}
 		}
+	}
+	if hasCoordinateMarker != (len(adaptiveNodes) != 0) {
+		return manifest, errors.New("百分比坐标与插件版本标记不匹配")
+	}
+	if hasLoopScreenMarker != usesLoopScreen {
+		return manifest, errors.New("循环画面判定与插件版本标记不匹配")
 	}
 	for key, location := range required {
 		if resources[key] {
@@ -162,6 +202,11 @@ func validateArchive(data []byte) (Manifest, error) {
 	for _, action := range manifest.Tasks {
 		if !entries[action.Entry] {
 			return manifest, fmt.Errorf("缺少 Pipeline 入口 %s", action.Entry)
+		}
+	}
+	if hasCoordinateMarker || hasLoopScreenMarker {
+		if _, _, err := importWorkflow(data); err != nil {
+			return manifest, err
 		}
 	}
 	return manifest, nil
@@ -329,6 +374,31 @@ func (s *server) download(c *gin.Context) {
 	if report(c, s.db.First(&version, "plugin_id = ? AND version = ?", c.Param("id"), c.Param("version")).Error) {
 		return
 	}
+	if archiveNeedsCoordinates(version.Archive) && c.GetHeader(coordinateCapabilityHeader) != coordinateCapability {
+		fail(c, 409, "该插件使用百分比坐标，请升级 Android AutoHub")
+		return
+	}
+	if archiveHasMarker(version.Archive, loopScreenMarker) && c.GetHeader(loopScreenCapabilityHeader) != "1" {
+		fail(c, 409, "该插件使用循环画面判定，请升级 Android AutoHub")
+		return
+	}
 	c.Header("X-AutoHub-Signature", version.Signature)
 	c.Data(200, "application/zip", version.Archive)
+}
+
+func archiveNeedsCoordinates(data []byte) bool {
+	return archiveHasMarker(data, coordinateMarker)
+}
+
+func archiveHasMarker(data []byte, marker string) bool {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return false
+	}
+	for _, file := range archive.File {
+		if file.Name == marker {
+			return true
+		}
+	}
+	return false
 }

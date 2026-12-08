@@ -247,7 +247,9 @@ func workflowResourceReferences(data JSON, matches func(WorkflowNode) bool) ([]s
 	}
 	references := []string{}
 	for _, node := range graph.Nodes {
-		if usesResource(node, map[string]bool{node.ID: true}) {
+		visited := map[string]bool{node.ID: true}
+		if usesResource(node, visited) || node.Loop != nil && node.Loop.Condition != nil &&
+			usesResource(*node.Loop.Condition, map[string]bool{node.ID: true}) {
 			label := node.Label
 			if label == "" {
 				label = node.ID

@@ -71,4 +71,12 @@ class MaaConnection(private val context: Context) {
     }
 
     fun stop() { service?.stop() }
+
+    suspend fun screenshot(destination: File) {
+        val runner = connect()
+        ParcelFileDescriptor.open(destination, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {
+            val error = runner.screenshot(it)
+            check(error.isEmpty()) { error }
+        }
+    }
 }

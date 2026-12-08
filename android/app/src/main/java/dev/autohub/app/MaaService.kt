@@ -7,6 +7,7 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
+import com.sun.jna.ptr.ByteByReference
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
@@ -26,6 +27,22 @@ class MaaService : IMaaService.Stub() {
             active?.let { (maa, tasker) -> maa.MaaTaskerPostStop(tasker) }
         }
     }
+
+    override fun screenshot(output: ParcelFileDescriptor): String =
+        ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
+            if (!running.compareAndSet(false, true)) return@use "设备正在执行任务，暂时无法截图"
+            var work: File? = null
+            try {
+                work = java.nio.file.Files.createTempDirectory(File("/data/local/tmp").toPath(), "autohub-preview-").toFile()
+                stream.write(captureScreen(work, 8L * 1024 * 1024))
+                ""
+            } catch (error: Exception) {
+                error.message ?: "设备截图失败"
+            } finally {
+                work?.deleteRecursively()
+                running.set(false)
+            }
+        }
 
     override fun execute(archive: ParcelFileDescriptor, ocr: AssetFileDescriptor, entry: String, libraryDirectory: String,
         labelComment: String, progress: IMaaProgress): String {
@@ -51,6 +68,8 @@ class MaaService : IMaaService.Stub() {
             diagnostics.stage("正在加载 Pipeline 和插件资源")
             val resource = checkNotNull(maa.MaaResourceCreate()) { "无法初始化 Maa 资源" }
             val local = ShellController(maa, root, diagnostics::stage)
+            val adaptive = AdaptiveCoordinates(maa, local, diagnostics::stage)
+            val loopScreen = LoopScreen(maa, root, adaptive, { synchronized(handles) { stopped } }, diagnostics::stage)
             var controller: Pointer? = null
             var tasker: Pointer? = null
             val checkAndroid = CustomRecognition { _, _, _, _, _, _, roi, _, box, detail ->
@@ -59,12 +78,17 @@ class MaaService : IMaaService.Stub() {
                 maa.MaaStringBufferSet(detail, "{}")
                 written
             }
-            val contextSink = MaaEventSink { _, event, details, _ ->
+            var usesCoordinates = false
+            val contextSink = MaaEventSink { context, event, details, _ ->
                 if (event != null && details != null) {
+                    if (context != null && usesCoordinates) runCatching { adaptive.remember(context, event, details) }
                     runCatching { diagnostics.native(event, details) { local.failure } }
                 }
             }
             try {
+                usesCoordinates = adaptive.prepare(root)
+                if (usesCoordinates) adaptive.register(resource)
+                if (loopScreen.prepare()) loopScreen.register(resource)
                 check(maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0) {
                     "无法注册内置 Android 识别"
                 }
@@ -97,6 +121,8 @@ class MaaService : IMaaService.Stub() {
                 maa.MaaResourceDestroy(resource)
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(contextSink)
+                java.lang.ref.Reference.reachabilityFence(adaptive)
+                java.lang.ref.Reference.reachabilityFence(loopScreen)
             }
             return ""
         } catch (failure: Exception) {
@@ -136,11 +162,19 @@ fun interface MaaEventSink : Callback {
     fun invoke(handle: Pointer?, message: String?, details: String?, argument: Pointer?)
 }
 
+fun interface CustomAction : Callback {
+    fun invoke(context: Pointer, taskId: Long, node: Pointer, name: Pointer, params: Pointer,
+        recognitionId: Long, box: Pointer, argument: Pointer?): Byte
+}
+
 interface Maa : Library {
     fun MaaResourceCreate(): Pointer?
     fun MaaResourcePostBundle(resource: Pointer, path: String): Long
     fun MaaResourceWait(resource: Pointer, task: Long): Int
     fun MaaResourceRegisterCustomRecognition(resource: Pointer, name: String, recognition: CustomRecognition, argument: Pointer?): Byte
+    fun MaaResourceRegisterCustomAction(resource: Pointer, name: String, action: CustomAction, argument: Pointer?): Byte
+    fun MaaRectCreate(): Pointer?
+    fun MaaRectDestroy(rect: Pointer)
     fun MaaRectSet(rect: Pointer, x: Int, y: Int, width: Int, height: Int): Byte
     fun MaaRectGetX(rect: Pointer): Int
     fun MaaRectGetY(rect: Pointer): Int
@@ -150,7 +184,10 @@ interface Maa : Library {
     fun MaaResourceDestroy(resource: Pointer)
     fun MaaCustomControllerCreate(callbacks: ShellControllerCallbacks, arg: Pointer?): Pointer?
     fun MaaImageBufferSetEncoded(buffer: Pointer, data: ByteArray, size: Long): Byte
+    fun MaaImageBufferWidth(buffer: Pointer): Int
+    fun MaaImageBufferHeight(buffer: Pointer): Int
     fun MaaControllerPostConnection(controller: Pointer): Long
+    fun MaaControllerPostScreencap(controller: Pointer): Long
     fun MaaControllerWait(controller: Pointer, task: Long): Int
     fun MaaControllerDestroy(controller: Pointer)
     fun MaaTaskerCreate(): Pointer?
@@ -158,6 +195,14 @@ interface Maa : Library {
     fun MaaTaskerBindResource(tasker: Pointer, resource: Pointer): Byte
     fun MaaTaskerBindController(tasker: Pointer, controller: Pointer): Byte
     fun MaaTaskerPostTask(tasker: Pointer, entry: String, override: String): Long
+    fun MaaTaskerGetController(tasker: Pointer): Pointer
+    fun MaaContextGetTasker(context: Pointer): Pointer
+    fun MaaContextRunRecognition(context: Pointer, entry: String, override: String, image: Pointer): Long
+    fun MaaContextRunActionDirect(taskerContext: Pointer, type: String, params: String, box: Pointer, detail: String): Long
+    fun MaaTaskerGetRecognitionDetail(tasker: Pointer, id: Long, name: Pointer?, algorithm: Pointer?, hit: ByteByReference,
+        box: Pointer, detail: Pointer?, raw: Pointer?, draws: Pointer?): Byte
+    fun MaaTaskerGetActionDetail(tasker: Pointer, id: Long, name: Pointer?, action: Pointer?, box: Pointer?,
+        success: ByteByReference, detail: Pointer?): Byte
     fun MaaTaskerWait(tasker: Pointer, task: Long): Int
     fun MaaTaskerPostStop(tasker: Pointer): Long
     fun MaaTaskerDestroy(tasker: Pointer)

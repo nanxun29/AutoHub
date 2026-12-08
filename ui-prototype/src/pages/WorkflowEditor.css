@@ -73,6 +73,8 @@
 .workflow-step-summary { color: var(--workflow-muted); line-height: 18px; }
 .workflow-step-summary strong { color: var(--node-color); font-weight: 600; }
 .workflow-step-port { position: relative; line-height: 27px; text-align: right; padding-right: 4px; }
+.workflow-step-return { text-align: left; padding-left: 4px; }
+.workflow-step-return .react-flow__handle-left { left: -14px; right: auto; }
 .workflow-step .react-flow__handle {
   --port-color: var(--workflow-primary);
   width: 26px;

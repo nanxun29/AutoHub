@@ -36,10 +36,11 @@ var workflowSchema string
 var workflowModelsSchema string
 
 type server struct {
-	db     *gorm.DB
-	key    ed25519.PrivateKey
-	admin  string
-	secure bool
+	db      *gorm.DB
+	key     ed25519.PrivateKey
+	admin   string
+	secure  bool
+	screens screenshotStore
 }
 
 func main() {
@@ -183,6 +184,7 @@ func (s *server) routes(web string) *gin.Engine {
 	device.GET("/socket", s.socket)
 	device.GET("/plugins/:id/:version", s.download)
 	device.POST("/events", s.receiveEvents)
+	device.PUT("/screenshots/:capture", s.finishScreenshot)
 	admin := api.Group("", s.requireAdmin)
 	admin.DELETE("/session", func(c *gin.Context) { s.cookie(c, "", -1); c.Status(204) })
 	admin.GET("/workspace", s.workspace)
@@ -205,6 +207,9 @@ func (s *server) routes(web string) *gin.Engine {
 	workflow.POST("/models", s.addWorkflowModel)
 	workflow.DELETE("/models", s.deleteWorkflowModel)
 	admin.POST("/devices/:device/install", s.install)
+	admin.POST("/devices/:device/screenshots", s.startScreenshot)
+	admin.GET("/screenshots/:capture", s.screenshotStatus)
+	admin.GET("/screenshots/:capture/image", s.screenshotImage)
 	admin.POST("/tasks", s.saveTask)
 	admin.PUT("/tasks/:id", s.saveTask)
 	admin.DELETE("/tasks/:id", s.deleteTask)

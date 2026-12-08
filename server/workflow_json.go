@@ -29,13 +29,9 @@ type workflowJSONError struct {
 func (e *workflowJSONError) Error() string { return e.Message }
 
 func exportWorkflowJSON(graph Workflow) (workflowJSONDocuments, error) {
-	pipeline := make(map[string]map[string]any, len(graph.Nodes))
-	for _, node := range graph.Nodes {
-		fields, err := buildNodePipeline(node, nil, nil, true)
-		if err != nil {
-			return workflowJSONDocuments{}, err
-		}
-		pipeline[node.ID] = fields
+	pipeline, err := buildWorkflowPipeline(graph, nil, nil, true)
+	if err != nil {
+		return workflowJSONDocuments{}, err
 	}
 	if graph.Manifest.Tasks == nil {
 		graph.Manifest.Tasks = []Action{}
@@ -128,7 +124,14 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 	if err != nil {
 		return Workflow{}, failManifest(err)
 	}
-	fields, err := readWorkflowJSONObject(docs.Pipeline)
+	raw, err := readWorkflowJSONObject(docs.Pipeline)
+	if err != nil {
+		return Workflow{}, failPipeline(err)
+	}
+	if len(raw) > 1500 {
+		return Workflow{}, failPipeline(fmt.Errorf("Pipeline 节点超限"))
+	}
+	fields, loops, returns, err := collapseWorkflowLoops(raw)
 	if err != nil {
 		return Workflow{}, failPipeline(err)
 	}
@@ -172,10 +175,14 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 				oldJSON, _ := json.Marshal(oldFields)
 				newJSON, _ := json.Marshal(newFields)
 				if sameWorkflowJSON(oldJSON, newJSON) {
-					old.Next, old.OnError = node.Next, node.OnError
+					old.Next, old.NextBranches, old.OnError = node.Next, node.NextBranches, node.OnError
 					node = old
 				}
 			}
+		}
+		node.Loop, node.ReturnTo = nil, returns[id]
+		if loop, exists := loops[id]; exists {
+			node.Loop = &loop
 		}
 		if _, err := buildNodePipeline(node, nil, nil, true); err != nil {
 			return err
@@ -202,6 +209,11 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 	}
 	if err := validateWorkflowLinks(result, true); err != nil {
 		return Workflow{}, failPipeline(err)
+	}
+	if len(loops) != 0 {
+		if err := verifyWorkflowLoopHelpers(result, raw, &previous); err != nil {
+			return Workflow{}, failPipeline(err)
+		}
 	}
 	placeWorkflowJSONNodes(&result, len(existing))
 	return result, nil

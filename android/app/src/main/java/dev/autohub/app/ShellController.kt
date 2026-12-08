@@ -60,6 +60,8 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     private var injectEvent: ((InputEvent) -> Boolean)? = null
     @Volatile var failure: String? = null
         private set
+    @Volatile var frame: CoordinateFrame? = null
+        private set
 
     val callbacks = ShellControllerCallbacks().apply {
         connect = ShellControllerCallbacks.Check { perform("初始化 Android 控制器") {
@@ -77,9 +79,8 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
             command(null, "/system/bin/am", "force-stop", name)
         } }
         screencap = ShellControllerCallbacks.Write { _, buffer -> perform("获取手机截图") {
-            val output = File(work, "screen.png")
-            command(output, "/system/bin/screencap", "-p")
-            val png = output.readBytes()
+            val png = captureScreen(work)
+            frame = CoordinateFrame.fromPng(png)
             check(png.isNotEmpty() && maa.MaaImageBufferSetEncoded(buffer, png, png.size.toLong()).toInt() != 0) { "截图解码失败" }
         } }
         click = ShellControllerCallbacks.Point { x, y, _ -> perform("点击") { down(0, x, y, 1); up(0) } }
@@ -222,4 +223,18 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     private companion object {
         val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     }
+}
+
+internal fun captureScreen(work: File, limit: Long = Long.MAX_VALUE): ByteArray {
+    val output = File(work, "screen.png")
+    val errors = File(work, "screen.err")
+    val process = ProcessBuilder("/system/bin/screencap", "-p").redirectOutput(output).redirectError(errors).start()
+    if (!process.waitFor(8, TimeUnit.SECONDS)) {
+        process.destroyForcibly()
+        error("获取手机截图超时")
+    }
+    check(process.exitValue() == 0) { errors.readText().trim().take(300).ifBlank { "获取手机截图失败" } }
+    check(output.length() >= 24) { "截图为空或无效" }
+    check(output.length() <= limit) { "截图超过 8 MiB" }
+    return output.readBytes()
 }
