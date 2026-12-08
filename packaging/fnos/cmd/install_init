@@ -1,12 +1,9 @@
 #!/bin/bash
-# 安装前检查：fnOS 通过 docker-project 托管容器，需要宿主机 docker 可用。
+# 安装前：只做环境记录。数据库随包自带，不依赖系统 PostgreSQL。
 set -uo pipefail
 
-die() {
-    echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
-    exit 1
-}
-
-command -v docker >/dev/null 2>&1 || die "未找到 docker 命令，请在 fnOS 中启用 Docker 服务后重试。"
+VAR="${TRIM_PKGVAR:-/var/apps/autohub/var}"
+mkdir -p "$VAR" 2>/dev/null || true
+echo "$(date '+%Y-%m-%d %H:%M:%S') - 开始安装 AutoHub（${TRIM_APPVER:-unknown}），使用包内 PostgreSQL" >> "$VAR/autohub.log"
 
 exit 0

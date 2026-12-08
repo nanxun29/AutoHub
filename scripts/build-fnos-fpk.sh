@@ -1,38 +1,43 @@
 #!/usr/bin/env bash
-# 构建 fnOS 应用包（.fpk）。CI 与本地共用同一条命令，产物只依赖传入的版本号与镜像地址。
+# 构建 fnOS 应用包（.fpk）：原生运行，包内自带 PostgreSQL 17。
 #
-#   scripts/build-fnos-fpk.sh --version 0.2.0 \
-#       --image ccr.ccs.tencentyun.com/nanxun111/autohub:0.2.0
+#   scripts/build-fnos-fpk.sh --version 0.2.0 --payload dist/payload
 #
-# 依赖：bash、curl 或 wget、sed、tar；fnpack 会自动下载到 .cache/fnpack。
+# payload 目录约定：
+#   payload/autohub                 服务端二进制（linux/amd64，静态编译）
+#   payload/web/                    管理台静态文件（dist-app）
+#   payload/pg/usr/...              由 scripts/fetch-fnos-pg.sh 生成
+#
+# 依赖：bash、curl 或 wget、sed、tar；fnpack 自动下载到 .cache/fnpack。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/packaging/fnos"
 APPNAME="autohub"
+PG_MAJOR="${PG_MAJOR:-17}"
 FNPACK_VERSION="${FNPACK_VERSION:-1.2.3}"
 VERSION=""
-IMAGE=""
+PAYLOAD=""
 OUTPUT="$ROOT/dist"
 CHANGELOG=""
 FNPACK_BIN="${FNPACK_BIN:-}"
 
 usage() {
     cat <<'USAGE'
-用法: scripts/build-fnos-fpk.sh --version <x.y.z> --image <镜像地址> [选项]
+用法: scripts/build-fnos-fpk.sh --version <x.y.z> --payload <目录> [选项]
 
   --version <x.y.z>   应用版本号，写入 manifest（必填）
-  --image <ref>      容器镜像地址，写入 docker-compose.yaml（必填）
-  --output <dir>     产物目录，默认 dist/
-  --changelog <text> 更新说明，写入 manifest
-  --fnpack <path>    使用已有的 fnpack 可执行文件
+  --payload <dir>     运行文件目录，需含 autohub、web/、pg/（必填）
+  --output <dir>      产物目录，默认 dist/
+  --changelog <text>  更新说明，写入 manifest
+  --fnpack <path>     使用已有的 fnpack 可执行文件
 USAGE
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) VERSION="${2:-}"; shift 2 ;;
-        --image) IMAGE="${2:-}"; shift 2 ;;
+        --payload) PAYLOAD="${2:-}"; shift 2 ;;
         --output) OUTPUT="${2:-}"; shift 2 ;;
         --changelog) CHANGELOG="${2:-}"; shift 2 ;;
         --fnpack) FNPACK_BIN="${2:-}"; shift 2 ;;
@@ -44,9 +49,13 @@ done
 [ -n "$VERSION" ] || { echo "缺少 --version" >&2; exit 2; }
 printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' \
     || { echo "版本号需为 x.y.z 形式: $VERSION" >&2; exit 2; }
-[ -n "$IMAGE" ] || { echo "缺少 --image" >&2; exit 2; }
-printf '%s' "$IMAGE" | grep -Eq '^[a-z0-9][a-z0-9._:/-]*$' \
-    || { echo "镜像地址不合法: $IMAGE" >&2; exit 2; }
+[ -n "$PAYLOAD" ] || { echo "缺少 --payload" >&2; exit 2; }
+[ -d "$PAYLOAD" ] || { echo "payload 目录不存在: $PAYLOAD" >&2; exit 2; }
+PAYLOAD_ABS="$(cd "$PAYLOAD" && pwd)"
+[ -f "$PAYLOAD_ABS/autohub" ] || { echo "payload 缺少 autohub 二进制" >&2; exit 2; }
+[ -d "$PAYLOAD_ABS/web" ] || { echo "payload 缺少 web/" >&2; exit 2; }
+[ -d "$PAYLOAD_ABS/pg/usr/lib/postgresql/$PG_MAJOR/bin" ] \
+    || { echo "payload 缺少 pg/（先运行 scripts/fetch-fnos-pg.sh）" >&2; exit 2; }
 
 # manifest 是 INI，changelog 不能带换行，也不能出现 sed 的替换分隔符
 CHANGELOG="$(printf '%s' "${CHANGELOG:-AutoHub $VERSION}" | tr -d '\r\n' | tr -d '|&\\')"
@@ -122,13 +131,17 @@ mkdir -p "$STAGE/app/ui/images"
 cp "$STAGE/ICON.PNG" "$STAGE/app/ui/images/icon_64.png"
 cp "$STAGE/ICON_256.PNG" "$STAGE/app/ui/images/icon_256.png"
 
+# 运行文件：二进制 + 管理台 + 内置 PostgreSQL
+cp "$PAYLOAD_ABS/autohub" "$STAGE/app/autohub"
+chmod 755 "$STAGE/app/autohub"
+cp -R "$PAYLOAD_ABS/web" "$STAGE/app/web"
+cp -R "$PAYLOAD_ABS/pg" "$STAGE/app/pg"
+chmod -R a+rX "$STAGE/app/pg" "$STAGE/app/web"
+
 mkdir -p "$STAGE/wizard"
 sed -e "s|__VERSION__|$VERSION|g" -e "s|__CHANGELOG__|$CHANGELOG|g" \
     "$STAGE/manifest" > "$STAGE/manifest.new"
 mv "$STAGE/manifest.new" "$STAGE/manifest"
-sed -e "s|__IMAGE__|$IMAGE|g" \
-    "$STAGE/app/docker/docker-compose.yaml" > "$STAGE/app/docker/docker-compose.yaml.new"
-mv "$STAGE/app/docker/docker-compose.yaml.new" "$STAGE/app/docker/docker-compose.yaml"
 
 chmod +x "$STAGE"/cmd/*
 case "$(uname -s)" in
@@ -140,7 +153,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-if grep -rn '__[A-Z_]\+__' "$STAGE/manifest" "$STAGE/app/docker/docker-compose.yaml"; then
+if grep -rn '__[A-Z_]\+__' "$STAGE/manifest"; then
     echo "仍有未替换的占位符" >&2
     exit 1
 fi
@@ -165,5 +178,5 @@ else
     ( cd "$OUT_ABS" && shasum -a 256 "$(basename "$ARTIFACT")" > "$(basename "$ARTIFACT").sha256" )
 fi
 
-echo "产物: $ARTIFACT"
+echo "产物: $ARTIFACT ($(du -h "$ARTIFACT" | cut -f1))"
 tar tzf "$ARTIFACT" | sort | sed 's/^/  /'

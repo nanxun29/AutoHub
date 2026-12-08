@@ -1,6 +1,9 @@
 #!/bin/bash
-# 安装完成后生成运行环境：数据库密码、管理台令牌、插件签名种子。
-# 已存在的环境文件优先复用，避免“保留数据重装”后数据库密码对不上。
+# 安装完成后准备运行环境：管理员令牌、插件签名种子、数据库连接串。
+#
+# 数据库由包内自带的 PostgreSQL 17 提供，数据目录在 @appdata，仅监听应用私有
+# unix socket（不占 TCP 端口，也不使用 fnOS 系统自带的 PostgreSQL）。
+# 初始化（initdb）与建库在服务首次启动时由 cmd/main 完成。
 set -uo pipefail
 
 ETC="${TRIM_PKGETC:?}"
@@ -8,7 +11,8 @@ VAR="${TRIM_PKGVAR:?}"
 ENV_FILE="$ETC/autohub.env"
 BACKUP_FILE="$VAR/autohub.env.bak"
 TOKEN_FILE="$ETC/admin-token.txt"
-PG_DIR="$VAR/postgres"
+RUN_USER="${TRIM_USERNAME:-autohub}"
+RUN_GROUP="${TRIM_GROUPNAME:-$RUN_USER}"
 
 die() {
     echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
@@ -18,8 +22,6 @@ die() {
 log() {
     echo "[AutoHub] $*"
 }
-
-mkdir -p "$ETC" "$VAR" "$PG_DIR" || die "无法创建应用数据目录"
 
 gen_hex() {
     if command -v openssl >/dev/null 2>&1; then
@@ -42,46 +44,36 @@ read_value() {
     grep -E "^$1=" "$2" 2>/dev/null | head -n 1 | cut -d= -f2-
 }
 
-DB_PASSWORD=""
+mkdir -p "$ETC" "$VAR" || die "无法创建应用目录"
+
+# 包完整性检查：缺文件时应在安装阶段就说清楚，而不是等服务起不来
+[ -x "${TRIM_APPDEST:?}/autohub" ] || die "安装包不完整：缺少 autohub 可执行文件"
+[ -x "$TRIM_APPDEST/pg/usr/lib/postgresql/17/bin/initdb" ] || die "安装包不完整：缺少内置 PostgreSQL"
+
+# 复用上一次安装留下的令牌与种子，保证重装/升级后已配对的设备继续可用
 ADMIN_TOKEN=""
 SIGNING_SEED=""
-
 for src in "$ENV_FILE" "$BACKUP_FILE"; do
-    candidate_password="$(read_value POSTGRES_PASSWORD "$src")"
-    candidate_token="$(read_value AUTOHUB_ADMIN_TOKEN "$src")"
-    candidate_seed="$(read_value AUTOHUB_SIGNING_SEED "$src")"
-    if [ -n "$candidate_password" ] && [ -n "$candidate_token" ] && [ -n "$candidate_seed" ]; then
-        DB_PASSWORD="$candidate_password"
-        ADMIN_TOKEN="$candidate_token"
-        SIGNING_SEED="$candidate_seed"
-        log "复用已有环境配置：$src"
+    token="$(read_value AUTOHUB_ADMIN_TOKEN "$src")"
+    seed="$(read_value AUTOHUB_SIGNING_SEED "$src")"
+    if [ -n "$token" ] && [ -n "$seed" ]; then
+        ADMIN_TOKEN="$token"
+        SIGNING_SEED="$seed"
+        log "复用已有令牌与签名种子：$src"
         break
     fi
 done
 
-if [ -z "$DB_PASSWORD" ] && [ -f "$PG_DIR/PG_VERSION" ]; then
-    die "检测到已有数据库数据但缺少环境配置，请先在文件管理中删除 data/autohub/var/postgres 后重试安装。"
-fi
+[ -n "$ADMIN_TOKEN" ] || ADMIN_TOKEN="$(gen_hex 24)"
+[ -n "$SIGNING_SEED" ] || SIGNING_SEED="$(gen_seed)"
+[ -n "$ADMIN_TOKEN" ] && [ -n "$SIGNING_SEED" ] || die "生成运行凭据失败"
 
-if [ -z "$DB_PASSWORD" ]; then
-    DB_PASSWORD="$(gen_hex 16)"
-    ADMIN_TOKEN="$(gen_hex 24)"
-    SIGNING_SEED="$(gen_seed)"
-    log "生成新的数据库密码、管理台令牌与签名种子"
-fi
-
-[ -n "$DB_PASSWORD" ] && [ -n "$ADMIN_TOKEN" ] && [ -n "$SIGNING_SEED" ] || die "生成运行凭据失败"
-
+# 连接串由 cmd/main 按实际安装路径拼装（socket 目录跟随安装卷），这里不落盘，
+# 避免以后换卷或迁移时与环境文件里的旧路径不一致。
 ( umask 077
   cat > "$ENV_FILE" <<EOF
-POSTGRES_USER=autohub
-POSTGRES_PASSWORD=$DB_PASSWORD
-POSTGRES_DB=autohub
-AUTOHUB_DATABASE_URL=postgres://autohub:$DB_PASSWORD@postgres:5432/autohub?sslmode=disable
 AUTOHUB_ADMIN_TOKEN=$ADMIN_TOKEN
 AUTOHUB_SIGNING_SEED=$SIGNING_SEED
-AUTOHUB_ADDR=:8080
-AUTOHUB_WEB_DIR=/app/web
 TZ=Asia/Shanghai
 EOF
   chmod 600 "$ENV_FILE"
@@ -90,6 +82,9 @@ EOF
   cp -f "$ENV_FILE" "$BACKUP_FILE"
   chmod 600 "$BACKUP_FILE"
 ) || die "写入环境配置失败"
+
+# 数据库以应用用户运行，数据目录必须归它所有
+chown -R "$RUN_USER:$RUN_GROUP" "$VAR" 2>/dev/null || true
 
 log "管理台地址：http://<NAS IP>:18080"
 log "管理员令牌已保存到 $TOKEN_FILE"

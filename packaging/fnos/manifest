@@ -1,7 +1,7 @@
 appname               = autohub
 version               = __VERSION__
 display_name          = AutoHub
-desc                  = Android 与 Web 共用同一设备执行队列的自动化控制台，自带 PostgreSQL 17。安装后在桌面打开即可登录管理台，管理员令牌保存在 /var/apps/autohub/etc/admin-token.txt。
+desc                  = Android 与 Web 共用同一设备执行队列的自动化控制台，原生运行，包内自带 PostgreSQL 17，不需要 Docker，也不占用 fnOS 系统数据库。管理员令牌保存在 /var/apps/autohub/etc/admin-token.txt。
 platform              = x86
 source                = thirdparty
 maintainer            = nanxun29

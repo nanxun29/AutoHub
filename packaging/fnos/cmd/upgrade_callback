@@ -1,19 +1,22 @@
 #!/bin/bash
-# 升级后：docker-compose.yaml 里的镜像标签已随新版本更新，
-# 环境文件（数据库密码、管理台令牌、签名种子）沿用旧值，缺失时从备份恢复。
+# 升级后：程序文件与内置 PostgreSQL 已被新版本替换，数据库数据在 @appdata 保留。
+# 环境文件（连接串、令牌、签名种子）沿用旧值，缺失时从备份恢复。
 set -uo pipefail
 
 ETC="${TRIM_PKGETC:?}"
 VAR="${TRIM_PKGVAR:?}"
 ENV_FILE="$ETC/autohub.env"
 BACKUP_FILE="$VAR/autohub.env.bak"
+PGDATA="$VAR/pgdata"
+RUN_USER="${TRIM_USERNAME:-autohub}"
+RUN_GROUP="${TRIM_GROUPNAME:-$RUN_USER}"
 
 die() {
     echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
     exit 1
 }
 
-mkdir -p "$ETC" "$VAR" "$VAR/postgres" || die "无法访问应用配置目录"
+mkdir -p "$ETC" "$VAR" || die "无法访问应用配置目录"
 
 if [ ! -s "$ENV_FILE" ] && [ -s "$BACKUP_FILE" ]; then
     cp -f "$BACKUP_FILE" "$ENV_FILE"
@@ -21,6 +24,18 @@ if [ ! -s "$ENV_FILE" ] && [ -s "$BACKUP_FILE" ]; then
     echo "[AutoHub] 已从备份恢复环境配置"
 fi
 
-[ -s "$ENV_FILE" ] || die "环境配置丢失，请卸载后重新安装以重建数据库凭据。"
+[ -s "$ENV_FILE" ] || die "环境配置丢失，请卸载后重新安装（数据库数据仍在 @appdata）"
+
+# 内置数据库大版本必须与包一致，否则需要手工 pg_upgrade
+if [ -s "$PGDATA/PG_VERSION" ]; then
+    major="$(cat "$PGDATA/PG_VERSION")"
+    if [ "$major" != "17" ]; then
+        die "数据库数据目录为 PostgreSQL ${major}，当前版本只支持 17，请先备份导出后再升级。"
+    fi
+fi
+
+# 旧版本若是 Docker 包，会遗留 pid 文件
+rm -f "$VAR/autohub.pid"
+chown -R "$RUN_USER:$RUN_GROUP" "$VAR" 2>/dev/null || true
 
 exit 0

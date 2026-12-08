@@ -1,23 +1,28 @@
 # fnOS 应用包（.fpk）
 
-本目录是飞牛 fnOS 的应用定义，由 `scripts/build-fnos-fpk.sh` 组装成 `.fpk`。应用以 Docker 项目形式运行：一个 `postgres:17` 容器加一个 AutoHub 容器。
+飞牛 fnOS 的原生应用包：直接运行 Go 二进制，**不用 Docker**，**不使用 fnOS 系统自带的 PostgreSQL**。包内自带 PostgreSQL 17，数据目录在应用自己的 `@appdata`，只监听应用私有目录下的 unix socket（不占 TCP 端口，也不影响系统库）。
 
 ```
 packaging/fnos/
-├── manifest                          # 应用元数据（version / 图标 / 端口 / 入口）
-├── ICON.PNG?                         # 构建时由 assets/*.b64 还原，不入库
-├── assets/
-│   ├── icon-64.b64                   # 64×64 图标（base64 文本，便于 diff 和 review）
-│   └── icon-256.b64                  # 256×256 图标
+├── manifest                          # 应用元数据（version / 端口 / 桌面入口）
+├── assets/icon-*.b64                 # 图标（base64 文本，构建时还原成 PNG）
 ├── app/
 │   ├── ui/config                     # 桌面入口（端口 18080）
 │   ├── ui/images/icon_{64,256}.png   # 构建时还原
-│   └── docker/docker-compose.yaml    # __IMAGE__ 由构建脚本替换成实际镜像
-├── cmd/                              # 生命周期脚本（安装 / 升级 / 启停 / 卸载）
+│   ├── autohub                       # 构建时注入：服务端二进制
+│   ├── web/                          # 构建时注入：管理台静态文件
+│   └── pg/usr/...                    # 构建时注入：内置 PostgreSQL 17
+├── cmd/                              # 生命周期脚本（启停、安装、升级、卸载）
 └── config/
-    ├── resource                      # docker-project 声明：fnOS 托管容器启停
-    └── privilege                     # 以应用用户 running，不落 root
+    ├── privilege                     # 以应用用户 autohub 运行
+    └── resource                      # 无共享目录、无 Docker 项目
 ```
+
+## 内置数据库怎么做到可搬迁
+
+PostgreSQL 用**可执行文件相对路径**解析自己的 share 目录（`src/port/path.c` 里 `get_share_path` 调用 `make_relative_path`）。所以只要保持 `usr/lib/postgresql/17/bin` 与 `usr/share/postgresql/17` 的相对结构不变，整套二进制放到任何目录都能用，不需要打补丁或往 `/usr/share` 建软链。
+
+`scripts/fetch-fnos-pg.sh` 就是从官方 `postgres:17-bookworm` 镜像里按这个结构取文件，并把非 glibc 的依赖库（icu、ssl 等）收进 `usr/lib/x86_64-linux-gnu`，运行时用 `LD_LIBRARY_PATH` 指过去。glibc 用系统自带的，与 fnOS 一致。
 
 ## 运行期约定
 
@@ -25,30 +30,35 @@ packaging/fnos/
 | --- | --- |
 | 管理台 | `http://<NAS IP>:18080` |
 | 管理员令牌 | `/var/apps/autohub/etc/admin-token.txt` |
-| 运行凭据（库密码 / 令牌 / 签名种子） | `/var/apps/autohub/etc/autohub.env` |
-| 数据库数据 | `/var/apps/autohub/var/postgres`（升级保留） |
+| 运行配置（令牌 / 签名种子） | `/var/apps/autohub/etc/autohub.env` |
+| 数据库数据 | `/var/apps/autohub/var/pgdata`（升级保留） |
+| 数据库日志 | `/var/apps/autohub/var/postgres.log` |
+| 应用日志 | `/var/apps/autohub/var/autohub.log` |
 
-- `install_callback` 首次安装时生成数据库密码（16 字节 hex）、管理员令牌（24 字节 hex）和 Ed25519 签名种子；重装时优先复用已有 `autohub.env` / `var/autohub.env.bak`，因此"保留数据重装"不会和旧库密码冲突。
-- 若数据库目录已存在但环境文件丢失，安装会直接失败并提示删除 `var/postgres`，而不是静默生成一个连不上的库。
-- Android 端需要服务端公钥时执行 `docker exec autohub autohub public-key`。
-- 端口写死 18080。要改端口需同步改三处：`manifest` 的 `service_port`、`app/ui/config` 的 `port`、`app/docker/docker-compose.yaml` 的端口映射。
-
-## 私有镜像仓库
-
-镜像在 `ccr.ccs.tencentyun.com/nanxun111/autohub`。如果该仓库不是公开的，安装前需要在 NAS 上先登录一次，否则拉取镜像会失败：
-
-```sh
-ssh <NAS>
-docker login ccr.ccs.tencentyun.com -u <用户名>
-```
+- `cmd/main start` 顺序是：缺数据目录就 `initdb` → 起 PostgreSQL（`-h ''` 只开 socket）→ 建 `autohub` 库 → 起服务；`stop` 反向执行。
+- 数据库连接串由 `cmd/main` 按安装路径拼装（`host=<appdata>/pgsock port=5433 user=autohub dbname=autohub`），不写进环境文件，换卷或迁移不会残留旧路径。
+- 首次安装会生成管理员令牌和 Ed25519 签名种子；升级沿用旧值，已配对设备不用重新配对。
+- 数据目录的 PostgreSQL 大版本必须和包一致（当前 17），不一致时启动会直接报错而不是尝试启动。
+- Android 端需要服务端公钥时执行 `/var/apps/autohub/target/autohub public-key`（带上 `etc/autohub.env` 里的签名种子环境变量）。
+- 端口写死 18080，要改需同步改 `manifest` 的 `service_port` 与 `app/ui/config` 的 `port`。
 
 ## 本地构建
 
 ```sh
-scripts/build-fnos-fpk.sh --version 0.2.0 \
-  --image ccr.ccs.tencentyun.com/nanxun111/autohub:0.2.0
+# 1) 服务端二进制与管理台（也可以直接从已推送的镜像里 docker cp 出来）
+go build -C server -trimpath -ldflags "-s -w" -o ../payload/autohub .
+(cd ui-prototype && npm ci && npm run build:app) && cp -R ui-prototype/dist-app payload/web
+
+# 2) 内置 PostgreSQL
+scripts/fetch-fnos-pg.sh --output payload/pg
+
+# 3) 冒烟测试（需要 docker）
+scripts/smoke-fnos-payload.sh payload
+
+# 4) 打包
+scripts/build-fnos-fpk.sh --version 0.2.0 --payload payload
 ```
 
-脚本会下载对应平台的 `fnpack`（缓存在 `.cache/fnpack`）、还原图标、替换 `manifest` 版本号与 compose 镜像地址，产物为 `dist/autohub_<version>_x86.fpk` 及其 `.sha256`。
+产物是 `dist/autohub_<version>_x86.fpk` 和对应的 `.sha256`。CI 走的是同一条路径，只是第 1 步改成从刚推送的镜像里 `docker cp`，保证 fpk 与镜像里的二进制完全一致。
 
-> 在 Windows 的 Git Bash 里也能打出包，但 NTFS 没有可执行位，`cmd/*` 在包内会是 644。正式发布的包应来自 CI（Linux），脚本会检查这一点。
+> Windows 的 Git Bash 也能打包，但 NTFS 没有可执行位，包里 `cmd/*` 会是 644；正式包必须在 Linux/CI 上出。

@@ -1,5 +1,6 @@
 #!/bin/bash
-# 卸载后：数据库数据（@appdata）与管理员令牌（@appconf）按系统选择保留或删除。
+# 卸载后：应用自己的配置与运行数据由系统按用户选择保留或删除。
+# 内置 PostgreSQL 里的 autohub 库不会被自动删除，避免误删数据。
 set -uo pipefail
 
 exit 0

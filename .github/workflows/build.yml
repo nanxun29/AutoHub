@@ -98,7 +98,6 @@ jobs:
             if [ "$PUSH_LATEST" = "true" ]; then echo "${IMAGE}:latest"; fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
-          cat "$GITHUB_OUTPUT"
 
       - name: 构建并推送
         uses: docker/build-push-action@v6
@@ -128,7 +127,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # 用刚推送的镜像地址生成 fnOS 应用包（x86 / amd64）
+  # 原生 fnOS 应用包：二进制 + 管理台 + 包内 PostgreSQL 17，不依赖 Docker
   fpk:
     name: 构建 fnOS fpk (x86)
     needs: [meta, docker]
@@ -136,22 +135,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 登录 ccr.ccs.tencentyun.com
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+
+      # fpk 与镜像用同一份产物，避免两处构建出现差异
+      - name: 从镜像取出二进制与管理台
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker pull "${IMAGE}:${VERSION}"
+          docker create --name autohub-payload "${IMAGE}:${VERSION}"
+          mkdir -p payload
+          docker cp autohub-payload:/usr/local/bin/autohub payload/autohub
+          docker cp autohub-payload:/app/web payload/web
+          docker rm autohub-payload
+          chmod 755 payload/autohub
+          ls -lh payload/autohub
+
+      - name: 提取内置 PostgreSQL 17
+        run: bash scripts/fetch-fnos-pg.sh --output payload/pg
+
+      - name: 冒烟测试（debian:12 模拟 fnOS）
+        run: bash scripts/smoke-fnos-payload.sh payload
+
       - name: 打包 fpk
         env:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           bash scripts/build-fnos-fpk.sh \
             --version "$VERSION" \
-            --image "${IMAGE}:${VERSION}" \
+            --payload payload \
             --output dist \
-            --changelog "镜像 ${IMAGE}:${VERSION}"
+            --changelog "原生包，内置 PostgreSQL 17"
 
       - name: 校验产物
         run: |
           set -euo pipefail
           ls -lh dist
-          tar tzf dist/autohub_*.fpk | sort
+          tar tzf dist/autohub_*.fpk | sort | head -30
           tar xzOf dist/autohub_*.fpk manifest | grep -E '^(appname|version|platform|checksum)'
+          tar xzOf dist/autohub_*.fpk app.tgz | tar tzf - | grep -E '^app/(autohub|web/index.html)$|pg/usr/lib/postgresql/17/bin/postgres'
 
       - uses: actions/upload-artifact@v4
         with:

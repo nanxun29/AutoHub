@@ -1,24 +1,201 @@
 #!/bin/bash
-# AutoHub 是 Docker 应用：容器启停由 fnOS 的 docker-project 托管，
-# 这里只负责回答 status（0=运行中，3=未运行，1=异常）。
-CONTAINER="autohub"
+# AutoHub 原生应用：包内自带 PostgreSQL 17，先起库再起服务，两者都由本脚本管理。
+# 数据库只监听应用私有目录下的 unix socket，不占 TCP 端口，也不碰 fnOS 系统库。
+set -uo pipefail
+
+APP="${TRIM_APPDEST:-/var/apps/autohub}"
+VAR="${TRIM_PKGVAR:-$APP/var}"
+ETC="${TRIM_PKGETC:-$APP/etc}"
+BIN="$APP/autohub"
+ENV_FILE="$ETC/autohub.env"
+LOG_FILE="$VAR/autohub.log"
+RUN_USER="${TRIM_USERNAME:-autohub}"
+RUN_GROUP="${TRIM_GROUPNAME:-$RUN_USER}"
+
+PGROOT="$APP/pg"
+PGBIN="$PGROOT/usr/lib/postgresql/17/bin"
+PGLIB="$PGROOT/usr/lib/x86_64-linux-gnu"
+PGDATA="$VAR/pgdata"
+PGSOCK="$VAR/pgsock"
+PGLOG="$VAR/postgres.log"
+PGPORT="${PGPORT:-5433}"
+# 数据目录就放在安装卷上，socket 路径固定，因此连接串可以写死
+PGDSN="host=$PGSOCK port=$PGPORT user=autohub dbname=autohub sslmode=disable"
+
+PID_FILE="$VAR/autohub.pid"
+
+log_msg() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
+}
+
+as_app() {
+    runuser -u "$RUN_USER" -- env LD_LIBRARY_PATH="$PGLIB" "$@"
+}
+
+pg_ready() {
+    as_app "$PGBIN/pg_isready" -q -h "$PGSOCK" -p "$PGPORT" >/dev/null 2>&1
+}
+
+pid_of() {
+    [ -r "$PID_FILE" ] || return 1
+    head -n 1 "$PID_FILE" | tr -d '[:space:]'
+}
+
+check_process() {
+    local pid="${1:-}"
+    [ -n "$pid" ] || return 1
+    kill -0 "$pid" 2>/dev/null
+}
+
+app_running() {
+    local pid
+    pid="$(pid_of)" || return 1
+    check_process "$pid"
+}
+
+rotate() {
+    local file="$1" limit="$2"
+    if [ -f "$file" ] && [ "$(stat -c %s "$file" 2>/dev/null || echo 0)" -gt "$limit" ]; then
+        mv -f "$file" "$file.1"
+    fi
+}
+
+start_postgres() {
+    if pg_ready; then
+        return 0
+    fi
+
+    [ -x "$PGBIN/pg_ctl" ] || { log_msg "缺少 PostgreSQL 可执行文件: $PGBIN"; return 1; }
+
+    if [ -s "$PGDATA/PG_VERSION" ]; then
+        local major
+        major="$(cat "$PGDATA/PG_VERSION")"
+        if [ "$major" != "17" ]; then
+            log_msg "数据目录版本为 ${major}，当前包只带 17，需要先导出数据再重建"
+            return 1
+        fi
+    else
+        log_msg "初始化数据库目录 $PGDATA"
+        mkdir -p "$PGDATA" "$PGSOCK"
+        chown -R "$RUN_USER:$RUN_GROUP" "$VAR"
+        chmod 700 "$PGDATA" "$PGSOCK"
+        if ! as_app "$PGBIN/initdb" -D "$PGDATA" -U autohub \
+            --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C.UTF-8 \
+            >>"$PGLOG" 2>&1; then
+            log_msg "initdb 失败，详见 $PGLOG"
+            return 1
+        fi
+    fi
+
+    mkdir -p "$PGSOCK"
+    chown "$RUN_USER:$RUN_GROUP" "$PGSOCK" || true
+    chmod 700 "$PGSOCK" || true
+    rotate "$PGLOG" 10485760
+
+    log_msg "启动 PostgreSQL（socket 目录 $PGSOCK）"
+    if ! as_app "$PGBIN/pg_ctl" -D "$PGDATA" -l "$PGLOG" \
+        -o "-k $PGSOCK -h '' -p $PGPORT" -w -t 30 start >>"$PGLOG" 2>&1; then
+        log_msg "PostgreSQL 启动失败，详见 $PGLOG"
+        return 1
+    fi
+
+    # 首次启动时建库；已存在会报错，忽略即可
+    as_app "$PGBIN/createdb" -h "$PGSOCK" -p "$PGPORT" -U autohub autohub >>"$PGLOG" 2>&1 || true
+
+    pg_ready || { log_msg "PostgreSQL 未就绪"; return 1; }
+    return 0
+}
+
+start_process() {
+    if app_running && pg_ready; then
+        return 0
+    fi
+    # 服务在跑但数据库掉了：先收掉服务进程，避免重复启动
+    if app_running; then
+        log_msg "数据库未就绪，先停止服务进程"
+        stop_process
+    fi
+
+    [ -x "$BIN" ] || { log_msg "缺少可执行文件: $BIN"; return 1; }
+    [ -s "$ENV_FILE" ] || { log_msg "缺少环境配置: $ENV_FILE"; return 1; }
+
+    mkdir -p "$VAR" || return 1
+    rotate "$LOG_FILE" 10485760
+
+    start_postgres || return 1
+
+    set -a
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+    set +a
+    # 数据库始终是包内这一份，连接串按本次安装的实际路径拼装
+    export AUTOHUB_DATABASE_URL="$PGDSN"
+    export AUTOHUB_WEB_DIR="$APP/web"
+    export AUTOHUB_ADDR=":${TRIM_SERVICE_PORT:-18080}"
+
+    log_msg "启动 AutoHub（用户 ${RUN_USER}，监听 ${AUTOHUB_ADDR}）"
+    cd "$APP" || return 1
+    runuser -u "$RUN_USER" -- "$BIN" >> "$LOG_FILE" 2>&1 &
+    printf '%s' "$!" > "$PID_FILE"
+
+    sleep 2
+    if app_running; then
+        log_msg "启动成功 pid=$(cat "$PID_FILE")"
+        return 0
+    fi
+
+    log_msg "服务启动失败，日志见 $LOG_FILE"
+    rm -f "$PID_FILE"
+    return 1
+}
+
+stop_process() {
+    local pid count=0
+
+    if pid="$(pid_of)"; then
+        if check_process "$pid"; then
+            log_msg "停止 AutoHub pid=${pid}"
+            kill -TERM "$pid" 2>/dev/null
+            while check_process "$pid" && [ "$count" -lt 10 ]; do
+                sleep 1
+                count=$((count + 1))
+            done
+            if check_process "$pid"; then
+                log_msg "进程未在 10 秒内退出，发送 KILL"
+                kill -KILL "$pid" 2>/dev/null
+                sleep 1
+            fi
+        fi
+        rm -f "$PID_FILE"
+    fi
+
+    if [ -x "$PGBIN/pg_ctl" ] && [ -s "$PGDATA/PG_VERSION" ]; then
+        log_msg "停止 PostgreSQL"
+        as_app "$PGBIN/pg_ctl" -D "$PGDATA" -m fast -w -t 30 stop >>"$PGLOG" 2>&1 || true
+    fi
+
+    return 0
+}
 
 case "${1:-}" in
 start)
-    exit 0
+    start_process
+    exit $?
     ;;
 stop)
-    exit 0
+    stop_process
+    exit $?
     ;;
 status)
-    if ! command -v docker >/dev/null 2>&1; then
-        exit 1
-    fi
-    state="$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)"
-    if [ "$state" = "true" ]; then
+    if app_running && pg_ready; then
         exit 0
     fi
     exit 3
+    ;;
+restart)
+    stop_process
+    start_process
+    exit $?
     ;;
 *)
     exit 1

@@ -1,5 +1,11 @@
 #!/bin/bash
-# 卸载前：容器由 fnOS 的 docker-project 停止并移除，数据目录交由系统处理。
+# 卸载前：先停掉服务与内置 PostgreSQL，避免删除文件时进程仍在写数据。
 set -uo pipefail
+
+APP="${TRIM_APPDEST:-/var/apps/autohub}"
+
+if [ -x "$APP/cmd/main" ]; then
+    "$APP/cmd/main" stop >/dev/null 2>&1 || true
+fi
 
 exit 0

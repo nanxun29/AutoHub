@@ -72,8 +72,10 @@ adb reverse tcp:8080 tcp:8080
 `.github/workflows/build.yml` 三个 job 串起来出制品：
 
 1. `docker`：构建 `linux/amd64` 镜像并推送到 `ccr.ccs.tencentyun.com/nanxun111/autohub`，标签为版本号、`sha-<commit>`，主干和 tag 额外打 `latest`。需要仓库 secrets `CCC_USERNAME`、`CCC_PASSWORD`。
-2. `fpk`：用刚推送的镜像地址打包 `autohub_<version>_x86.fpk`，作为构建产物上传。
+2. `fpk`：从刚推送的镜像里取出二进制与管理台，配上包内自带的 PostgreSQL 17，在 `debian:12` 里先跑一遍冒烟测试（initdb → 起库 → 起服务 → 请求 `/healthz`），通过后打包 `autohub_<version>_x86.fpk`。
 3. `release`：仅 tag 触发，把 fpk 与 sha256 附到 GitHub Release。
+
+fnOS 包是**原生**的：直接运行 Go 二进制，不依赖 Docker，也不用 fnOS 系统自带的 PostgreSQL——数据库是包内的一份 PG 17，数据目录在应用自己的 `@appdata`，只监听私有 unix socket。
 
 版本号取自 tag：
 
