@@ -37,12 +37,17 @@ TZ_VALUE="$(autohub_env_value TZ "$ENV_FILE")"
 
 [ -n "$CURRENT_SEED" ] || die "签名种子丢失，请重新安装（数据库数据在 @appdata 不受影响）"
 
-NEW_PORT="${wizard_port:-}"
+NEW_PORT="${wizard_port:-${port:-}}"
 NEW_PORT="$(printf '%s' "$NEW_PORT" | tr -d '[:space:]')"
 if [ -z "$NEW_PORT" ]; then
     NEW_PORT="$CURRENT_PORT"
 else
     autohub_valid_port "$NEW_PORT" || die "端口不合法: ${NEW_PORT}（需为 1-65535）"
+    # 与当前端口相同时跳过占用检查，否则会被自己占着
+    if [ "$NEW_PORT" != "$CURRENT_PORT" ] && command -v ss >/dev/null 2>&1 \
+        && ss -ltn 2>/dev/null | grep -q ":${NEW_PORT} "; then
+        die "端口 ${NEW_PORT} 已被占用，请换一个端口"
+    fi
 fi
 
 NEW_TOKEN="${wizard_admin_token:-}"

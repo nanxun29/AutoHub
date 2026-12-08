@@ -145,9 +145,10 @@ start_process() {
     # 数据库始终是包内这一份，连接串按本次安装的实际路径拼装
     export AUTOHUB_DATABASE_URL="$PGDSN"
 
-    # 端口以环境文件为准，桌面入口同步到同一个值
-    local port="${AUTOHUB_PORT:-${TRIM_SERVICE_PORT:-18080}}"
+    # 端口以环境文件为准；TRIM_SERVICE_PORT 是平台按 manifest 声明给的值，仅记录用于排查
+    local port="${AUTOHUB_PORT:-18080}"
     autohub_valid_port "$port" || port=18080
+    log_msg "端口: 配置=$port 平台(TRIM_SERVICE_PORT)=${TRIM_SERVICE_PORT:-无}"
     autohub_sync_entry "$port" "$APP" "$ROOT"
 
     export AUTOHUB_WEB_DIR="$APP/web"
@@ -171,6 +172,9 @@ start_process() {
     fi
 
     log_msg "服务启动失败，日志见 $LOG_FILE"
+    if tail -n 40 "$LOG_FILE" 2>/dev/null | grep -qi "address already in use"; then
+        log_msg "端口 ${port} 已被占用，请在应用设置里换一个端口"
+    fi
     rm -f "$PID_FILE"
     return 1
 }

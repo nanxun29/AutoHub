@@ -5,7 +5,8 @@
 set -euo pipefail
 
 ROOT=/var/apps/autohub
-PORT1=18080
+# 故意用非默认端口安装：验证向导端口真的生效，而不是回落到 manifest 的 18080
+PORT1=18099
 PORT2=18090
 # 用 6 位密码（允许的最短长度）跑一遍，确保服务端与向导的最小长度一致
 TOKEN1=abc123
@@ -70,6 +71,12 @@ if ! wait_healthz "$PORT1"; then
     exit 1
 fi
 echo "   healthz OK"
+
+# 向导端口必须真的生效：默认端口 18080 上不应该有监听
+if timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080' 2>/dev/null; then
+    echo "错误：服务仍在 18080 上监听，向导端口未生效"
+    exit 1
+fi
 
 echo "6) config_callback 改端口到 $PORT2"
 set +e

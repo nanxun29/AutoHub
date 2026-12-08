@@ -56,7 +56,9 @@ PostgreSQL 用**可执行文件相对路径**解析自己的 share 目录（`src
 | 应用日志 | `/var/apps/autohub/var/autohub.log` |
 
 - `cmd/main start` 顺序是：缺数据目录就 `initdb` → 起 PostgreSQL（`-h ''` 只开 socket）→ 建 `autohub` 库 → 起服务；`stop` 反向执行。
-- 端口以 `etc/autohub.env` 的 `AUTOHUB_PORT` 为准，每次启动都会把 `ui/config` 和 `manifest` 的端口对齐，避免升级后入口指向 18080 而服务实际在别的端口。
+- 端口以 `etc/autohub.env` 的 `AUTOHUB_PORT` 为准，每次启动都会把 `ui/config` 和 `manifest` 的端口对齐。
+- `manifest` 里 `checkport = false`：平台预检的是**声明端口**（18080），这个端口一旦被别的服务占用，即使在向导里选了别的端口也会被平台直接拒绝启动。所以改成由应用自己绑定并在日志里给出可读报错。
+- 桌面图标的端口是 fnOS 自己记录的应用属性（社区实测改 `ui/config` 不生效，值在平台的 PostgreSQL 里）。如果换端口后图标仍指向旧端口，去「应用中心 → 应用设置 → 端口」改一次，让平台记录跟上；应用侧只要监听同一个端口即可。
 - 数据库连接串由 `cmd/main` 按安装路径拼装（`host=<appdata>/pgsock port=5433 user=autohub dbname=autohub`），不写进环境文件，换卷或迁移不会残留旧路径。
 - 首次安装会生成管理员令牌和 Ed25519 签名种子；升级沿用旧值，已配对设备不用重新配对。
 - 数据目录的 PostgreSQL 大版本必须和包一致（当前 17），不一致时启动会直接报错而不是尝试启动。

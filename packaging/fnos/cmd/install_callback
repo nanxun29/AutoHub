@@ -53,9 +53,14 @@ mkdir -p "$ETC" "$VAR" || die "无法创建应用目录"
 [ -x "$APP/pg/usr/lib/postgresql/17/bin/initdb" ] || die "安装包不完整：缺少内置 PostgreSQL"
 
 # ---- 端口 ----
-PORT="${wizard_port:-$DEFAULT_PORT}"
+# 向导字段是 wizard_port；有些版本会把自定义参数直接以 port 传入，两个都认
+PORT="${wizard_port:-${port:-$DEFAULT_PORT}}"
 PORT="$(printf '%s' "$PORT" | tr -d '[:space:]')"
 autohub_valid_port "$PORT" || die "端口不合法: ${PORT}（需为 1-65535）"
+log "向导端口 wizard_port='${wizard_port:-}' port='${port:-}' -> 使用 ${PORT}"
+if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ":${PORT} "; then
+    log "警告: 端口 ${PORT} 已被占用，启动可能失败，请换一个端口"
+fi
 
 # ---- 管理员密码 ----
 ADMIN_TOKEN="${wizard_admin_token:-}"
