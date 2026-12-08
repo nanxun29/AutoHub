@@ -69,12 +69,29 @@ rotate() {
     fi
 }
 
+run_initdb() {
+    # 失败会留下半成品目录，重试前先清干净
+    rm -rf "$PGDATA"
+    mkdir -p "$PGDATA"
+    autohub_take_ownership "$PGDATA" "$PGSOCK"
+    as_app "$PGBIN/initdb" -D "$PGDATA" -U autohub \
+        --auth-local=trust --auth-host=reject --encoding=UTF8 "$@" >>"$PGLOG" 2>&1
+}
+
 start_postgres() {
     if pg_ready; then
         return 0
     fi
 
     [ -x "$PGBIN/pg_ctl" ] || { log_msg "缺少 PostgreSQL 可执行文件: $PGBIN"; return 1; }
+
+    # 先确认内置二进制能在本机跑起来：缺系统库时报错会很清楚
+    if ! as_app "$PGBIN/postgres" --version >>"$PGLOG" 2>&1; then
+        log_msg "内置 PostgreSQL 无法运行（可能缺少系统库）："
+        as_app "$PGBIN/postgres" --version 2>&1 | tail -n 5 >> "$LOG_FILE" 2>/dev/null || true
+        return 1
+    fi
+    log_msg "环境: $(uname -r)｜$(as_app "$PGBIN/postgres" --version 2>&1 | head -n 1)"
 
     if [ -s "$PGDATA/PG_VERSION" ]; then
         local major
@@ -86,23 +103,26 @@ start_postgres() {
     else
         log_msg "初始化数据库目录 $PGDATA"
         mkdir -p "$PGDATA" "$PGSOCK"
-        chown -R "$RUN_USER:$RUN_GROUP" "$VAR"
-        chmod 700 "$PGDATA" "$PGSOCK"
-        if ! as_app "$PGBIN/initdb" -D "$PGDATA" -U autohub \
-            --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C.UTF-8 \
-            >>"$PGLOG" 2>&1; then
-            log_msg "initdb 失败，详见 $PGLOG"
-            return 1
+        autohub_take_ownership "$VAR"
+        chmod 700 "$PGDATA" "$PGSOCK" 2>/dev/null || true
+        log_msg "目录权限: $(ls -ld "$PGDATA" 2>/dev/null | awk '{print $1" "$3":"$4}')"
+        if ! run_initdb --locale=C.UTF-8; then
+            log_msg "initdb（C.UTF-8）失败，改用 C 重试"
+            if ! run_initdb --locale=C; then
+                log_msg "initdb 失败，日志尾部："
+                tail -n 20 "$PGLOG" >> "$LOG_FILE" 2>/dev/null || true
+                return 1
+            fi
         fi
     fi
 
     mkdir -p "$PGSOCK"
-    chown "$RUN_USER:$RUN_GROUP" "$PGSOCK" || true
+    autohub_take_ownership "$PGSOCK"
     chmod 700 "$PGSOCK" || true
     rotate "$PGLOG" 10485760
     # pg_ctl 会以应用用户身份重新打开这个日志文件，必须是它的
     : >> "$PGLOG" 2>/dev/null || true
-    chown "$RUN_USER:$RUN_GROUP" "$PGLOG" 2>/dev/null || true
+    autohub_take_ownership "$PGLOG"
 
     log_msg "启动 PostgreSQL（socket 目录 $PGSOCK）"
     if ! as_app "$PGBIN/pg_ctl" -D "$PGDATA" -l "$PGLOG" \

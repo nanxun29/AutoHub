@@ -10,6 +10,19 @@ autohub_env_value() {
     grep -E "^$key=" "$file" 2>/dev/null | head -n 1 | cut -d= -f2-
 }
 
+# 把目录交给应用用户。fnOS 上 TRIM_GROUPNAME 未必等于用户名，按组 chown 失败时
+# 退回只改属主——否则数据库目录留在 root 名下，initdb 会直接 Permission denied。
+autohub_take_ownership() {
+    local dir
+    for dir in "$@"; do
+        [ -e "$dir" ] || continue
+        if [ -n "${RUN_GROUP:-}" ] && getent group "$RUN_GROUP" >/dev/null 2>&1; then
+            chown -R "$RUN_USER:$RUN_GROUP" "$dir" 2>/dev/null && continue
+        fi
+        chown -R "$RUN_USER" "$dir" 2>/dev/null || true
+    done
+}
+
 autohub_valid_port() {
     case "${1:-}" in
     ''|*[!0-9]*) return 1 ;;

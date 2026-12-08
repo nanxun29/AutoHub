@@ -5,11 +5,15 @@ set -uo pipefail
 
 ETC="${TRIM_PKGETC:?}"
 VAR="${TRIM_PKGVAR:?}"
+APP="${TRIM_APPDEST:?}"
 ENV_FILE="$ETC/autohub.env"
 BACKUP_FILE="$VAR/autohub.env.bak"
 PGDATA="$VAR/pgdata"
 RUN_USER="${TRIM_USERNAME:-autohub}"
 RUN_GROUP="${TRIM_GROUPNAME:-$RUN_USER}"
+
+# shellcheck disable=SC1091
+. "$APP/tools/fnos-helper.sh"
 
 die() {
     echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
@@ -36,6 +40,6 @@ fi
 
 # 旧版本若是 Docker 包，会遗留 pid 文件
 rm -f "$VAR/autohub.pid"
-chown -R "$RUN_USER:$RUN_GROUP" "$VAR" 2>/dev/null || true
+autohub_take_ownership "$VAR"
 
 exit 0

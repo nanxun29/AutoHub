@@ -98,7 +98,7 @@ autohub_write_env "$ENV_FILE" "$PORT" "$ADMIN_TOKEN" "$SIGNING_SEED" "$TZ_VALUE"
 autohub_sync_entry "$PORT" "$APP" "$ROOT"
 
 # 数据库以应用用户运行，数据目录必须归它所有
-chown -R "$RUN_USER:$RUN_GROUP" "$VAR" 2>/dev/null || true
+autohub_take_ownership "$VAR"
 
 log "管理台端口：$PORT"
 log "管理台地址：http://<NAS IP>:$PORT"
