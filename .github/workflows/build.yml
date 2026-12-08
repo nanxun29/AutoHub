@@ -158,31 +158,28 @@ jobs:
           ls -lh payload/autohub
 
       - name: 提取内置 PostgreSQL 17
-        run: bash scripts/fetch-fnos-pg.sh --output payload/pg
+        run: |
+          set -o pipefail
+          bash scripts/fetch-fnos-pg.sh --output payload/pg 2>&1 | tee -a ci.log
 
       - name: 冒烟测试（debian:12 模拟 fnOS）
         run: |
           set -o pipefail
-          if bash scripts/smoke-fnos-payload.sh payload 2>&1 | tee smoke.log; then
-            exit 0
-          fi
-          tail -n 60 smoke.log
-          {
-            echo "### 冒烟测试失败"
-            echo ""
-            echo '```'
-            tail -n 60 smoke.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          # 日志推到 ci-logs 分支：Actions 日志对未登录用户不可见，这样排障方便
+          bash scripts/smoke-fnos-payload.sh payload 2>&1 | tee -a ci.log
+
+      - name: 失败诊断
+        if: failure()
+        run: |
+          [ -f ci.log ] || echo "失败发生在上游步骤，这里没有日志" > ci.log
+          tail -n 60 ci.log >> "$GITHUB_STEP_SUMMARY" || true
+          # Actions 日志对未登录用户不可见，把日志推到 ci-logs 分支方便排查
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          mkdir -p .ci && cp smoke.log .ci/smoke.log
+          mkdir -p .ci && cp ci.log .ci/ci.log
           git checkout -q -B ci-logs
-          git add -f .ci/smoke.log
-          git commit -q -m "ci: 冒烟测试日志"
+          git add -f .ci/ci.log
+          git commit -q -m "ci: fpk 构建日志"
           git push -f -q origin ci-logs || true
-          exit 1
 
       - name: 打包 fpk
         env:

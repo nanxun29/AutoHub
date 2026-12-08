@@ -40,8 +40,10 @@ docker cp "$CONTAINER:/usr/lib/postgresql/$PG_MAJOR" "$OUT_ABS/usr/lib/postgresq
 docker cp "$CONTAINER:/usr/share/postgresql/$PG_MAJOR" "$OUT_ABS/usr/share/postgresql/$PG_MAJOR"
 # 官方镜像把 postgresql.conf.sample 移到 share/postgresql 上一层，版本目录里只留相对软链
 # （../postgresql.conf.sample），只拷版本目录会得到断链，initdb 会直接报文件不存在。
-docker cp "$CONTAINER:/usr/share/postgresql/postgresql.conf.sample" \
-    "$OUT_ABS/usr/share/postgresql/postgresql.conf.sample"
+if ! docker cp "$CONTAINER:/usr/share/postgresql/postgresql.conf.sample" \
+    "$OUT_ABS/usr/share/postgresql/postgresql.conf.sample" 2>/dev/null; then
+    echo "上层没有 postgresql.conf.sample，交给后面的完整性检查处理"
+fi
 
 BIN_DIR="$OUT_ABS/usr/lib/postgresql/$PG_MAJOR/bin"
 SHARE_DIR="$OUT_ABS/usr/share/postgresql/$PG_MAJOR"
@@ -83,14 +85,21 @@ echo "bundled libs: $count"
 echo "校验产物完整性"
 for required in "$SHARE_DIR/postgresql.conf.sample" "$SHARE_DIR/postgres.bki" \
     "$SHARE_DIR/system_views.sql" "$SHARE_DIR/extension/plpgsql.control" \
-    "$SHARE_DIR/timezone/UTC" "$BIN_DIR/postgres" "$BIN_DIR/initdb"; do
+    "$BIN_DIR/postgres" "$BIN_DIR/initdb"; do
     if [ ! -e "$required" ]; then
         echo "缺少必需文件: $required" >&2
-        echo "share 目录内容:" >&2
+        echo "--- share 目录 ---" >&2
         ls -la "$SHARE_DIR" >&2 || true
+        echo "--- 镜像里的 share ---" >&2
+        docker run --rm --entrypoint ls "$IMAGE" -la "/usr/share/postgresql/$PG_MAJOR" >&2 || true
         exit 1
     fi
 done
+
+if [ ! -d "$SHARE_DIR/timezone" ] || [ -z "$(ls -A "$SHARE_DIR/timezone" 2>/dev/null)" ]; then
+    echo "缺少时区数据: $SHARE_DIR/timezone" >&2
+    exit 1
+fi
 
 broken="$(find "$OUT_ABS" -xtype l 2>/dev/null || true)"
 if [ -n "$broken" ]; then
