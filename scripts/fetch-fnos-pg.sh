@@ -38,6 +38,10 @@ trap cleanup EXIT
 echo "提取二进制与 share"
 docker cp "$CONTAINER:/usr/lib/postgresql/$PG_MAJOR" "$OUT_ABS/usr/lib/postgresql/$PG_MAJOR"
 docker cp "$CONTAINER:/usr/share/postgresql/$PG_MAJOR" "$OUT_ABS/usr/share/postgresql/$PG_MAJOR"
+# 官方镜像把 postgresql.conf.sample 移到 share/postgresql 上一层，版本目录里只留相对软链
+# （../postgresql.conf.sample），只拷版本目录会得到断链，initdb 会直接报文件不存在。
+docker cp "$CONTAINER:/usr/share/postgresql/postgresql.conf.sample" \
+    "$OUT_ABS/usr/share/postgresql/postgresql.conf.sample"
 
 BIN_DIR="$OUT_ABS/usr/lib/postgresql/$PG_MAJOR/bin"
 SHARE_DIR="$OUT_ABS/usr/share/postgresql/$PG_MAJOR"
@@ -74,6 +78,25 @@ for lib in $deps; do
 done
 echo "bundled libs: $count"
 '
+
+# 校验：必需文件齐全 + 没有断链
+echo "校验产物完整性"
+for required in "$SHARE_DIR/postgresql.conf.sample" "$SHARE_DIR/postgres.bki" \
+    "$SHARE_DIR/system_views.sql" "$SHARE_DIR/extension/plpgsql.control" \
+    "$SHARE_DIR/timezone/UTC" "$BIN_DIR/postgres" "$BIN_DIR/initdb"; do
+    if [ ! -e "$required" ]; then
+        echo "缺少必需文件: $required" >&2
+        echo "share 目录内容:" >&2
+        ls -la "$SHARE_DIR" >&2 || true
+        exit 1
+    fi
+done
+
+broken="$(find "$OUT_ABS" -xtype l 2>/dev/null || true)"
+if [ -n "$broken" ]; then
+    echo "警告: 存在断链（运行时可能读不到）:" >&2
+    echo "$broken" >&2
+fi
 
 # 校验：在干净容器里跑一次版本查询
 echo "校验内置 PostgreSQL"
