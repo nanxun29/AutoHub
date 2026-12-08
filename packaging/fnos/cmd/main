@@ -48,7 +48,12 @@ pid_of() {
 check_process() {
     local pid="${1:-}"
     [ -n "$pid" ] || return 1
-    kill -0 "$pid" 2>/dev/null
+    kill -0 "$pid" 2>/dev/null || return 1
+    # 容器或没有 init 回收时，僵尸进程也满足 kill -0，但它早已不在运行
+    if [ -r "/proc/$pid/stat" ]; then
+        [ "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" = "Z" ] && return 1
+    fi
+    return 0
 }
 
 app_running() {

@@ -86,8 +86,14 @@ if [ "$rc" -ne 0 ]; then
     bash -x "$ROOT/cmd/main" restart 2>&1 | tail -n 60
     echo "restart exit=${PIPESTATUS[0]}"
     set -e
-    echo "--- autohub.log ---"
-    tail -n 30 "$ROOT/var/autohub.log" || true
+    echo "--- autohub.log（去掉 GIN 路由） ---"
+    grep -v "GIN-debug" "$ROOT/var/autohub.log" | tail -n 40 || true
+    echo "--- pid 文件 ---"
+    cat "$ROOT/var/autohub.pid" 2>/dev/null || echo "无 pid 文件"
+    pid="$(cat "$ROOT/var/autohub.pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && [ -r "/proc/$pid/stat" ]; then
+        echo "进程状态: $(awk '{print $3}' "/proc/$pid/stat")"
+    fi
     echo "--- postgres.log ---"
     tail -n 20 "$ROOT/var/postgres.log" || true
     echo "--- 进程 ---"

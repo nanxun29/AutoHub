@@ -16,7 +16,7 @@ command -v docker >/dev/null 2>&1 || { echo "需要 docker 运行冒烟测试" >
 
 FPK_ABS="$(cd "$(dirname "$FPK")" && pwd)/$(basename "$FPK")"
 
-docker run --rm \
+docker run --rm --init \
     -v "$FPK_ABS:/artifact/autohub.fpk:ro" \
     -v "$HERE/fnos-smoke-inner.sh:/smoke.sh:ro" \
     debian:12 \
