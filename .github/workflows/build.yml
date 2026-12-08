@@ -161,7 +161,19 @@ jobs:
         run: bash scripts/fetch-fnos-pg.sh --output payload/pg
 
       - name: 冒烟测试（debian:12 模拟 fnOS）
-        run: bash scripts/smoke-fnos-payload.sh payload
+        run: |
+          set -o pipefail
+          if bash scripts/smoke-fnos-payload.sh payload 2>&1 | tee smoke.log; then
+            exit 0
+          fi
+          {
+            echo "### 冒烟测试失败"
+            echo ""
+            echo '```'
+            tail -n 100 smoke.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
 
       - name: 打包 fpk
         env:
