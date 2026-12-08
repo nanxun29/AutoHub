@@ -1,18 +1,25 @@
 #!/bin/bash
-# 安装完成后准备运行环境：管理员令牌、插件签名种子、数据库连接串。
+# 安装完成后准备运行环境：端口、管理员密码、插件签名种子。
 #
-# 数据库由包内自带的 PostgreSQL 17 提供，数据目录在 @appdata，仅监听应用私有
-# unix socket（不占 TCP 端口，也不使用 fnOS 系统自带的 PostgreSQL）。
-# 初始化（initdb）与建库在服务首次启动时由 cmd/main 完成。
+# 安装向导写入 wizard_port / wizard_admin_token；管理员密码留空时自动生成。
+# 数据库是包内自带的 PostgreSQL 17，数据目录在 @appdata，只监听应用私有 socket。
 set -uo pipefail
 
 ETC="${TRIM_PKGETC:?}"
 VAR="${TRIM_PKGVAR:?}"
+APP="${TRIM_APPDEST:?}"
+
+# shellcheck disable=SC1091
+. "$APP/tools/fnos-helper.sh"
+
+ROOT="$(autohub_app_root "$APP")"
+
 ENV_FILE="$ETC/autohub.env"
 BACKUP_FILE="$VAR/autohub.env.bak"
 TOKEN_FILE="$ETC/admin-token.txt"
 RUN_USER="${TRIM_USERNAME:-autohub}"
 RUN_GROUP="${TRIM_GROUPNAME:-$RUN_USER}"
+DEFAULT_PORT=18080
 
 die() {
     echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
@@ -39,54 +46,61 @@ gen_seed() {
     fi
 }
 
-read_value() {
-    [ -f "$2" ] || return 0
-    grep -E "^$1=" "$2" 2>/dev/null | head -n 1 | cut -d= -f2-
-}
-
 mkdir -p "$ETC" "$VAR" || die "无法创建应用目录"
 
-# 包完整性检查：缺文件时应在安装阶段就说清楚，而不是等服务起不来
-[ -x "${TRIM_APPDEST:?}/autohub" ] || die "安装包不完整：缺少 autohub 可执行文件"
-[ -x "$TRIM_APPDEST/pg/usr/lib/postgresql/17/bin/initdb" ] || die "安装包不完整：缺少内置 PostgreSQL"
+# 包完整性检查：缺文件时应在安装阶段说清楚，而不是等服务起不来
+[ -x "$APP/autohub" ] || die "安装包不完整：缺少 autohub 可执行文件"
+[ -x "$APP/pg/usr/lib/postgresql/17/bin/initdb" ] || die "安装包不完整：缺少内置 PostgreSQL"
 
-# 复用上一次安装留下的令牌与种子，保证重装/升级后已配对的设备继续可用
-ADMIN_TOKEN=""
+# ---- 端口 ----
+PORT="${wizard_port:-$DEFAULT_PORT}"
+PORT="$(printf '%s' "$PORT" | tr -d '[:space:]')"
+autohub_valid_port "$PORT" || die "端口不合法: ${PORT}（需为 1-65535）"
+
+# ---- 管理员密码 ----
+ADMIN_TOKEN="${wizard_admin_token:-}"
+if [ -z "$ADMIN_TOKEN" ]; then
+    for src in "$ENV_FILE" "$BACKUP_FILE"; do
+        ADMIN_TOKEN="$(autohub_env_value AUTOHUB_ADMIN_TOKEN "$src")"
+        [ -n "$ADMIN_TOKEN" ] && break
+    done
+fi
+[ -n "$ADMIN_TOKEN" ] || ADMIN_TOKEN="$(gen_hex 24)"
+if [ "${#ADMIN_TOKEN}" -lt 24 ]; then
+    die "管理员密码至少 24 个字符（导入的旧值也不足 24 位，请重新填写）"
+fi
+
+# ---- 签名种子 ----
 SIGNING_SEED=""
 for src in "$ENV_FILE" "$BACKUP_FILE"; do
-    token="$(read_value AUTOHUB_ADMIN_TOKEN "$src")"
-    seed="$(read_value AUTOHUB_SIGNING_SEED "$src")"
-    if [ -n "$token" ] && [ -n "$seed" ]; then
-        ADMIN_TOKEN="$token"
-        SIGNING_SEED="$seed"
-        log "复用已有令牌与签名种子：$src"
-        break
-    fi
+    SIGNING_SEED="$(autohub_env_value AUTOHUB_SIGNING_SEED "$src")"
+    [ -n "$SIGNING_SEED" ] && break
 done
-
-[ -n "$ADMIN_TOKEN" ] || ADMIN_TOKEN="$(gen_hex 24)"
 [ -n "$SIGNING_SEED" ] || SIGNING_SEED="$(gen_seed)"
-[ -n "$ADMIN_TOKEN" ] && [ -n "$SIGNING_SEED" ] || die "生成运行凭据失败"
 
-# 连接串由 cmd/main 按实际安装路径拼装（socket 目录跟随安装卷），这里不落盘，
-# 避免以后换卷或迁移时与环境文件里的旧路径不一致。
+TZ_VALUE="$(autohub_env_value TZ "$ENV_FILE")"
+[ -n "$TZ_VALUE" ] || TZ_VALUE="Asia/Shanghai"
+
+autohub_write_env "$ENV_FILE" "$PORT" "$ADMIN_TOKEN" "$SIGNING_SEED" "$TZ_VALUE" \
+    || die "写入环境配置失败"
 ( umask 077
-  cat > "$ENV_FILE" <<EOF
-AUTOHUB_ADMIN_TOKEN=$ADMIN_TOKEN
-AUTOHUB_SIGNING_SEED=$SIGNING_SEED
-TZ=Asia/Shanghai
-EOF
-  chmod 600 "$ENV_FILE"
   printf '%s\n' "$ADMIN_TOKEN" > "$TOKEN_FILE"
   chmod 600 "$TOKEN_FILE"
   cp -f "$ENV_FILE" "$BACKUP_FILE"
   chmod 600 "$BACKUP_FILE"
-) || die "写入环境配置失败"
+) || die "写入令牌文件失败"
+
+autohub_sync_entry "$PORT" "$APP" "$ROOT"
 
 # 数据库以应用用户运行，数据目录必须归它所有
 chown -R "$RUN_USER:$RUN_GROUP" "$VAR" 2>/dev/null || true
 
-log "管理台地址：http://<NAS IP>:18080"
-log "管理员令牌已保存到 $TOKEN_FILE"
+log "管理台端口：$PORT"
+log "管理台地址：http://<NAS IP>:$PORT"
+if [ -n "${wizard_admin_token:-}" ]; then
+    log "管理员密码已按向导设置"
+else
+    log "管理员密码已自动生成，保存在 $TOKEN_FILE"
+fi
 
 exit 0

@@ -162,26 +162,22 @@ jobs:
           set -o pipefail
           bash scripts/fetch-fnos-pg.sh --output payload/pg 2>&1 | tee -a ci.log
 
-      - name: 冒烟测试（debian:12 模拟 fnOS）
-        run: |
-          set -o pipefail
-          bash scripts/smoke-fnos-payload.sh payload 2>&1 | tee -a ci.log
-
-      - name: 失败诊断
-        if: failure()
-        run: |
-          [ -f ci.log ] || echo "失败发生在上游步骤，这里没有日志" > ci.log
-          tail -n 80 ci.log >> "$GITHUB_STEP_SUMMARY" || true
-
       - name: 打包 fpk
         env:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
+          set -o pipefail
           bash scripts/build-fnos-fpk.sh \
             --version "$VERSION" \
             --payload payload \
             --output dist \
-            --changelog "原生包，内置 PostgreSQL 17"
+            --changelog "原生包，内置 PostgreSQL 17" 2>&1 | tee -a ci.log
+
+      # 直接把打好的包按安装布局展开，跑一遍安装/启动/改端口/改密码/停止
+      - name: 冒烟测试（debian:12 模拟 fnOS）
+        run: |
+          set -o pipefail
+          bash scripts/smoke-fnos-fpk.sh dist/autohub_*.fpk 2>&1 | tee -a ci.log
 
       - name: 校验产物
         run: |
@@ -190,6 +186,12 @@ jobs:
           tar tzf dist/autohub_*.fpk | sort | head -30
           tar xzOf dist/autohub_*.fpk manifest | grep -E '^(appname|version|platform|checksum)'
           tar xzOf dist/autohub_*.fpk app.tgz | tar tzf - | grep -E '^app/(autohub|web/index.html)$|pg/usr/lib/postgresql/17/bin/postgres'
+
+      - name: 失败诊断
+        if: failure()
+        run: |
+          [ -f ci.log ] || echo "失败发生在上游步骤，这里没有日志" > ci.log
+          tail -n 80 ci.log >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@v4
         with:

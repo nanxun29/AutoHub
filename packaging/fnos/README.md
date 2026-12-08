@@ -24,6 +24,26 @@ PostgreSQL 用**可执行文件相对路径**解析自己的 share 目录（`src
 
 `scripts/fetch-fnos-pg.sh` 就是从官方 `postgres:17-bookworm` 镜像里按这个结构取文件，并把非 glibc 的依赖库（icu、ssl 等）收进 `usr/lib/x86_64-linux-gnu`，运行时用 `LD_LIBRARY_PATH` 指过去。glibc 用系统自带的，与 fnOS 一致。
 
+## 安装与设置
+
+安装向导（`wizard/install`）：
+
+| 字段 | 说明 |
+| --- | --- |
+| 管理台端口 | 默认 18080，写入 `autohub.env`，同时同步到桌面入口和 manifest |
+| 管理员密码 | 至少 24 个字符；留空则自动生成，落在 `etc/admin-token.txt` |
+
+应用设置（`wizard/config`）：
+
+| 字段 | 说明 |
+| --- | --- |
+| 管理台端口 | **留空表示不修改**，填了才切换 |
+| 管理员新密码 | **留空表示不修改** |
+
+保存设置后 `cmd/config_callback` 会重写 `autohub.env`、同步 `ui/config` 与 `manifest` 的端口，然后重启服务；改密码会让已登录的浏览器会话失效（cookie 由密码派生），需要在页面上用新密码重新登录。
+
+> 设置页的字段故意不预填当前值：向导的 `initValue` 是静态的，预填会把「上次改成的端口」在所有设备上覆盖回默认值，所以设计成留空即保持不变。
+
 ## 运行期约定
 
 | 项目 | 位置 |
@@ -36,6 +56,7 @@ PostgreSQL 用**可执行文件相对路径**解析自己的 share 目录（`src
 | 应用日志 | `/var/apps/autohub/var/autohub.log` |
 
 - `cmd/main start` 顺序是：缺数据目录就 `initdb` → 起 PostgreSQL（`-h ''` 只开 socket）→ 建 `autohub` 库 → 起服务；`stop` 反向执行。
+- 端口以 `etc/autohub.env` 的 `AUTOHUB_PORT` 为准，每次启动都会把 `ui/config` 和 `manifest` 的端口对齐，避免升级后入口指向 18080 而服务实际在别的端口。
 - 数据库连接串由 `cmd/main` 按安装路径拼装（`host=<appdata>/pgsock port=5433 user=autohub dbname=autohub`），不写进环境文件，换卷或迁移不会残留旧路径。
 - 首次安装会生成管理员令牌和 Ed25519 签名种子；升级沿用旧值，已配对设备不用重新配对。
 - 数据目录的 PostgreSQL 大版本必须和包一致（当前 17），不一致时启动会直接报错而不是尝试启动。
@@ -52,11 +73,11 @@ go build -C server -trimpath -ldflags "-s -w" -o ../payload/autohub .
 # 2) 内置 PostgreSQL
 scripts/fetch-fnos-pg.sh --output payload/pg
 
-# 3) 冒烟测试（需要 docker）
-scripts/smoke-fnos-payload.sh payload
-
-# 4) 打包
+# 3) 打包
 scripts/build-fnos-fpk.sh --version 0.2.0 --payload payload
+
+# 4) 冒烟测试：把包按安装布局展开，跑 install_callback → 启动 → 改端口 → 改密码 → 停止
+scripts/smoke-fnos-fpk.sh dist/autohub_0.2.0_x86.fpk
 ```
 
 产物是 `dist/autohub_<version>_x86.fpk` 和对应的 `.sha256`。CI 走的是同一条路径，只是第 1 步改成从刚推送的镜像里 `docker cp`，保证 fpk 与镜像里的二进制完全一致。

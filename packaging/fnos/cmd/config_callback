@@ -1,5 +1,86 @@
 #!/bin/bash
-# 应用设置变更后：数据库中已保存的状态无需重建，直接返回。
+# 应用设置保存后：更新端口 / 管理员密码，并重启服务生效。
+#
+# 向导字段留空表示「保持不变」，这样设置页不会因为初始值写死而把端口改回去。
 set -uo pipefail
+
+ETC="${TRIM_PKGETC:?}"
+VAR="${TRIM_PKGVAR:?}"
+APP="${TRIM_APPDEST:?}"
+
+# shellcheck disable=SC1091
+. "$APP/tools/fnos-helper.sh"
+
+ROOT="$(autohub_app_root "$APP")"
+ENV_FILE="$ETC/autohub.env"
+BACKUP_FILE="$VAR/autohub.env.bak"
+TOKEN_FILE="$ETC/admin-token.txt"
+
+die() {
+    echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+log() {
+    echo "[AutoHub] $*"
+}
+
+CURRENT_PORT="$(autohub_env_value AUTOHUB_PORT "$ENV_FILE")"
+[ -n "$CURRENT_PORT" ] || CURRENT_PORT="$(autohub_env_value AUTOHUB_PORT "$BACKUP_FILE")"
+[ -n "$CURRENT_PORT" ] || CURRENT_PORT=18080
+
+CURRENT_TOKEN="$(autohub_env_value AUTOHUB_ADMIN_TOKEN "$ENV_FILE")"
+CURRENT_SEED="$(autohub_env_value AUTOHUB_SIGNING_SEED "$ENV_FILE")"
+TZ_VALUE="$(autohub_env_value TZ "$ENV_FILE")"
+[ -n "$TZ_VALUE" ] || TZ_VALUE="Asia/Shanghai"
+
+[ -n "$CURRENT_SEED" ] || die "签名种子丢失，请重新安装（数据库数据在 @appdata 不受影响）"
+
+NEW_PORT="${wizard_port:-}"
+NEW_PORT="$(printf '%s' "$NEW_PORT" | tr -d '[:space:]')"
+if [ -z "$NEW_PORT" ]; then
+    NEW_PORT="$CURRENT_PORT"
+else
+    autohub_valid_port "$NEW_PORT" || die "端口不合法: ${NEW_PORT}（需为 1-65535）"
+fi
+
+NEW_TOKEN="${wizard_admin_token:-}"
+if [ -z "$NEW_TOKEN" ]; then
+    NEW_TOKEN="$CURRENT_TOKEN"
+elif [ "${#NEW_TOKEN}" -lt 24 ]; then
+    die "管理员密码至少 24 个字符"
+fi
+
+if [ -z "$NEW_TOKEN" ]; then
+    die "缺少管理员密码，请填写新密码（至少 24 个字符）"
+fi
+
+if [ "$NEW_PORT" = "$CURRENT_PORT" ] && [ "$NEW_TOKEN" = "$CURRENT_TOKEN" ]; then
+    log "配置无变化，跳过重启"
+    exit 0
+fi
+
+autohub_write_env "$ENV_FILE" "$NEW_PORT" "$NEW_TOKEN" "$CURRENT_SEED" "$TZ_VALUE" \
+    || die "写入环境配置失败"
+( umask 077
+  printf '%s\n' "$NEW_TOKEN" > "$TOKEN_FILE"
+  chmod 600 "$TOKEN_FILE"
+  cp -f "$ENV_FILE" "$BACKUP_FILE"
+  chmod 600 "$BACKUP_FILE"
+) || die "写入令牌文件失败"
+
+autohub_sync_entry "$NEW_PORT" "$APP" "$ROOT"
+
+if [ "$NEW_PORT" != "$CURRENT_PORT" ]; then
+    log "端口 $CURRENT_PORT -> $NEW_PORT"
+fi
+if [ "$NEW_TOKEN" != "$CURRENT_TOKEN" ]; then
+    log "管理员密码已更新，需要重新登录"
+fi
+
+log "重启服务使配置生效"
+if ! "$APP/cmd/main" restart; then
+    die "配置已保存，但重启失败，请在应用中心手动启动并查看 $VAR/autohub.log"
+fi
 
 exit 0

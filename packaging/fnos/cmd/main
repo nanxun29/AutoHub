@@ -24,6 +24,10 @@ PGDSN="host=$PGSOCK port=$PGPORT user=autohub dbname=autohub sslmode=disable"
 
 PID_FILE="$VAR/autohub.pid"
 
+# shellcheck disable=SC1091
+. "$APP/tools/fnos-helper.sh"
+ROOT="$(autohub_app_root "$APP")"
+
 log_msg() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
@@ -130,8 +134,14 @@ start_process() {
     set +a
     # 数据库始终是包内这一份，连接串按本次安装的实际路径拼装
     export AUTOHUB_DATABASE_URL="$PGDSN"
+
+    # 端口以环境文件为准，桌面入口同步到同一个值
+    local port="${AUTOHUB_PORT:-${TRIM_SERVICE_PORT:-18080}}"
+    autohub_valid_port "$port" || port=18080
+    autohub_sync_entry "$port" "$APP" "$ROOT"
+
     export AUTOHUB_WEB_DIR="$APP/web"
-    export AUTOHUB_ADDR=":${TRIM_SERVICE_PORT:-18080}"
+    export AUTOHUB_ADDR=":$port"
 
     log_msg "启动 AutoHub（用户 ${RUN_USER}，监听 ${AUTOHUB_ADDR}）"
     cd "$APP" || return 1
