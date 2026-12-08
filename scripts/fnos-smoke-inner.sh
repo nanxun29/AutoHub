@@ -13,8 +13,13 @@ PGPORT=5433
 
 work="$(mktemp -d)"
 cleanup() {
-    kill "${app:-0}" 2>/dev/null || true
-    "$PGBIN/pg_ctl" -D "$work/data" -m immediate -w stop >/dev/null 2>&1 || true
+    # 注意不能写成 kill "${app:-0}"：空值时 kill 0 会杀掉整个进程组
+    if [ -n "${app:-}" ]; then
+        kill "$app" 2>/dev/null || true
+    fi
+    if [ -x "$PGBIN/pg_ctl" ] && [ -d "$work/data" ]; then
+        "$PGBIN/pg_ctl" -D "$work/data" -m immediate -w stop >/dev/null 2>&1 || true
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -51,7 +56,7 @@ ok=0
 for _ in $(seq 1 30); do
     if exec 3<>/dev/tcp/127.0.0.1/18080 2>/dev/null; then
         printf 'GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
-        resp="$(head -c 400 <&3 || true)"
+        resp="$(timeout 5 head -c 400 <&3 2>/dev/null || true)"
         exec 3<&- 3>&-
         case "$resp" in
         *'"status":"ok"'*) ok=1; break ;;
