@@ -96,9 +96,12 @@ for required in "$SHARE_DIR/postgresql.conf.sample" "$SHARE_DIR/postgres.bki" \
     fi
 done
 
-if [ ! -d "$SHARE_DIR/timezone" ] || [ -z "$(ls -A "$SHARE_DIR/timezone" 2>/dev/null)" ]; then
-    echo "缺少时区数据: $SHARE_DIR/timezone" >&2
-    exit 1
+# Debian 打包的 PostgreSQL 用 --with-system-tzdata=/usr/share/zoneinfo，
+# 包里没有 timezone 目录是正常的：运行时读系统 tzdata（fnOS 自带）。
+if [ -d "$SHARE_DIR/timezone" ]; then
+    echo "使用包内时区数据"
+else
+    echo "包内无 timezone 目录，运行时使用系统 /usr/share/zoneinfo"
 fi
 
 broken="$(find "$OUT_ABS" -xtype l 2>/dev/null || true)"
