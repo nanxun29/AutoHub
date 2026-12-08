@@ -71,9 +71,22 @@ fi
 echo "   healthz OK"
 
 echo "6) config_callback 改端口到 $PORT2"
-if ! wizard_port="$PORT2" "$ROOT/cmd/config_callback"; then
-    echo "改端口失败"
-    tail -n 30 "$ROOT/var/autohub.log" || true
+set +e
+wizard_port="$PORT2" "$ROOT/cmd/config_callback"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    echo "改端口失败 (exit=$rc)"
+    echo "--- 环境文件 ---"
+    cat "$ROOT/etc/autohub.env" || true
+    echo "--- autohub.log ---"
+    tail -n 60 "$ROOT/var/autohub.log" || true
+    echo "--- postgres.log ---"
+    tail -n 30 "$ROOT/var/postgres.log" || true
+    echo "--- 进程 ---"
+    ps -ef | grep -E "autohub|postgres" | grep -v grep || true
+    echo "--- main status ---"
+    "$ROOT/cmd/main" status || echo "status 非 0"
     exit 1
 fi
 grep -q "\"port\": \"$PORT2\"" "$ROOT/target/ui/config" || { echo "ui/config 未更新到新端口"; cat "$ROOT/target/ui/config"; exit 1; }

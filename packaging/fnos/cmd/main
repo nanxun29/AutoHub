@@ -148,7 +148,13 @@ start_process() {
 
     log_msg "启动 AutoHub（用户 ${RUN_USER}，监听 ${AUTOHUB_ADDR}）"
     cd "$APP" || return 1
-    runuser -u "$RUN_USER" -- "$BIN" >> "$LOG_FILE" 2>&1 &
+    # setpriv 直接 exec，pid 就是应用本体；runuser 会 fork 出父进程，
+    # 那样记下来的 pid 杀不掉真正的服务，重启时会留下僵尸监听。
+    if command -v setpriv >/dev/null 2>&1; then
+        setpriv --reuid "$RUN_USER" --regid "$RUN_GROUP" --init-groups "$BIN" >> "$LOG_FILE" 2>&1 &
+    else
+        runuser -u "$RUN_USER" -- "$BIN" >> "$LOG_FILE" 2>&1 &
+    fi
     printf '%s' "$!" > "$PID_FILE"
 
     sleep 2
