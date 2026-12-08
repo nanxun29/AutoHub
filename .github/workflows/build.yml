@@ -175,16 +175,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
-      - name: 冒烟测试失败时留诊断（临时）
-        if: failure()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          body="$(tail -c 4000 smoke.log 2>/dev/null || echo 'no smoke.log')"
-          printf '冒烟测试失败，日志尾部：\n\n```\n%s\n```\n' "$body" > /tmp/body.md
-          gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
-            -F body=@/tmp/body.md >/dev/null || true
-
       - name: 打包 fpk
         env:
           VERSION: ${{ needs.meta.outputs.version }}

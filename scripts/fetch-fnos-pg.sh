@@ -52,8 +52,9 @@ for file in "$BIN_DIR"/*; do
     [ "$keep" = "yes" ] || rm -rf "$file"
 done
 
-# 去掉用不到的部分：message 翻译、扩展脚本
-rm -rf "$SHARE_DIR/locale" "$SHARE_DIR/extension"
+# 去掉用不到的 message 翻译（约 7 MB）。
+# 注意 share/extension 必须保留：initdb 要用 extension/plpgsql.control 安装 plpgsql。
+rm -rf "$SHARE_DIR/locale"
 
 # 收集非 glibc 的共享库依赖（libc/libm 等用系统自带的，保证与 fnOS 一致）
 echo "收集共享库依赖"
