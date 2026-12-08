@@ -1,0 +1,5 @@
+#!/bin/bash
+# 卸载后：数据库数据（@appdata）与管理员令牌（@appconf）按系统选择保留或删除。
+set -uo pipefail
+
+exit 0

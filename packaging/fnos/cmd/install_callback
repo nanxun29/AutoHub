@@ -1,0 +1,97 @@
+#!/bin/bash
+# 安装完成后生成运行环境：数据库密码、管理台令牌、插件签名种子。
+# 已存在的环境文件优先复用，避免“保留数据重装”后数据库密码对不上。
+set -uo pipefail
+
+ETC="${TRIM_PKGETC:?}"
+VAR="${TRIM_PKGVAR:?}"
+ENV_FILE="$ETC/autohub.env"
+BACKUP_FILE="$VAR/autohub.env.bak"
+TOKEN_FILE="$ETC/admin-token.txt"
+PG_DIR="$VAR/postgres"
+
+die() {
+    echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+log() {
+    echo "[AutoHub] $*"
+}
+
+mkdir -p "$ETC" "$VAR" "$PG_DIR" || die "无法创建应用数据目录"
+
+gen_hex() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex "$1"
+    else
+        head -c "$1" /dev/urandom | od -A n -t x1 | tr -d ' \n'
+    fi
+}
+
+gen_seed() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -base64 32 | tr -d '\n'
+    else
+        head -c 32 /dev/urandom | base64 | tr -d '\n'
+    fi
+}
+
+read_value() {
+    [ -f "$2" ] || return 0
+    grep -E "^$1=" "$2" 2>/dev/null | head -n 1 | cut -d= -f2-
+}
+
+DB_PASSWORD=""
+ADMIN_TOKEN=""
+SIGNING_SEED=""
+
+for src in "$ENV_FILE" "$BACKUP_FILE"; do
+    candidate_password="$(read_value POSTGRES_PASSWORD "$src")"
+    candidate_token="$(read_value AUTOHUB_ADMIN_TOKEN "$src")"
+    candidate_seed="$(read_value AUTOHUB_SIGNING_SEED "$src")"
+    if [ -n "$candidate_password" ] && [ -n "$candidate_token" ] && [ -n "$candidate_seed" ]; then
+        DB_PASSWORD="$candidate_password"
+        ADMIN_TOKEN="$candidate_token"
+        SIGNING_SEED="$candidate_seed"
+        log "复用已有环境配置：$src"
+        break
+    fi
+done
+
+if [ -z "$DB_PASSWORD" ] && [ -f "$PG_DIR/PG_VERSION" ]; then
+    die "检测到已有数据库数据但缺少环境配置，请先在文件管理中删除 data/autohub/var/postgres 后重试安装。"
+fi
+
+if [ -z "$DB_PASSWORD" ]; then
+    DB_PASSWORD="$(gen_hex 16)"
+    ADMIN_TOKEN="$(gen_hex 24)"
+    SIGNING_SEED="$(gen_seed)"
+    log "生成新的数据库密码、管理台令牌与签名种子"
+fi
+
+[ -n "$DB_PASSWORD" ] && [ -n "$ADMIN_TOKEN" ] && [ -n "$SIGNING_SEED" ] || die "生成运行凭据失败"
+
+( umask 077
+  cat > "$ENV_FILE" <<EOF
+POSTGRES_USER=autohub
+POSTGRES_PASSWORD=$DB_PASSWORD
+POSTGRES_DB=autohub
+AUTOHUB_DATABASE_URL=postgres://autohub:$DB_PASSWORD@postgres:5432/autohub?sslmode=disable
+AUTOHUB_ADMIN_TOKEN=$ADMIN_TOKEN
+AUTOHUB_SIGNING_SEED=$SIGNING_SEED
+AUTOHUB_ADDR=:8080
+AUTOHUB_WEB_DIR=/app/web
+TZ=Asia/Shanghai
+EOF
+  chmod 600 "$ENV_FILE"
+  printf '%s\n' "$ADMIN_TOKEN" > "$TOKEN_FILE"
+  chmod 600 "$TOKEN_FILE"
+  cp -f "$ENV_FILE" "$BACKUP_FILE"
+  chmod 600 "$BACKUP_FILE"
+) || die "写入环境配置失败"
+
+log "管理台地址：http://<NAS IP>:18080"
+log "管理员令牌已保存到 $TOKEN_FILE"
+
+exit 0

@@ -1,0 +1,12 @@
+#!/bin/bash
+# 安装前检查：fnOS 通过 docker-project 托管容器，需要宿主机 docker 可用。
+set -uo pipefail
+
+die() {
+    echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+command -v docker >/dev/null 2>&1 || die "未找到 docker 命令，请在 fnOS 中启用 Docker 服务后重试。"
+
+exit 0

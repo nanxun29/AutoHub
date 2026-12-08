@@ -1,0 +1,5 @@
+#!/bin/bash
+# 应用设置变更前：本应用没有可在线修改的配置项。
+set -uo pipefail
+
+exit 0

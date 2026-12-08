@@ -1,0 +1,5 @@
+#!/bin/bash
+# 应用设置变更后：数据库中已保存的状态无需重建，直接返回。
+set -uo pipefail
+
+exit 0

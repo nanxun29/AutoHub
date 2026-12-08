@@ -8,3 +8,4 @@ android/**/build/
 android/app/src/main/jniLibs/
 android/app/src/main/assets/maa-ocr/
 examples/dist/
+dist/

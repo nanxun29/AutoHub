@@ -1,0 +1,26 @@
+#!/bin/bash
+# AutoHub 是 Docker 应用：容器启停由 fnOS 的 docker-project 托管，
+# 这里只负责回答 status（0=运行中，3=未运行，1=异常）。
+CONTAINER="autohub"
+
+case "${1:-}" in
+start)
+    exit 0
+    ;;
+stop)
+    exit 0
+    ;;
+status)
+    if ! command -v docker >/dev/null 2>&1; then
+        exit 1
+    fi
+    state="$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)"
+    if [ "$state" = "true" ]; then
+        exit 0
+    fi
+    exit 3
+    ;;
+*)
+    exit 1
+    ;;
+esac

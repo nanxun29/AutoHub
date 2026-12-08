@@ -66,3 +66,32 @@ adb reverse tcp:8080 tcp:8080
 - `go test ./...` 检查插件包和版本规则。设置 `AUTOHUB_TEST_DATABASE_URL` 为独立测试数据库的连接串后，同时跑真实 PostgreSQL、HTTP、WebSocket、批次顺序和事件去重的集成测试。
 - `npm run typecheck` 和 `npm run build:app` 检查和构建真实 Web 入口。
 - 真机验收分三步：Web 启动两项任务并核对测试应用计数，停止批次检查后续任务是否跳过，断开连接从 Android 运行并在重连后核对 Web 日志是否只补传一次。
+
+## 镜像与 fnOS 应用包
+
+`.github/workflows/build.yml` 三个 job 串起来出制品：
+
+1. `docker`：构建 `linux/amd64` 镜像并推送到 `ccr.ccs.tencentyun.com/nanxun111/autohub`，标签为版本号、`sha-<commit>`，主干和 tag 额外打 `latest`。需要仓库 secrets `CCC_USERNAME`、`CCC_PASSWORD`。
+2. `fpk`：用刚推送的镜像地址打包 `autohub_<version>_x86.fpk`，作为构建产物上传。
+3. `release`：仅 tag 触发，把 fpk 与 sha256 附到 GitHub Release。
+
+版本号取自 tag：
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+也可以在 Actions 页面手动 Run workflow 并填写版本号，此时只出镜像和 fpk，不发版。
+
+单独用镜像启动：
+
+```sh
+docker run -d --name autohub -p 18080:8080 \
+  -e AUTOHUB_DATABASE_URL='postgres://autohub:<密码>@127.0.0.1:5432/autohub?sslmode=disable' \
+  -e AUTOHUB_ADMIN_TOKEN='<至少 24 位>' \
+  -e AUTOHUB_SIGNING_SEED='<在 server 目录执行 go run . keygen>' \
+  ccr.ccs.tencentyun.com/nanxun111/autohub:latest
+```
+
+fnOS 包的目录结构、端口和数据位置见 `packaging/fnos/README.md`。

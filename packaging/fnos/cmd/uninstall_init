@@ -1,0 +1,5 @@
+#!/bin/bash
+# 卸载前：容器由 fnOS 的 docker-project 停止并移除，数据目录交由系统处理。
+set -uo pipefail
+
+exit 0

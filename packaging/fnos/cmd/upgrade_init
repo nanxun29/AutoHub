@@ -1,0 +1,5 @@
+#!/bin/bash
+# 升级前：数据库数据与配置目录会保留，这里只做只读检查。
+set -uo pipefail
+
+exit 0

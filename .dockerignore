@@ -1,0 +1,15 @@
+.git
+.github
+.gitignore
+android
+examples
+ui-prototype/node_modules
+ui-prototype/dist
+ui-prototype/dist-app
+ui-prototype/.umi
+ui-prototype/.cache
+packaging
+dist
+*.fpk
+*.log
+.env

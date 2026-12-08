@@ -1,0 +1,38 @@
+name: autohub
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: autohub-postgres
+    restart: unless-stopped
+    env_file:
+      - /var/apps/autohub/etc/autohub.env
+    volumes:
+      - /var/apps/autohub/var/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autohub -d autohub"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  autohub:
+    image: __IMAGE__
+    container_name: autohub
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - /var/apps/autohub/etc/autohub.env
+    ports:
+      - "18080:8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

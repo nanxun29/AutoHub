@@ -1,0 +1,26 @@
+#!/bin/bash
+# 升级后：docker-compose.yaml 里的镜像标签已随新版本更新，
+# 环境文件（数据库密码、管理台令牌、签名种子）沿用旧值，缺失时从备份恢复。
+set -uo pipefail
+
+ETC="${TRIM_PKGETC:?}"
+VAR="${TRIM_PKGVAR:?}"
+ENV_FILE="$ETC/autohub.env"
+BACKUP_FILE="$VAR/autohub.env.bak"
+
+die() {
+    echo "[AutoHub] $*" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+}
+
+mkdir -p "$ETC" "$VAR" "$VAR/postgres" || die "无法访问应用配置目录"
+
+if [ ! -s "$ENV_FILE" ] && [ -s "$BACKUP_FILE" ]; then
+    cp -f "$BACKUP_FILE" "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
+    echo "[AutoHub] 已从备份恢复环境配置"
+fi
+
+[ -s "$ENV_FILE" ] || die "环境配置丢失，请卸载后重新安装以重建数据库凭据。"
+
+exit 0

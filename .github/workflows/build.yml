@@ -1,0 +1,194 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号，例如 0.2.0（留空则使用 0.0.0-dev.<commit>）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ccr.ccs.tencentyun.com
+  IMAGE: ccr.ccs.tencentyun.com/nanxun111/autohub
+
+jobs:
+  # 统一计算版本号：tag v1.2.3 -> 1.2.3
+  meta:
+    name: 计算版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      is_release: ${{ steps.v.outputs.is_release }}
+      push_latest: ${{ steps.v.outputs.push_latest }}
+    steps:
+      - id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            version="${REF_NAME#v}"
+            tag="$REF_NAME"
+            is_release=true
+            push_latest=true
+          else
+            version="${INPUT_VERSION:-0.0.0-dev.${GITHUB_SHA::7}}"
+            version="${version#v}"
+            tag="v${version}"
+            is_release=false
+            if [ "$REF_NAME" = "main" ] && [ -z "$INPUT_VERSION" ]; then
+              push_latest=true
+            else
+              push_latest=false
+            fi
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?$'; then
+            echo "版本号不符合 x.y.z 格式: $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "is_release=$is_release" >> "$GITHUB_OUTPUT"
+          echo "push_latest=$push_latest" >> "$GITHUB_OUTPUT"
+          echo "构建版本: $version (release=$is_release, latest=$push_latest)"
+
+  # 构建并推送 linux/amd64 镜像到腾讯云容器镜像服务
+  docker:
+    name: 构建镜像 amd64
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登录 ccr.ccs.tencentyun.com
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+
+      - name: 组装镜像标签
+        id: tags
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          PUSH_LATEST: ${{ needs.meta.outputs.push_latest }}
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA::7}"
+          {
+            echo "value<<EOF"
+            echo "${IMAGE}:${VERSION}"
+            echo "${IMAGE}:sha-${short_sha}"
+            if [ "$PUSH_LATEST" = "true" ]; then echo "${IMAGE}:latest"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.value }}
+          labels: |
+            org.opencontainers.image.title=AutoHub
+            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=autohub-amd64
+          cache-to: type=gha,scope=autohub-amd64,mode=max
+
+      - name: 写入构建摘要
+        run: |
+          {
+            echo "### 镜像已推送"
+            echo ""
+            echo '```'
+            echo "${{ steps.tags.outputs.value }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 用刚推送的镜像地址生成 fnOS 应用包（x86 / amd64）
+  fpk:
+    name: 构建 fnOS fpk (x86)
+    needs: [meta, docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打包 fpk
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          bash scripts/build-fnos-fpk.sh \
+            --version "$VERSION" \
+            --image "${IMAGE}:${VERSION}" \
+            --output dist \
+            --changelog "镜像 ${IMAGE}:${VERSION}"
+
+      - name: 校验产物
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          tar tzf dist/autohub_*.fpk | sort
+          tar xzOf dist/autohub_*.fpk manifest | grep -E '^(appname|version|platform|checksum)'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fnos-fpk-${{ needs.meta.outputs.version }}
+          path: |
+            dist/*.fpk
+            dist/*.sha256
+          if-no-files-found: error
+
+  # tag 触发时把 fpk 发到 GitHub Releases
+  release:
+    name: 发布 GitHub Release
+    needs: [meta, fpk]
+    if: needs.meta.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fnos-fpk-${{ needs.meta.outputs.version }}
+          path: dist
+
+      - name: 创建或更新 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.fpk dist/*.sha256 --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" dist/*.fpk dist/*.sha256 \
+              --repo "$REPO" \
+              --title "$TAG" \
+              --generate-notes \
+              --verify-tag
+          fi
