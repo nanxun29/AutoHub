@@ -166,13 +166,22 @@ jobs:
           if bash scripts/smoke-fnos-payload.sh payload 2>&1 | tee smoke.log; then
             exit 0
           fi
+          tail -n 60 smoke.log
           {
             echo "### 冒烟测试失败"
             echo ""
             echo '```'
-            tail -n 100 smoke.log
+            tail -n 60 smoke.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # 日志推到 ci-logs 分支：Actions 日志对未登录用户不可见，这样排障方便
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          mkdir -p .ci && cp smoke.log .ci/smoke.log
+          git checkout -q -B ci-logs
+          git add -f .ci/smoke.log
+          git commit -q -m "ci: 冒烟测试日志"
+          git push -f -q origin ci-logs || true
           exit 1
 
       - name: 打包 fpk
