@@ -171,15 +171,7 @@ jobs:
         if: failure()
         run: |
           [ -f ci.log ] || echo "失败发生在上游步骤，这里没有日志" > ci.log
-          tail -n 60 ci.log >> "$GITHUB_STEP_SUMMARY" || true
-          # Actions 日志对未登录用户不可见，把日志推到 ci-logs 分支方便排查
-          git config user.name "github-actions"
-          git config user.email "github-actions@users.noreply.github.com"
-          mkdir -p .ci && cp ci.log .ci/ci.log
-          git checkout -q -B ci-logs
-          git add -f .ci/ci.log
-          git commit -q -m "ci: fpk 构建日志"
-          git push -f -q origin ci-logs || true
+          tail -n 80 ci.log >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: 打包 fpk
         env:
