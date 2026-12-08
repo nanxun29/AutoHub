@@ -48,12 +48,12 @@ fi
 NEW_TOKEN="${wizard_admin_token:-}"
 if [ -z "$NEW_TOKEN" ]; then
     NEW_TOKEN="$CURRENT_TOKEN"
-elif [ "${#NEW_TOKEN}" -lt 24 ]; then
-    die "管理员密码至少 24 个字符"
+elif [ "${#NEW_TOKEN}" -lt 6 ]; then
+    die "管理员密码至少 6 个字符"
 fi
 
 if [ -z "$NEW_TOKEN" ]; then
-    die "缺少管理员密码，请填写新密码（至少 24 个字符）"
+    die "缺少管理员密码，请填写新密码（至少 6 个字符）"
 fi
 
 if [ "$NEW_PORT" = "$CURRENT_PORT" ] && [ "$NEW_TOKEN" = "$CURRENT_TOKEN" ]; then

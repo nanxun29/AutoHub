@@ -66,8 +66,8 @@ func main() {
 		return
 	}
 	admin := os.Getenv("AUTOHUB_ADMIN_TOKEN")
-	if len(admin) < 24 {
-		log.Fatal("AUTOHUB_ADMIN_TOKEN must be at least 24 characters")
+	if len(admin) < 6 {
+		log.Fatal("AUTOHUB_ADMIN_TOKEN must be at least 6 characters")
 	}
 	cert, key := os.Getenv("AUTOHUB_TLS_CERT"), os.Getenv("AUTOHUB_TLS_KEY")
 	if (cert == "") != (key == "") {

@@ -66,8 +66,8 @@ if [ -z "$ADMIN_TOKEN" ]; then
     done
 fi
 [ -n "$ADMIN_TOKEN" ] || ADMIN_TOKEN="$(gen_hex 24)"
-if [ "${#ADMIN_TOKEN}" -lt 24 ]; then
-    die "管理员密码至少 24 个字符（导入的旧值也不足 24 位，请重新填写）"
+if [ "${#ADMIN_TOKEN}" -lt 6 ]; then
+    die "管理员密码至少 6 个字符（导入的旧值也不足 6 位，请重新填写）"
 fi
 
 # ---- 签名种子 ----

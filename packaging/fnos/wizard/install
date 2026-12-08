@@ -17,7 +17,7 @@
         "field": "wizard_admin_token",
         "label": "管理员密码",
         "rules": [
-          { "pattern": "^$|^.{24,}$", "message": "至少 24 个字符；留空则自动生成" }
+          { "pattern": "^$|^.{6,}$", "message": "至少 6 个字符；留空则自动生成" }
         ]
       }
     ]

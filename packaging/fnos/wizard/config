@@ -15,7 +15,7 @@
         "field": "wizard_admin_token",
         "label": "管理员新密码（留空保持不变）",
         "rules": [
-          { "pattern": "^$|^.{24,}$", "message": "至少 24 个字符，留空表示不修改" }
+          { "pattern": "^$|^.{6,}$", "message": "至少 6 个字符，留空表示不修改" }
         ]
       }
     ]

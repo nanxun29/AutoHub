@@ -91,7 +91,7 @@ git push origin v0.2.0
 ```sh
 docker run -d --name autohub -p 18080:8080 \
   -e AUTOHUB_DATABASE_URL='postgres://autohub:<密码>@127.0.0.1:5432/autohub?sslmode=disable' \
-  -e AUTOHUB_ADMIN_TOKEN='<至少 24 位>' \
+  -e AUTOHUB_ADMIN_TOKEN='<至少 6 位>' \
   -e AUTOHUB_SIGNING_SEED='<在 server 目录执行 go run . keygen>' \
   ccr.ccs.tencentyun.com/nanxun111/autohub:latest
 ```

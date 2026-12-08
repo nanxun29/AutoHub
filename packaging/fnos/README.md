@@ -31,7 +31,7 @@ PostgreSQL 用**可执行文件相对路径**解析自己的 share 目录（`src
 | 字段 | 说明 |
 | --- | --- |
 | 管理台端口 | 默认 18080，写入 `autohub.env`，同时同步到桌面入口和 manifest |
-| 管理员密码 | 至少 24 个字符；留空则自动生成，落在 `etc/admin-token.txt` |
+| 管理员密码 | 至少 6 个字符；留空则自动生成，落在 `etc/admin-token.txt` |
 
 应用设置（`wizard/config`）：
 

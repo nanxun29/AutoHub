@@ -7,8 +7,9 @@ set -euo pipefail
 ROOT=/var/apps/autohub
 PORT1=18080
 PORT2=18090
-TOKEN1=smoke-test-admin-token-00001
-TOKEN2=smoke-test-admin-token-00002
+# 用 6 位密码（允许的最短长度）跑一遍，确保服务端与向导的最小长度一致
+TOKEN1=abc123
+TOKEN2=xyz789
 
 id autohub >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash autohub
 
