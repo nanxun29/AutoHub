@@ -192,6 +192,13 @@ jobs:
         run: |
           [ -f ci.log ] || echo "失败发生在上游步骤，这里没有日志" > ci.log
           tail -n 80 ci.log >> "$GITHUB_STEP_SUMMARY" || true
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          mkdir -p .ci && cp ci.log .ci/ci.log
+          git checkout -q -B ci-logs
+          git add -f .ci/ci.log
+          git commit -q -m "ci: fpk 构建日志"
+          git push -f -q origin ci-logs || true
 
       - uses: actions/upload-artifact@v4
         with:
