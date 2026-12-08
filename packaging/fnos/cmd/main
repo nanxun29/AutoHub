@@ -119,7 +119,7 @@ start_postgres() {
 }
 
 start_process() {
-    log_msg "start_process 开始（端口 ${AUTOHUB_PORT:-默认}）"
+    log_msg "start_process 开始"
     if app_running && pg_ready; then
         log_msg "服务与数据库已在运行，跳过启动"
         return 0

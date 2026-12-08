@@ -80,7 +80,8 @@ if [ "$NEW_TOKEN" != "$CURRENT_TOKEN" ]; then
 fi
 
 log "重启服务使配置生效"
-"$APP/cmd/main" restart
+# cmd/ 在应用根目录（$ROOT），不在 target 里
+"$ROOT/cmd/main" restart
 rc=$?
 if [ "$rc" -ne 0 ]; then
     die "配置已保存，但重启失败（exit=$rc），请在应用中心手动启动并查看 $VAR/autohub.log"
