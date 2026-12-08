@@ -72,21 +72,30 @@ echo "   healthz OK"
 
 echo "6) config_callback 改端口到 $PORT2"
 set +e
-wizard_port="$PORT2" "$ROOT/cmd/config_callback"
+wizard_port="$PORT2" bash -x "$ROOT/cmd/config_callback"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
     echo "改端口失败 (exit=$rc)"
     echo "--- 环境文件 ---"
     cat "$ROOT/etc/autohub.env" || true
+    echo "--- var 目录 ---"
+    ls -l "$ROOT/var" 2>/dev/null || true
+    echo "--- 手动 restart（trace） ---"
+    set +e
+    bash -x "$ROOT/cmd/main" restart 2>&1 | tail -n 60
+    echo "restart exit=${PIPESTATUS[0]}"
+    set -e
     echo "--- autohub.log ---"
-    tail -n 60 "$ROOT/var/autohub.log" || true
+    tail -n 30 "$ROOT/var/autohub.log" || true
     echo "--- postgres.log ---"
-    tail -n 30 "$ROOT/var/postgres.log" || true
+    tail -n 20 "$ROOT/var/postgres.log" || true
     echo "--- 进程 ---"
-    ps -ef | grep -E "autohub|postgres" | grep -v grep || true
-    echo "--- main status ---"
-    "$ROOT/cmd/main" status || echo "status 非 0"
+    if command -v ps >/dev/null 2>&1; then
+        ps -ef | grep -E "autohub|postgres" | grep -v grep || echo "无相关进程"
+    else
+        echo "容器内没有 ps"
+    fi
     exit 1
 fi
 grep -q "\"port\": \"$PORT2\"" "$ROOT/target/ui/config" || { echo "ui/config 未更新到新端口"; cat "$ROOT/target/ui/config"; exit 1; }
