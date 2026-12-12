@@ -43,7 +43,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
-		case file.Name == coordinateMarker || file.Name == loopScreenMarker:
+		case file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker:
 			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
@@ -276,6 +276,25 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		params["input_text"] = &node.InputText
 	case "MultiSwipe":
 		allowed = append(allowed, "swipes")
+	case "Custom":
+		var name string
+		if err := read("custom_action", &name); err != nil || name != interactiveActionName {
+			return node, fmt.Errorf("不支持的人工处理动作")
+		}
+		allowed = append(allowed, "custom_action", "custom_action_param")
+		data := &WorkflowIntervention{}
+		if err := read("custom_action_param", data); err != nil {
+			return node, err
+		}
+		node.Intervention = data
+		if data.Mode == "qr" {
+			node.Action = "NotifyQR"
+		} else {
+			node.Action = "WaitForOperator"
+		}
+		if err := data.validate(node.Action, incomplete); err != nil {
+			return node, err
+		}
 	case "StopTask":
 	default:
 		return node, fmt.Errorf("action：不支持 %q", node.Action)

@@ -12,8 +12,8 @@ android {
         applicationId = "dev.autohub.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.2.6"
+        versionCode = 10
+        versionName = "0.2.8"
         ndk { abiFilters += "arm64-v8a" }
         val publicKey = providers.gradleProperty("autohubPublicKey").orElse("").get()
         require(publicKey.matches(Regex("[A-Za-z0-9+/=]*"))) { "autohubPublicKey must be base64" }
@@ -49,5 +49,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("com.google.zxing:core:3.5.3")
+    testImplementation("junit:junit:4.13.2")
     implementation("net.java.dev.jna:jna:5.18.1@aar")
 }

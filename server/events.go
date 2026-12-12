@@ -73,6 +73,11 @@ func (s *server) socket(c *gin.Context) {
 	}
 	s.screens.connect(id, connection, captureReady, c.GetHeader(loopScreenCapabilityHeader) == "1")
 	defer s.screens.disconnect(id, connection)
+	s.interactive.connect(id, connection, c.GetHeader(interactiveHeader) == interactiveVersion)
+	defer s.interactive.disconnect(id, connection)
+	s.widgets.connect(id, connection, c.GetHeader(widgetCapabilityHeader) == "1")
+	defer s.widgets.disconnect(id, connection)
+	lastPreview := ""
 	for {
 		select {
 		case <-done:
@@ -84,9 +89,22 @@ func (s *server) socket(c *gin.Context) {
 				return
 			}
 		case <-commands.C:
+			if preview := s.interactive.previewID(id, connection); preview != lastPreview {
+				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+				if connection.WriteJSON(gin.H{"kind": "preview", "id": preview}) != nil {
+					return
+				}
+				lastPreview = preview
+			}
 			if capture := s.screens.take(id, connection); capture != "" {
 				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
 				if connection.WriteJSON(gin.H{"id": capture, "kind": "screenshot", "payload": gin.H{}}) != nil {
+					return
+				}
+			}
+			if snapshot := s.widgets.take(id, connection); snapshot != "" {
+				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+				if connection.WriteJSON(gin.H{"kind": "widgetSnapshot", "id": snapshot}) != nil {
 					return
 				}
 			}
@@ -132,6 +150,7 @@ func (s *server) receiveEvents(c *gin.Context) {
 	}
 	device := c.GetString("device")
 	last := 0
+	var terminalStatus string
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var run Run
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", input.RunID).Error
@@ -184,9 +203,15 @@ func (s *server) receiveEvents(c *gin.Context) {
 		if !changed {
 			return nil
 		}
+		if terminal(run.Status) {
+			terminalStatus = run.Status
+		}
 		return tx.Model(&run).Updates(map[string]any{"status": run.Status, "current_item": run.CurrentItem, "progress": run.Progress, "updated_at": time.Now()}).Error
 	})
 	if !report(c, err) {
+		if terminalStatus != "" {
+			s.interactive.cancelRun(input.RunID, terminalStatus == "stopped")
+		}
 		c.JSON(200, gin.H{"sequence": last})
 	}
 }

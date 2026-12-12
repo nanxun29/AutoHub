@@ -161,6 +161,12 @@ func (s *server) install(c *gin.Context) {
 		if archiveHasMarker(version.Archive, loopScreenMarker) && !s.screens.supportsLoopScreen(device.ID) {
 			return badRequest("该插件使用循环画面判定，请升级 Android AutoHub 并重新连接")
 		}
+		if archiveHasMarker(version.Archive, interactiveMarker) && !s.interactive.supports(device.ID) {
+			return badRequest("该插件使用人工处理或二维码通知，请升级 Android AutoHub 并重新连接")
+		}
+		if archiveHasMarker(version.Archive, widgetMarker) && !s.widgets.supports(device.ID) {
+			return badRequest(widgetUpgradeMessage)
+		}
 		return tx.Create(&Command{ID: randomID(), DeviceID: device.ID, Kind: "install", Payload: encoded(input)}).Error
 	})
 	if !report(c, err) {
@@ -282,10 +288,23 @@ func (s *server) startRun(c *gin.Context) {
 			return badRequest("选中的任务已变更，请刷新任务列表")
 		}
 		items := make([]Item, 0, len(tasks))
+		checkWidgets := !s.widgets.supports(device.ID)
+		checked := make(map[[2]string]bool)
 		for _, task := range tasks {
 			item, err := deviceItem(tx, device, task)
 			if err != nil {
 				return err
+			}
+			key := [2]string{item.PluginID, item.Version}
+			if checkWidgets && !checked[key] {
+				var version Version
+				if err := tx.Select("archive").First(&version, "plugin_id = ? AND version = ?", item.PluginID, item.Version).Error; err != nil {
+					return err
+				}
+				if archiveHasMarker(version.Archive, widgetMarker) {
+					return badRequest(widgetUpgradeMessage)
+				}
+				checked[key] = true
 			}
 			items = append(items, item)
 		}
@@ -301,6 +320,8 @@ func (s *server) startRun(c *gin.Context) {
 }
 
 func (s *server) stopRun(c *gin.Context) {
+	// Serialize the stop commit with interactive action claims.
+	s.interactive.Lock()
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var run Run
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", c.Param("id")).Error; err != nil {
@@ -317,6 +338,10 @@ func (s *server) stopRun(c *gin.Context) {
 		}
 		return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
 	})
+	if err == nil {
+		s.interactive.cancelRunLocked(c.Param("id"), true)
+	}
+	s.interactive.Unlock()
 	if !report(c, err) {
 		c.Status(202)
 	}

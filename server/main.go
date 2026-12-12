@@ -35,12 +35,17 @@ var workflowSchema string
 //go:embed workflow_models.sql
 var workflowModelsSchema string
 
+//go:embed notification_schema.sql
+var notificationSchema string
+
 type server struct {
-	db      *gorm.DB
-	key     ed25519.PrivateKey
-	admin   string
-	secure  bool
-	screens screenshotStore
+	db          *gorm.DB
+	key         ed25519.PrivateKey
+	admin       string
+	secure      bool
+	screens     screenshotStore
+	interactive interactiveStore
+	widgets     widgetSnapshotStore
 }
 
 func main() {
@@ -117,7 +122,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -180,14 +185,31 @@ func (s *server) routes(web string) *gin.Engine {
 	api.Use(sameOrigin)
 	api.POST("/session", s.login)
 	api.POST("/pair", s.pairDevice)
+	api.GET("/notifications/:receiver/socket", s.receiverSocket)
+	api.POST("/interventions/:id/resolve", s.resolveIntervention)
 	device := api.Group("/device", s.requireDevice)
 	device.GET("/socket", s.socket)
 	device.GET("/plugins/:id/:version", s.download)
 	device.POST("/events", s.receiveEvents)
 	device.PUT("/screenshots/:capture", s.finishScreenshot)
+	device.PUT("/widget-snapshots/:snapshot", s.finishWidgetSnapshot)
+	device.PUT("/previews/:preview", s.finishPreview)
+	device.POST("/interventions", s.createIntervention)
+	device.GET("/interventions/:id", s.pollIntervention)
+	device.PUT("/interventions/:id", s.finishIntervention)
 	admin := api.Group("", s.requireAdmin)
 	admin.DELETE("/session", func(c *gin.Context) { s.cookie(c, "", -1); c.Status(204) })
 	admin.GET("/workspace", s.workspace)
+	admin.GET("/notifications", s.listReceivers)
+	admin.POST("/notifications", s.saveReceiver)
+	admin.PUT("/notifications/:receiver", s.saveReceiver)
+	admin.DELETE("/notifications/:receiver", s.deleteReceiver)
+	admin.POST("/devices/:device/previews", s.startPreview)
+	admin.GET("/devices/:device/previews/:preview", s.readPreview)
+	admin.DELETE("/devices/:device/previews/:preview", s.endPreview)
+	admin.GET("/devices/:device/interventions", s.listInterventions)
+	admin.GET("/interventions/:id/image", s.interventionImage)
+	admin.POST("/interventions/:id/control", s.controlIntervention)
 	admin.POST("/pairing-codes", s.createPairingCode)
 	admin.PUT("/plugins/:id", s.savePlugin)
 	admin.POST("/plugins/inspect", s.inspectPlugin)
@@ -207,6 +229,9 @@ func (s *server) routes(web string) *gin.Engine {
 	workflow.POST("/models", s.addWorkflowModel)
 	workflow.DELETE("/models", s.deleteWorkflowModel)
 	admin.POST("/devices/:device/install", s.install)
+	admin.POST("/devices/:device/widget-snapshots", s.startWidgetSnapshot)
+	admin.GET("/devices/:device/widget-snapshots/:snapshot", s.readWidgetSnapshot)
+	admin.DELETE("/devices/:device/widget-snapshots/:snapshot", s.deleteWidgetSnapshot)
 	admin.POST("/devices/:device/screenshots", s.startScreenshot)
 	admin.GET("/screenshots/:capture", s.screenshotStatus)
 	admin.GET("/screenshots/:capture/image", s.screenshotImage)

@@ -2,9 +2,13 @@ package dev.autohub.app
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
+import android.util.Base64
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -37,6 +41,8 @@ class Repository(private val context: Context) {
     private val packages = Packages(context)
     val maa = MaaConnection(context)
     private val client = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
+    private val interactiveClient = client.newBuilder().callTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build()
+    private var previewJob: Job? = null
     private val incoming = Channel<JSONObject>(64)
     private val runLock = Mutex()
     private val syncLock = Mutex()
@@ -110,7 +116,7 @@ class Repository(private val context: Context) {
     }
 
     fun closeConnection() {
-        synchronized(connection) { enabled = false; socket?.cancel(); socket = null; connected.value = false }
+        synchronized(connection) { enabled = false; socket?.cancel(); socket = null; connected.value = false; previewJob?.cancel(); previewJob = null }
     }
 
     private fun reconnect() {
@@ -119,7 +125,7 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -129,7 +135,11 @@ class Repository(private val context: Context) {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (socket != webSocket) return
                     val message = runCatching { JSONObject(text) }.getOrNull() ?: return
-                    if (incoming.trySend(message).isFailure) lost(webSocket)
+                    if (message.optString("kind") == "preview") {
+                        setPreview(webSocket, message.optString("id"))
+                    } else if (message.optString("kind") == "widgetSnapshot") {
+                        scope.launch { reportWidgetSnapshot(webSocket, message.optString("id")) }
+                    } else if (incoming.trySend(message).isFailure) lost(webSocket)
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { response?.close(); lost(webSocket) }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
@@ -142,9 +152,80 @@ class Repository(private val context: Context) {
             if (webSocket != socket) return
             socket = null
             connected.value = false
+            previewJob?.cancel()
+            previewJob = null
             webSocket.cancel()
         }
         scope.launch { delay(2200); reconnect() }
+    }
+
+    private fun setPreview(source: WebSocket, id: String) {
+        synchronized(connection) {
+            if (socket !== source) return
+            previewJob?.cancel()
+            previewJob = if (id.matches(Regex("[a-f0-9]{32}"))) scope.launch {
+                val output = File.createTempFile("autohub-live-", ".jpg", context.cacheDir)
+                try {
+                    while (isActive && socket === source) {
+                        val capture = runCatching { maa.preview(output) }.getOrNull()
+                        if (!isActive || socket !== source) break
+                        val request = deviceRequest("/previews/$id")
+                        val payload = if (capture == null) "{}".toRequestBody(JSON_TYPE) else {
+                            request.header("X-AutoHub-Width", capture.getInt("width").toString())
+                                .header("X-AutoHub-Height", capture.getInt("height").toString())
+                                .header("X-AutoHub-Rotation", capture.getInt("rotation").toString())
+                            output.asRequestBody("image/jpeg".toMediaType())
+                        }
+                        val status = runCatching { interactiveClient.newCall(request.put(payload).build()).execute().use { it.code } }.getOrDefault(0)
+                        if (status in setOf(401, 404, 409, 410)) break
+                        delay(if (capture == null) 1500L else 660L)
+                    }
+                } finally { output.delete() }
+            } else null
+        }
+    }
+
+    private fun interventionBridge(runId: String) = object : IMaaIntervention.Stub() {
+        override fun open(id: String, configuration: String, image: ByteArray): String {
+            val data = JSONObject(configuration).put("id", id).put("runId", runId)
+            if (image.isNotEmpty()) data.put("image", Base64.encodeToString(image, Base64.NO_WRAP))
+            val payload = data.toString().toRequestBody(JSON_TYPE)
+            repeat(4) { attempt ->
+                if (stopRequested.get() || !connected.value || activeRun != runId) return "closed"
+                val status = runCatching { interactiveClient.newCall(deviceRequest("/interventions").post(payload).build()).execute().use { it.code } }.getOrDefault(0)
+                if (status in 200..299) return "ok"
+                if (status !in setOf(0, 404, 409)) return "closed"
+                // A new local run's first event may still be on its way to PostgreSQL.
+                if (attempt < 3) SystemClock.sleep(350)
+            }
+            return "closed"
+        }
+
+        override fun poll(id: String): String {
+            if (stopRequested.get() || activeRun != runId) return "closed"
+            if (!connected.value) return ""
+            return runCatching {
+                interactiveClient.newCall(deviceRequest("/interventions/$id").get().build()).execute().use {
+                    when (it.code) {
+                        200 -> it.body?.string().orEmpty()
+                        401, 404, 410 -> "closed"
+                        else -> ""
+                    }
+                }
+            }.getOrDefault("")
+        }
+
+        override fun finish(id: String, actionId: String, ok: Boolean, cancel: Boolean): Boolean {
+            repeat(if (ok && !cancel) 2 else 1) {
+                val data = JSONObject().put("actionId", actionId).put("ok", ok && !stopRequested.get()).put("cancel", cancel || stopRequested.get())
+                val status = runCatching {
+                    interactiveClient.newCall(deviceRequest("/interventions/$id").put(data.toString().toRequestBody(JSON_TYPE)).build()).execute().use { it.code }
+                }.getOrDefault(0)
+                if (status == 204) return true
+                if (status != 0) return false
+            }
+            return false
+        }
     }
 
     private fun send(value: JSONObject) { socket?.send(value.toString()) }
@@ -187,6 +268,23 @@ class Repository(private val context: Context) {
         send(JSONObject().put("kind", "ack").put("id", id))
     }
 
+    private suspend fun reportWidgetSnapshot(source: WebSocket, id: String) {
+        if (!id.matches(Regex("[0-9a-f]{32}")) || socket !== source) return
+        val capture = runCatching {
+            check(runLock.tryLock()) { "设备正忙，请稍后取件" }
+            try {
+                check(activeRun == null) { "请在设备空闲时取件" }
+                maa.widgetSnapshot()
+            } finally { runLock.unlock() }
+        }
+        if (socket !== source) return
+        val payload = capture.fold(
+            onSuccess = { it.toRequestBody(JSON_TYPE) },
+            onFailure = { JSONObject().put("error", it.message ?: "控件取件失败").toString().toRequestBody(JSON_TYPE) },
+        )
+        runCatching { interactiveClient.newCall(deviceRequest("/widget-snapshots/$id").put(payload).build()).execute().close() }
+    }
+
     private suspend fun reportScreenshot(id: String) {
         if (!id.matches(Regex("[0-9a-f]{32}"))) return
         val output = File.createTempFile("autohub-preview-", ".png", context.cacheDir)
@@ -210,7 +308,10 @@ class Repository(private val context: Context) {
     private fun download(id: String, version: String): JSONObject {
         require(pluginID.matches(id) && pluginVersion.matches(version))
         return client.newCall(deviceRequest("/plugins/$id/$version").build()).execute().use { response ->
-            check(response.isSuccessful) { "下载失败（${response.code}）" }
+            check(response.isSuccessful) {
+                val message = runCatching { JSONObject(response.body?.string().orEmpty()).optString("error") }.getOrNull()
+                message?.takeIf { it.isNotBlank() } ?: "下载失败（${response.code}）"
+            }
             val signature = response.header("X-AutoHub-Signature") ?: error("插件签名缺失")
             val stream = response.body?.byteStream() ?: error("插件包为空")
             packages.install(id, version, stream, signature)
@@ -268,7 +369,7 @@ class Repository(private val context: Context) {
                             for (message in reports) record(id, "running", itemIndex, itemProgress, message)
                         }
                         try {
-                            maa.run(archive, item.getString("entry"), stopRequested::get) { reports.trySend(it) }
+                            maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id)) { reports.trySend(it) }
                         } finally {
                             reports.close()
                             persist.join()
@@ -364,7 +465,7 @@ class Repository(private val context: Context) {
         val secret = checkNotNull(credentials)
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
-            .header("X-AutoHub-Loop-Screen", "1")
+            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header(WIDGET_HEADER, "1")
     }
 
     private fun body(response: Response): String {

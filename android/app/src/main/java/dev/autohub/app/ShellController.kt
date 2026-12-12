@@ -52,7 +52,8 @@ class ShellControllerCallbacks : Structure() {
     @JvmField var info: Write? = null
 }
 
-internal class ShellController(private val maa: Maa, private val work: File, private val report: (String) -> Unit) {
+internal class ShellController(private val maa: Maa, private val work: File, private val report: (String) -> Unit,
+    private val trackWidgetGeometry: Boolean = false) {
     private data class Contact(val x: Int, val y: Int, val pressure: Int)
     private val contacts = linkedMapOf<Int, Contact>()
     private val keys = mutableMapOf<Int, Long>()
@@ -61,6 +62,9 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     @Volatile var failure: String? = null
         private set
     @Volatile var frame: CoordinateFrame? = null
+        private set
+
+    @Volatile var widgetGeometry: ScreenGeometry? = null
         private set
 
     val callbacks = ShellControllerCallbacks().apply {
@@ -79,8 +83,14 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
             command(null, "/system/bin/am", "force-stop", name)
         } }
         screencap = ShellControllerCallbacks.Write { _, buffer -> perform("获取手机截图") {
+            widgetGeometry = null
+            val geometry = if (trackWidgetGeometry) runCatching { currentDisplay() }.getOrNull() else null
             val png = captureScreen(work)
             frame = CoordinateFrame.fromPng(png)
+            if (geometry != null && geometry == runCatching { currentDisplay() }.getOrNull()) {
+                val dimensions = java.nio.ByteBuffer.wrap(png, 16, 8)
+                if (dimensions.int == geometry.width && dimensions.int == geometry.height) widgetGeometry = geometry
+            }
             check(png.isNotEmpty() && maa.MaaImageBufferSetEncoded(buffer, png, png.size.toLong()).toInt() != 0) { "截图解码失败" }
         } }
         click = ShellControllerCallbacks.Point { x, y, _ -> perform("点击") { down(0, x, y, 1); up(0) } }
@@ -106,6 +116,22 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         shell = ShellControllerCallbacks.Shell { _, _, _, _ -> 0 }
         inactive = ShellControllerCallbacks.Check { 1 }
         info = ShellControllerCallbacks.Write { _, buffer -> maa.MaaStringBufferSet(buffer, "{\"type\":\"autohub_shizuku\"}") }
+    }
+
+    fun operatorInput(action: org.json.JSONObject): Boolean {
+        val kind = action.getString("kind")
+        val frame = action.optJSONObject("frame")
+        val display = if (frame != null) currentDisplay() else null
+        if (frame != null && display != ScreenGeometry(frame.getInt("width"), frame.getInt("height"), frame.getInt("rotation"))) return false
+        fun x(key: String) = (action.getDouble(key) * (checkNotNull(display).width - 1)).toInt()
+        fun y(key: String) = (action.getDouble(key) * (checkNotNull(display).height - 1)).toInt()
+        return when (kind) {
+            "continue" -> true
+            "tap" -> callbacks.click?.call(x("x"), y("y"), null)?.toInt() == 1
+            "swipe" -> callbacks.swipe?.call(x("x"), y("y"), x("endX"), y("endY"), action.getInt("duration"), null)?.toInt() == 1
+            "text", "code" -> callbacks.inputText?.call(action.getString("text"), null)?.toInt() == 1
+            else -> false
+        }
     }
 
     private fun perform(action: String, block: () -> Unit): Byte {

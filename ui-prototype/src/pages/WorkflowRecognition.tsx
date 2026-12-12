@@ -1,11 +1,13 @@
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { Button, Card, Flex, Form, Input, InputNumber, Select, Space, Switch, Typography } from 'antd';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import type { Device } from '../api';
+import WidgetPicker, { widgetFields, type WidgetSelector } from './WidgetPicker';
 
 export const recognitionLabels = {
   DirectHit: '直接命中', ColorMatch: '颜色识别', TemplateMatch: '图片模板匹配', OCR: '文字识别',
   FeatureMatch: '特征匹配', NeuralNetworkClassify: '神经网络分类', NeuralNetworkDetect: '神经网络检测',
-  And: '全部满足', Or: '任一满足', Custom: '自定义识别',
+  AndroidWidget: 'Android 控件', And: '全部满足', Or: '任一满足', Custom: '自定义识别',
 };
 
 export type Recognition = keyof typeof recognitionLabels;
@@ -33,6 +35,7 @@ export type RecognitionSpec = {
   conditions?: Condition[];
   boxIndex?: number;
   customRecognition?: string;
+  widgetSelector?: WidgetSelector;
 };
 type Condition = { node?: string; alias?: string; inline?: RecognitionSpec };
 type Option = { value: string; label: string };
@@ -121,9 +124,11 @@ type Props = {
   relativeRegion?: string;
   clearRelativeRegion?: () => void;
   loopCondition?: boolean;
+  devices?: Device[];
 };
 
-export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition }: Props) {
+export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition, devices }: Props) {
+  const [pickingWidget, setPickingWidget] = useState(false);
   const type = spec.recognition;
   const kind = modelKind(type);
   const conditions = spec.conditions ?? [];
@@ -153,7 +158,8 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
     <Field label="识别方式"><Select aria-label="识别方式" value={type}
       options={algorithmOptions.filter(({ value }) => (!loopCondition || value !== 'DirectHit') &&
         (depth < 16 || (value !== 'And' && value !== 'Or')))}
-      onChange={(recognition) => update(recognition === 'Custom' ? { recognition, customRecognition: 'CheckIsAndroid' } : { recognition })} /></Field>
+      onChange={(recognition) => update(recognition === 'Custom' ? { recognition, customRecognition: 'CheckIsAndroid' } :
+        recognition === 'AndroidWidget' ? { recognition, inverse: undefined } : { recognition })} /></Field>
     {(type !== 'DirectHit' || regionMode !== 'all') && <>
       <Field label="识别区域"><Select aria-label="识别区域" value={regionMode} options={[
         { value: 'all', label: '全屏' }, { value: 'rectangle', label: '固定区域' },
@@ -173,7 +179,16 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
       {regionMode === 'reference' && <Field label="节点标识或前置条件别名"><Input aria-label="引用识别位置" value={spec.roiReference ?? ''}
         onChange={(event) => update({ roiReference: event.target.value })} /></Field>}
     </>}
-    {type !== 'DirectHit' && type !== 'OCR' && !loopCondition && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
+    {type === 'AndroidWidget' && <>
+      {devices && <Field label="实机取件"><Button onClick={() => setPickingWidget(true)}>从实机预览取件</Button></Field>}
+      {Object.entries(widgetFields).map(([key, label]) => <Field label={label} key={key}>
+        <Input aria-label={label} value={spec.widgetSelector?.[key as keyof WidgetSelector] ?? ''} maxLength={1024}
+          onChange={(event) => update({ widgetSelector: { ...spec.widgetSelector, [key]: event.target.value || undefined } })} />
+      </Field>)}
+      {pickingWidget && devices && <WidgetPicker devices={devices} close={() => setPickingWidget(false)}
+        apply={(widgetSelector) => { update({ widgetSelector }); setPickingWidget(false); }} />}
+    </>}
+    {type !== 'AndroidWidget' && type !== 'DirectHit' && type !== 'OCR' && !loopCondition && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
     {type === 'ColorMatch' && <>
       <Field label="RGB 下限"><VectorInputs value={spec.lower} labels={['下限 R', '下限 G', '下限 B']} max={255} onChange={(lower) => update({ lower })} /></Field>
       <Field label="RGB 上限"><VectorInputs value={spec.upper} labels={['上限 R', '上限 G', '上限 B']} max={255} onChange={(upper) => update({ upper })} /></Field>
@@ -229,7 +244,7 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
           <Field label="条件别名"><Input aria-label={`条件 ${index + 1} 别名`} value={condition.alias ?? ''}
             onChange={(event) => updateCondition(index, { ...condition, alias: event.target.value || undefined })} /></Field>
           <RecognitionFields spec={condition.inline} update={(patch) => updateCondition(index, { ...condition, inline: { ...condition.inline!, ...patch } })}
-            images={images} models={models} nodes={nodes} depth={depth + 1} />
+            images={images} models={models} nodes={nodes} depth={depth + 1} devices={devices} />
         </> : <Field label="引用节点"><Select aria-label={`条件 ${index + 1} 引用节点`} placeholder="选择节点"
           value={condition.node || undefined} options={nodes} onChange={(node) => updateCondition(index, { node })} /></Field>}
       </Card>)}

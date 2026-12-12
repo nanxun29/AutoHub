@@ -173,6 +173,10 @@ start_process() {
 
     export AUTOHUB_WEB_DIR="$APP/web"
     export AUTOHUB_ADDR=":$port"
+    # 独立的纯文本白名单不会被端口/密码向导重写；不当作 shell 配置执行。
+    if [ -r "$ETC/webhook-lan-allow.txt" ]; then
+        export AUTOHUB_WEBHOOK_LAN_ALLOW="$(head -n 1 "$ETC/webhook-lan-allow.txt")"
+    fi
 
     log_msg "启动 AutoHub（用户 ${RUN_USER}，监听 ${AUTOHUB_ADDR}）"
     cd "$APP" || return 1

@@ -23,6 +23,7 @@ type RecognitionOptions struct {
 	Labels            []string               `json:"labels,omitempty"`
 	Conditions        []RecognitionCondition `json:"conditions,omitempty"`
 	BoxIndex          *int                   `json:"boxIndex,omitempty"`
+	WidgetSelector    *WidgetSelector        `json:"widgetSelector,omitempty"`
 	CustomRecognition string                 `json:"customRecognition,omitempty"`
 }
 
@@ -240,6 +241,20 @@ func recognitionFields(n WorkflowNode, images, models map[string]bool, depth int
 			}
 		}
 		fields[key] = values
+	case "AndroidWidget":
+		selector := WidgetSelector{}
+		if n.WidgetSelector != nil {
+			selector = *n.WidgetSelector
+		}
+		if err := selector.validate(incomplete); err != nil {
+			return nil, err
+		}
+		if n.Inverse {
+			return nil, fmt.Errorf("Android 控件识别仅支持正向匹配")
+		}
+		fields["recognition"] = "Custom"
+		fields["custom_recognition"] = widgetRecognition
+		fields["custom_recognition_param"] = selector
 	case "Custom":
 		if n.CustomRecognition != androidRecognition {
 			return nil, fmt.Errorf("仅支持内置自定义识别 %s", androidRecognition)

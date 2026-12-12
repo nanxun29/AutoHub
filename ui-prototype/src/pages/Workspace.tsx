@@ -6,6 +6,8 @@ import { history, Link, useLocation } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import defaultSettings from '../../config/defaultSettings';
 import { APIError, active, api, displayTime, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
+import DevicePreview, { RunInterventionNotice } from './DevicePreview';
+import NotificationSettings from './NotificationSettings';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 
 const routes = [
@@ -14,6 +16,7 @@ const routes = [
   { path: '/plugins', name: '插件中心', icon: <AppstoreOutlined /> },
   { path: '/tasks', name: '任务管理', icon: <UnorderedListOutlined /> },
   { path: '/logs', name: '执行记录', icon: <FileTextOutlined /> },
+  { path: '/notifications', name: '通知接收端', icon: <ApartmentOutlined /> },
 ];
 type Detail = { kind: 'pair' } | { kind: 'plugin'; id: string } | { kind: 'publish'; id?: string }
   | { kind: 'task'; task?: Task } | { kind: 'run'; id: string } | { kind: 'convert'; id: string };
@@ -124,7 +127,7 @@ function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device:
   </ProForm>;
 }
 
-function RunPanel({ run, events, device, stop }: { run: Run; events: RunEvent[]; device?: Device; stop: () => void }) {
+function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events: RunEvent[]; device?: Device; stop: () => void; showPreview: () => void }) {
   const [now, setNow] = useState(Date.now);
   const pending = active(run);
   useEffect(() => {
@@ -149,7 +152,8 @@ function RunPanel({ run, events, device, stop }: { run: Run; events: RunEvent[];
     ]} />
     {warning && <Alert showIcon type="warning" title={warning} />}
     <Progress percent={run.progress} status={run.status === 'failed' ? 'exception' : undefined} />
-    {active(run) && <div><Button danger disabled={run.status === 'stopping'} onClick={stop}>停止执行</Button></div>}
+    <RunInterventionNotice device={run.deviceId} runId={run.id} />
+    <Space wrap>{device && <Button onClick={showPreview}>实机画面</Button>}{active(run) && <Button danger disabled={run.status === 'stopping'} onClick={stop}>停止执行</Button>}</Space>
     <Typography.Title level={5}>执行顺序</Typography.Title>
     <ol>{run.items.map((item, i) => <li key={i}>{item.name} · {item.pluginId} {item.version}</li>)}</ol>
     <Typography.Title level={5}>运行日志</Typography.Title>
@@ -169,6 +173,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   const [selectedDevice, selectDevice] = useState('');
   const [selected, select] = useState<string[]>([]);
   const [detail, setDetail] = useState<Detail>();
+  const [preview, setPreview] = useState<Device>();
   const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [starting, setStarting] = useState(false);
@@ -185,7 +190,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
-  useEffect(() => { setDetail(undefined); }, [pathname]);
+  useEffect(() => { setDetail(undefined); setPreview(undefined); }, [pathname]);
   useEffect(() => { if (pathname === '/plugins') void refresh(); }, [pathname, refresh]);
   useEffect(() => {
     if (!data) return;
@@ -239,6 +244,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   function devices() {
     return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices} pagination={false} scroll={{ x: 580 }} columns={[
       { title: '设备', dataIndex: 'name' }, { title: '连接状态', render: (_, target) => <Badge status={online(target) ? 'success' : 'default'} text={online(target) ? '在线' : '离线'} /> },
+      { title: '实机画面', render: (_, target) => <Button type="link" onClick={() => setPreview(target)}>打开预览</Button> },
       { title: '最近同步', render: (_, target) => displayTime(target.lastSeen) }, { title: '插件', render: (_, target) => Object.entries(target.installed).map(([key, version]) => <Tag key={key}>{key} {version}</Tag>) },
     ]} />;
   }
@@ -265,6 +271,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
       await api(task.id ? `/tasks/${task.id}` : '/tasks', json(task.id ? 'PUT' : 'POST', task)); setDetail(undefined);
     })} />;
     if (run) return <RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
+      showPreview={() => setPreview(data?.devices.find(({ id }) => id === run.deviceId))}
       stop={() => void action(() => api(`/runs/${run.id}/stop`, { method: 'POST' }))} />;
     return <Empty />;
   }
@@ -285,6 +292,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
           ['设备', data.devices.length], ['在线', data.devices.filter(online).length], ['运行中', data.runs.filter(active).length], ['已发布插件', new Set(data.versions.map((version) => version.pluginId)).size],
         ].map(([title, value]) => <Col xs={12} lg={6} key={title}><Card><Statistic title={title} value={value} /></Card></Col>)}</Row>{devices()}</>}
         {page.path === '/devices' && devices()}
+        {page.path === '/notifications' && <NotificationSettings />}
         {page.path === '/plugins' && <>{devicePicker}<ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },
           { title: '已发布版本', render: (_, item) => data.versions.find((version) => version.pluginId === item.id)?.version ?? '—' },
@@ -317,6 +325,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
           { title: '操作', valueType: 'option', render: (_, item) => <Button type="link" onClick={() => setDetail({ kind: 'run', id: item.id })}>日志</Button> },
         ]} />}
       </Flex>
+      {preview && <DevicePreview key={preview.id} device={preview.id} name={preview.name} close={() => setPreview(undefined)} />}
       <Drawer open={!!detail} title={heading} size={520} destroyOnHidden onClose={() => setDetail(undefined)}>{drawer()}</Drawer>
     </PageContainer>}
   </ProLayout>;

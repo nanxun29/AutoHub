@@ -14,8 +14,10 @@ import { workflowEdgeTypes, type CanvasLink } from './WorkflowLink';
 import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, templatesFor, usesRecognition,
   type ModelKind, type RecognitionSpec, type WorkflowModel } from './WorkflowRecognition';
 import './WorkflowEditor.css';
+import type { Receiver } from './NotificationSettings';
 
-type ActionType = 'DoNothing' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'StopTask';
+type ActionType = 'DoNothing' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'StopTask' | 'WaitForOperator' | 'NotifyQR';
+type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[] };
 type LinkType = 'next' | 'onError' | 'body';
 type SwipeTrack = { begin?: number[]; end?: number[]; starting?: number; duration?: number };
 type LoopSpec = {
@@ -39,6 +41,7 @@ type Step = RecognitionSpec & {
   onError?: string;
   returnTo?: string;
   loop?: LoopSpec;
+  intervention?: InterventionSpec;
   target?: number[];
   begin?: number[];
   end?: number[];
@@ -58,7 +61,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean }, 'workflowStep'>;
 
 const actionLabels: Record<ActionType, string> = {
   DoNothing: '空操作', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
-  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务',
+  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码',
 };
 const keyPresets = [{ value: 4, label: '返回' }, { value: 3, label: '主页' }, { value: 66, label: '回车' }];
 const optionsFor = <T extends string>(labels: Record<T, string>) =>
@@ -156,6 +159,41 @@ function TimeInput({ label, placeholder, value, onChange }: {
     value={value ?? null} onChange={(next) => onChange(next ?? undefined)} /></Field>;
 }
 
+function InterventionFields({ action, value, update }: { action: ActionType; value?: InterventionSpec; update: (value: InterventionSpec) => void }) {
+  const qr = action === 'NotifyQR';
+  const config = value ?? { mode: qr ? 'qr' : 'manual', seconds: 180 };
+  const [receivers, setReceivers] = useState<Receiver[]>([]);
+  const [loadError, setLoadError] = useState(false);
+  useEffect(() => {
+    const abort = new AbortController();
+    void api<Receiver[]>('/notifications', { signal: abort.signal }).then(setReceivers).catch(() => { if (!abort.signal.aborted) setLoadError(true); });
+    return () => abort.abort();
+  }, []);
+  const options = receivers.map((r) => ({ value: r.id, label: `${r.name}（${r.transport === 'webhook' ? 'Webhook' : 'WebSocket'}）` }));
+  if (config.receiverId && !options.some((r) => r.value === config.receiverId)) options.push({ value: config.receiverId, label: '现有接收端（未找到）' });
+  return <>
+    <Field label={qr ? '推送后' : '处理方式'}>
+      {qr ? <Select value={config.wait ? 'wait' : 'next'} onChange={(v) => update({ ...config, wait: v === 'wait' })}
+        options={[{ value: 'next', label: 'AutoHub 接受通知后继续' }, { value: 'wait', label: '等待用户确认继续' }]} />
+        : <Select value={config.mode} onChange={(mode) => update({ ...config, mode })}
+          options={[{ value: 'manual', label: '手动操作后确认' }, { value: 'code', label: '人工提交验证码' }]} />}
+    </Field>
+    <Field label="人工处理提示"><Input value={config.prompt ?? ''} maxLength={350} onChange={(e) => update({ ...config, prompt: e.target.value })} /></Field>
+    <Field label={qr ? '通知接收端（必选）' : '通知接收端（可选）'}><Select allowClear={!qr} value={config.receiverId} options={options}
+      placeholder={loadError ? '无法加载接收端' : '在「通知接收端」配置'} onChange={(receiverId) => update({ ...config, receiverId })} /></Field>
+    <Field label="有效期（秒）"><InputNumber min={30} max={600} precision={0} value={config.seconds} onChange={(seconds) => update({ ...config, seconds: seconds ?? 180 })} /></Field>
+    {qr && <Field label="识别范围（可选，0–100%）">
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+        {['左', '上', '宽', '高'].map((label, i) => <InputNumber key={label} aria-label={`二维码区域${label}`} min={0} max={100}
+          precision={1} addonBefore={label} value={config.region ? config.region[i] * 100 : undefined} onChange={(v) => {
+            const region = [...(config.region ?? [0, 0, 1, 1])]; region[i] = (v ?? 0) / 100; update({ ...config, region });
+          }} />)}
+      </div>
+      {config.region && <Button size="small" onClick={() => update({ ...config, region: undefined })}>恢复全屏识别</Button>}
+    </Field>}
+  </>;
+}
+
 function NodeForm({ step, nodes, images, models, devices, disabled, update, remove }: {
   step: Step; nodes: Step[]; images: Resource[]; models: WorkflowModel[]; disabled: boolean;
   devices: Device[];
@@ -165,6 +203,7 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
   const related = nodes.filter(({ id }) => id !== step.id).map((node) => ({ value: node.id, label: nodeName(node) }));
   const destinations = related.map((option) => ({ ...option, disabled: !canLink(nodes, step.id, option.value) }));
   const tracks = step.swipes ?? [];
+  const interactiveAction = step.action === 'WaitForOperator' || step.action === 'NotifyQR';
   const [capture, setCapture] = useState<{ kind: CaptureKind; track?: number }>();
   const [loopCapture, setLoopCapture] = useState<'screen' | 'recognition'>();
   const coordinates = step.coordinates ?? {};
@@ -234,11 +273,12 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
       {loop.mode === 'recognition' && <>
         <Field label="退出条件"><Select value={loop.compare ?? 'match'} options={[
           { value: 'match', label: condition.recognition === 'OCR' ? '等于' : '匹配' },
-          { value: 'miss', label: condition.recognition === 'OCR' ? '不等于' : '不匹配' },
+          { value: 'miss', label: condition.recognition === 'OCR' ? '不等于' : '不匹配', disabled: condition.recognition === 'AndroidWidget' },
         ]} onChange={(compare) => updateLoop({ compare })} /></Field>
-        <RecognitionFields spec={condition} update={(change) => updateLoop({ condition: { ...condition, ...change } })}
+        <RecognitionFields spec={condition} update={(change) => updateLoop({ condition: { ...condition, ...change },
+          ...(change.recognition === 'AndroidWidget' ? { compare: 'match' } : {}) })}
           nodes={related} models={models} images={images.map(({ name }) => ({ value: name, label: name }))}
-          loopCondition captureRegion={<Button onClick={() => setLoopCapture('recognition')}>截图框选</Button>} />
+          loopCondition devices={devices} captureRegion={<Button onClick={() => setLoopCapture('recognition')}>截图框选</Button>} />
       </>}
       {loop.mode === 'screen' && <>
         <Field label="要比较的滑动节点"><Select placeholder="先连接循环体" options={nodes.filter((node) =>
@@ -266,13 +306,15 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
   return <Form layout="vertical" component="div" disabled={disabled}>
     <Field label="节点名称"><Input aria-label="节点名称" maxLength={80} value={step.label} onChange={(event) => update({ label: event.target.value })} /></Field>
     <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
-    <RecognitionFields spec={step} update={update} images={images.map(({ name }) => ({ value: name, label: name }))}
+    <RecognitionFields spec={step} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
       models={models} nodes={related} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
       relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)}
       clearRelativeRegion={() => clearPosition('roi')} />
     <Field label="动作"><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
       onChange={(action) => update({ action, coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
+        intervention: action === 'WaitForOperator' || action === 'NotifyQR' ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined,
         ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined } : {}) })} /></Field>
+    {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {(step.action === 'StartApp' || step.action === 'StopApp') && <Field label="Android 应用包名">
       <Input aria-label="Android 应用包名" placeholder="com.example.app" value={step.package ?? ''}
         onChange={(event) => update({ package: event.target.value.trim() })} />

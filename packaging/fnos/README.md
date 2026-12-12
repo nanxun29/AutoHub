@@ -62,6 +62,7 @@ PostgreSQL 用**可执行文件相对路径**解析自己的 share 目录（`src
 - 数据库连接串由 `cmd/main` 按安装路径拼装（`host=<appdata>/pgsock port=5433 user=autohub dbname=autohub`），不写进环境文件，换卷或迁移不会残留旧路径。
 - 首次安装会生成管理员令牌和 Ed25519 签名种子；升级沿用旧值，已配对设备不用重新配对。
 - 数据目录的 PostgreSQL 大版本必须和包一致（当前 17），不一致时启动会直接报错而不是尝试启动。
+- 如需向内网地址主动发送 Webhook，在 `/var/apps/autohub/etc/webhook-lan-allow.txt` 的第一行写入逗号分隔的 `主机:端口`，然后重启应用。留空或不建文件即不放行。选 WebSocket 无需此配置。
 - Android 端需要服务端公钥时执行 `/var/apps/autohub/target/autohub public-key`（带上 `etc/autohub.env` 里的签名种子环境变量）。
 - 端口写死 18080，要改需同步改 `manifest` 的 `service_port` 与 `app/ui/config` 的 `port`。
 

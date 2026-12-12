@@ -44,8 +44,38 @@ class MaaService : IMaaService.Stub() {
             }
         }
 
+    private val previewing = AtomicBoolean(false)
+
+    override fun preview(output: ParcelFileDescriptor): String =
+        ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
+            if (!previewing.compareAndSet(false, true)) return@use ""
+            var work: File? = null
+            try {
+                work = java.nio.file.Files.createTempDirectory(File("/data/local/tmp").toPath(), "autohub-live-").toFile()
+                livePreview(work, stream).toString()
+            } catch (_: Exception) {
+                ""
+            } finally {
+                work?.deleteRecursively()
+                previewing.set(false)
+            }
+        }
+
+    override fun widgetSnapshot(output: ParcelFileDescriptor): String =
+        ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
+            if (!running.compareAndSet(false, true)) return@use "请在设备空闲时取件"
+            try {
+                captureWidgetSnapshot(stream)
+                ""
+            } catch (error: Exception) {
+                error.message ?: "控件取件失败"
+            } finally {
+                running.set(false)
+            }
+        }
+
     override fun execute(archive: ParcelFileDescriptor, ocr: AssetFileDescriptor, entry: String, libraryDirectory: String,
-        labelComment: String, progress: IMaaProgress): String {
+        labelComment: String, progress: IMaaProgress, intervention: IMaaIntervention): String {
         if (!running.compareAndSet(false, true)) { archive.close(); ocr.close(); return "执行引擎正忙" }
         val diagnostics = PipelineDiagnostics { message -> runCatching { progress.report(message) } }
         var work: File? = null
@@ -67,9 +97,12 @@ class MaaService : IMaaService.Stub() {
             val maa = Native.load(library.absolutePath, Maa::class.java)
             diagnostics.stage("正在加载 Pipeline 和插件资源")
             val resource = checkNotNull(maa.MaaResourceCreate()) { "无法初始化 Maa 资源" }
-            val local = ShellController(maa, root, diagnostics::stage)
+            val usesWidgets = File(root, WIDGET_MARKER).isFile
+            val local = ShellController(maa, root, diagnostics::stage, usesWidgets)
+            val widget = if (usesWidgets) WidgetRecognition(maa, local, { synchronized(handles) { stopped } }, diagnostics::stage) else null
             val adaptive = AdaptiveCoordinates(maa, local, diagnostics::stage)
             val loopScreen = LoopScreen(maa, root, adaptive, { synchronized(handles) { stopped } }, diagnostics::stage)
+            val interactive = InteractivePipeline(local, root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
             var controller: Pointer? = null
             var tasker: Pointer? = null
             val checkAndroid = CustomRecognition { _, _, _, _, _, _, roi, _, box, detail ->
@@ -88,7 +121,9 @@ class MaaService : IMaaService.Stub() {
             try {
                 usesCoordinates = adaptive.prepare(root)
                 if (usesCoordinates) adaptive.register(resource)
+                widget?.register(resource)
                 if (loopScreen.prepare()) loopScreen.register(resource)
+                if (File(root, INTERACTIVE_MARKER).isFile) interactive.register(maa, resource)
                 check(maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0) {
                     "无法注册内置 Android 识别"
                 }
@@ -117,12 +152,15 @@ class MaaService : IMaaService.Stub() {
                 synchronized(handles) { active = null }
                 tasker?.let(maa::MaaTaskerDestroy)
                 controller?.let(maa::MaaControllerDestroy)
+                widget?.close()
                 local.close()
                 maa.MaaResourceDestroy(resource)
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(contextSink)
                 java.lang.ref.Reference.reachabilityFence(adaptive)
                 java.lang.ref.Reference.reachabilityFence(loopScreen)
+                java.lang.ref.Reference.reachabilityFence(interactive)
+                java.lang.ref.Reference.reachabilityFence(widget)
             }
             return ""
         } catch (failure: Exception) {

@@ -42,6 +42,27 @@ go run .
 
 点击、长按、滑动和识别区域可以通过节点属性的截图按钮回填。选空闲的联网设备抓取当前画面，或上传手机原始截图。固定像素沿用短边 720 的坐标系。屏幕百分比以整张截图为基准。识别框百分比须选择参照节点，并在预览上框出它预期命中的位置。百分比插件和在线截图需要 Android AutoHub 0.2.5 或更新版本。
 
+## 实机画面和人工处理
+
+Android AutoHub 0.2.7 起，在「设备管理」或「执行详情」打开「实机画面」，可查看空闲或运行中的设备，每秒约 1–2 帧。关闭窗口会停止采集。预览需要 Shizuku，遵循系统和应用的截图限制；流程编辑器里的原尺寸截图不变。
+
+- **等待人工处理**：在插件节点设置「手动操作后确认」或「人工提交验证码」。只在等待期间可通过 Web 点击、滑动和向当前焦点输入文字；也可直接在设备上处理，再确认继续。验证码为 1–32 位英文字母或数字，会原样输入已聚焦的框，不会自动识别或提交；让下一节点处理确认按钮和登录结果。等待超时走节点的异常出口，停止批次会撤销等待。
+- **推送登录二维码**：选择通知接收端，可限制二维码的搜索区域。多码或未识别到时走异常出口；推送仅附二维码 PNG，不包含整屏或解码文本。可等待用户确认，也可在 AutoHub 接受通知后立即走下一节点。Web 预览也支持自行识别或框选放大二维码。
+- **通知接收端**：先在管理台创建接收端，再在编辑器选用。接收端名称可修改；删除后，旧插件仍可在管理台处理，但不会送达该接收端。凭证只在创建和轮换时显示。Android 旧版本可以使用原有插件，但不能安装含人工处理或二维码推送节点的新插件。
+
+### 外部接收端协议
+
+**WebSocket**：客户端主动连接 AutoHub 的 `/api/v1/notifications/{receiverId}/socket`，用 `Authorization: Bearer <接收端令牌>` 请求头握手（使用支持自定义握手头的客户端）。无需接收端有公网 IP，但客户端必须能通过局域网、VPN 或 HTTPS 反代访问 AutoHub。公网部署请用 `wss://` 或 HTTPS，反代须转发 WebSocket Upgrade，并保留客户端请求的 Host。客户端应处理 ping/pong；断线可重连，AutoHub 会补发仍有效且未处理的通知，请按 `eventId` 去重。每个接收端同时保留一个连接。
+
+**HTTP Webhook**：AutoHub 向配置地址 POST JSON，收到 2xx 视为已送达；失败会在有效期内重试，最多 3 次，不跟随重定向。`X-AutoHub-Timestamp` 为 Unix 秒，`X-AutoHub-Signature` 格式为 `sha256=<十六进制 HMAC>`。将管理台生成的密钥从十六进制解码，计算 `HMAC-SHA256(timestamp + 换行 + 原始请求体)`；接收端应同时校验时间戳及 `eventId`，避免重复处理。默认仅允许公网 HTTPS。局域网接收端需由部署者通过 `AUTOHUB_WEBHOOK_LAN_ALLOW` 显式放行，例如 `192.168.1.20:8081,nas.example.lan:443`（逗号分隔）；明文 HTTP 仅在该放行地址确实解析至私有 IP 时可用。环回、链路本地地址等不可用。fnOS 应用可在 `etc/webhook-lan-allow.txt` 的第一行配置同样的名单，然后重启应用。
+
+两种传输使用相同 JSON：`eventId`、type（`intervention.requested / qr.available`）、deviceId、runId、prompt、mode、expiresAt。二维码事件附 `imagePngBase64`；需要回复的事件附 `callbackPath`、`callbackToken`。收到通知后，用 AutoHub 的服务根地址拼接 `callbackPath`，POST 以下 JSON，并传 `Authorization: Bearer <本次回调令牌>`：
+
+- 文字验证码：`{ "action": "code", "code": "A01234" }`
+- 处理后继续：`{ "action": "continue" }`
+
+外部回调按通知 `mode` 选择：`code` 只接受验证码，`manual` 只接受确认；无需等待的 `notify` 不提供回调。HTTP 202 表示 AutoHub 已接受，设备确认后才显示「已处理」；409 表示已经提交或正在处理，410 表示已取消或过期。验证码、二维码图片及回调令牌不写入数据库或运行日志，AutoHub 重启后不会恢复旧等待或重发旧通知。请勿在接收端或反代记录这些请求的正文及授权头。
+
 ## Android 和测试插件
 
 需要 JDK 17+、Gradle 8.14、Android SDK 35 和 ARM64 Android 13+ 设备。将服务端 `public-key` 的输出作为调试 APK 的 `autohubPublicKey` 构建属性，签名私钥仅保留在服务端。

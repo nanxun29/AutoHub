@@ -64,7 +64,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	adaptiveNodes := map[string]WorkflowNode{}
 	hasCoordinateMarker := false
 	var total uint64
-	var hasLoopScreenMarker, usesLoopScreen bool
+	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget bool
 	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
 		if name == "" || name == "." || name == ".." || path.Clean(name) != name || strings.HasPrefix(name, "../") || strings.HasPrefix(name, "/") || strings.ContainsAny(name, `\:`) || seen[strings.ToLower(name)] {
@@ -81,7 +81,7 @@ func validateArchive(data []byte) (Manifest, error) {
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
 		_, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
-		if name != "plugin.json" && name != coordinateMarker && name != loopScreenMarker && !pipeline && !isModel && !image {
+		if name != "plugin.json" && name != coordinateMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && !pipeline && !isModel && !image {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -109,6 +109,16 @@ func validateArchive(data []byte) (Manifest, error) {
 				return manifest, errors.New("循环画面判定版本标记无效")
 			}
 			hasLoopScreenMarker = true
+		} else if name == widgetMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
+				return manifest, errors.New("Android 控件识别版本标记无效")
+			}
+			hasWidgetMarker = true
+		} else if name == interactiveMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
+				return manifest, errors.New("人工处理版本标记无效")
+			}
+			hasInteractiveMarker = true
 		} else if name == "plugin.json" {
 			if json.Unmarshal(body, &manifest) != nil {
 				return manifest, errors.New("plugin.json 无效")
@@ -149,6 +159,12 @@ func validateArchive(data []byte) (Manifest, error) {
 					continue
 				}
 				switch node.Action {
+				case "Custom":
+					authored, err := readPipelineNode(entry, raw, false)
+					if err != nil || name != "pipeline/workflow.json" || authored.Intervention == nil {
+						return manifest, fmt.Errorf("%s：人工处理动作无效：%v", location, err)
+					}
+					usesInteractive = true
 				case "", "DoNothing", "Click", "Swipe", "Screencap", "LongPress", "ClickKey", "InputText", "MultiSwipe", "StopTask":
 				case "StartApp", "StopApp":
 					if !validAndroidPackage(node.Package) {
@@ -161,6 +177,7 @@ func validateArchive(data []byte) (Manifest, error) {
 				if err != nil {
 					return manifest, err
 				}
+				usesWidget = usesWidget || usesWidgetRecognition(reco)
 				reco.ID = entry
 				recognitionNodes[entry] = reco
 				entries[entry] = true
@@ -169,6 +186,12 @@ func validateArchive(data []byte) (Manifest, error) {
 	}
 	if hasCoordinateMarker != (len(adaptiveNodes) != 0) {
 		return manifest, errors.New("百分比坐标与插件版本标记不匹配")
+	}
+	if hasWidgetMarker != usesWidget {
+		return manifest, errors.New("Android 控件识别与插件版本标记不匹配")
+	}
+	if hasInteractiveMarker != usesInteractive {
+		return manifest, errors.New("人工处理版本标记与 Pipeline 不一致")
 	}
 	if hasLoopScreenMarker != usesLoopScreen {
 		return manifest, errors.New("循环画面判定与插件版本标记不匹配")
@@ -204,7 +227,7 @@ func validateArchive(data []byte) (Manifest, error) {
 			return manifest, fmt.Errorf("缺少 Pipeline 入口 %s", action.Entry)
 		}
 	}
-	if hasCoordinateMarker || hasLoopScreenMarker {
+	if hasCoordinateMarker || hasLoopScreenMarker || hasInteractiveMarker || hasWidgetMarker {
 		if _, _, err := importWorkflow(data); err != nil {
 			return manifest, err
 		}
@@ -380,6 +403,14 @@ func (s *server) download(c *gin.Context) {
 	}
 	if archiveHasMarker(version.Archive, loopScreenMarker) && c.GetHeader(loopScreenCapabilityHeader) != "1" {
 		fail(c, 409, "该插件使用循环画面判定，请升级 Android AutoHub")
+		return
+	}
+	if archiveHasMarker(version.Archive, interactiveMarker) && c.GetHeader(interactiveHeader) != interactiveVersion {
+		fail(c, 409, "该插件使用人工处理或二维码通知，请升级 Android AutoHub")
+		return
+	}
+	if archiveHasMarker(version.Archive, widgetMarker) && c.GetHeader(widgetCapabilityHeader) != "1" {
+		fail(c, 409, widgetUpgradeMessage)
 		return
 	}
 	c.Header("X-AutoHub-Signature", version.Signature)

@@ -52,6 +52,7 @@ type WorkflowNode struct {
 	KeyCodes     []int                       `json:"keyCodes,omitempty"`
 	InputText    string                      `json:"inputText,omitempty"`
 	Swipes       []WorkflowSwipe             `json:"swipes,omitempty"`
+	Intervention *WorkflowIntervention       `json:"intervention,omitempty"`
 	Coordinates  map[string]RelativePosition `json:"coordinates,omitempty"`
 }
 
@@ -223,12 +224,22 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		if len(n.Swipes) > 0 {
 			fields["swipes"] = n.Swipes
 		}
+	case "WaitForOperator", "NotifyQR":
+		if err := n.Intervention.validate(n.Action, incomplete); err != nil {
+			return invalid(err.Error())
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = interactiveActionName
+		fields["custom_action_param"] = n.Intervention
 	case "StopTask":
 		if !incomplete && (len(n.nextNodes()) != 0 || n.OnError != "" || n.ReturnTo != "") {
 			return invalid("停止当前任务是终点，请清除下一步和异常连线")
 		}
 	default:
 		return invalid("动作不受支持")
+	}
+	if n.Intervention != nil && n.Action != "WaitForOperator" && n.Action != "NotifyQR" {
+		return invalid("此动作不支持人工处理参数")
 	}
 	if n.Timeout != nil {
 		if *n.Timeout < 0 || *n.Timeout > 120000 {
@@ -371,6 +382,22 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	}
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {
 		return nil, err
+	}
+	for _, node := range graph.Nodes {
+		if usesWidgetRecognition(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetRecognition(*node.Loop.Condition) {
+			if err := write(widgetMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	for _, node := range graph.Nodes {
+		if node.Action == "WaitForOperator" || node.Action == "NotifyQR" {
+			if err := write(interactiveMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	for _, node := range graph.Nodes {
 		if node.Loop != nil && node.Loop.Mode == "screen" {

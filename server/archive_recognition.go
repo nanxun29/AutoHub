@@ -16,6 +16,8 @@ func validateZIPRecognition(raw json.RawMessage, location string, resources map[
 	var input struct {
 		Recognition string            `json:"recognition"`
 		Model       string            `json:"model"`
+		CustomParam json.RawMessage   `json:"custom_recognition_param"`
+		Inverse     bool              `json:"inverse"`
 		Custom      string            `json:"custom_recognition"`
 		All         []json.RawMessage `json:"all_of"`
 		Any         []json.RawMessage `json:"any_of"`
@@ -52,8 +54,19 @@ func validateZIPRecognition(raw json.RawMessage, location string, resources map[
 		}
 		resources["model/"+kind+"/"+input.Model] = location
 	case "Custom":
-		if input.Custom != androidRecognition {
-			return invalid("仅支持内置自定义识别 " + androidRecognition)
+		switch input.Custom {
+		case androidRecognition:
+		case widgetRecognition:
+			selector, err := decodeWidgetSelector(input.CustomParam, false)
+			if err != nil {
+				return invalid(err.Error())
+			}
+			if input.Inverse {
+				return invalid("Android 控件识别仅支持正向匹配")
+			}
+			node.Recognition, node.WidgetSelector = "AndroidWidget", &selector
+		default:
+			return invalid("不支持该自定义识别")
 		}
 	case "And", "Or":
 		children := input.All

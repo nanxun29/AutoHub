@@ -1,0 +1,245 @@
+package dev.autohub.app
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.Process
+import android.util.Base64
+import android.view.accessibility.AccessibilityNodeInfo
+import com.sun.jna.Pointer
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.File
+import java.io.OutputStream
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.math.ceil
+import kotlin.math.floor
+
+internal const val WIDGET_MARKER = "autohub-widgets-v1.json"
+internal const val WIDGET_HEADER = "X-AutoHub-Android-Widget"
+private const val WIDGET_RECOGNITION = "AutoHubAndroidWidgetV1"
+private val selectorFields = listOf("resourceId", "text", "description", "packageName", "className")
+private val widgetWorker = ScheduledThreadPoolExecutor(1) { task ->
+    Thread(task, "autohub-widget-query").apply { isDaemon = true }
+}.apply { removeOnCancelPolicy = true }
+
+internal data class AndroidWidget(val attributes: Map<String, String>, val bounds: CoordinateBox, val depth: Int) {
+    fun json(): JSONObject = JSONObject(attributes).put("depth", depth).put("bounds", JSONArray(listOf(
+        bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height,
+    )))
+}
+
+internal fun widgetBoundsInImage(bounds: CoordinateBox, display: ScreenGeometry, image: CoordinateFrame): CoordinateBox {
+    val scaleX = image.width.toDouble() / display.width
+    val scaleY = image.height.toDouble() / display.height
+    val left = floor(bounds.x * scaleX).toInt()
+    val top = floor(bounds.y * scaleY).toInt()
+    val right = ceil((bounds.x + bounds.width) * scaleX).toInt()
+    val bottom = ceil((bounds.y + bounds.height) * scaleY).toInt()
+    return CoordinateBox(left, top, right - left, bottom - top).intersect(image)
+}
+
+internal fun matchingWidgetBoxes(widgets: List<AndroidWidget>, selector: Map<String, String>, display: ScreenGeometry,
+    image: CoordinateFrame, roi: CoordinateBox): List<CoordinateBox> = widgets.mapNotNull { widget ->
+    if (!selector.all { (key, value) -> widget.attributes[key] == value }) return@mapNotNull null
+    val box = widgetBoundsInImage(widget.bounds, display, image)
+    val x = box.x + box.width / 2
+    val y = box.y + box.height / 2
+    box.takeIf { x >= roi.x && x < roi.x + roi.width && y >= roi.y && y < roi.y + roi.height }
+}
+
+internal data class WidgetTree(val window: Int, val geometry: ScreenGeometry, val widgets: List<AndroidWidget>)
+
+internal class WidgetTreeSession : Closeable {
+    // Binder operations and disposal share one worker across the Shizuku process.
+    private var automation: UiAutomation? = null
+    private var callbacks: HandlerThread? = null
+    @Volatile private var closed = false
+    @Volatile var released = false
+        private set
+
+    fun <T> query(timeoutSeconds: Long, block: (WidgetTreeSession) -> T): T {
+        check(!closed) { "控件树会话已关闭，请重试" }
+        val operation = widgetWorker.submit(Callable {
+            check(!closed)
+            block(this)
+        })
+        return try {
+            operation.get(timeoutSeconds, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            operation.cancel(true)
+            close()
+            error("读取 Android 控件树超时")
+        } catch (error: ExecutionException) {
+            throw error.cause ?: error
+        } catch (error: InterruptedException) {
+            operation.cancel(true)
+            close()
+            throw error
+        }
+    }
+
+    private fun connect(): UiAutomation {
+        automation?.let { return it }
+        check(Process.myUid() == 2000 || Process.myUid() == 0) { "请启动并授权 Shizuku" }
+        val thread = HandlerThread("autohub-widget-events").apply { start() }
+        callbacks = thread
+        try {
+            val connection = Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance()
+            val service = UiAutomation::class.java.getConstructor(Looper::class.java,
+                Class.forName("android.app.IUiAutomationConnection")).newInstance(thread.looper, connection)
+            automation = service
+            UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
+                .invoke(service, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            val info = service.serviceInfo
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            service.serviceInfo = info
+            return service
+        } catch (error: Exception) {
+            release()
+            throw IllegalStateException("Shizuku 无法打开 Android 控件树", error)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun read(): WidgetTree {
+        val geometry = currentDisplay()
+        val service = connect()
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            service.clearCache()
+        } else {
+            // Android 13 exposes cache invalidation through the accessibility client of UiAutomation.
+            val client = Class.forName("android.view.accessibility.AccessibilityInteractionClient")
+            val connectionId = UiAutomation::class.java.getMethod("getConnectionId").invoke(service)
+            client.getMethod("clearCache", Int::class.javaPrimitiveType).invoke(client.getMethod("getInstance").invoke(null), connectionId)
+        }
+        val root = checkNotNull(service.rootInActiveWindow) { "活动窗口未提供 Android 控件树" }
+        try {
+            val windows = service.windows
+            try {
+                check(windows.any { it.id == root.windowId && it.isActive }) { "默认屏幕没有可读取的活动窗口" }
+            } finally { windows.forEach { it.recycle() } }
+            val widgets = ArrayList<AndroidWidget>()
+            var visited = 0
+            fun visit(node: AccessibilityNodeInfo, depth: Int) {
+                check(!closed && !Thread.currentThread().isInterrupted) { "控件树采集已取消" }
+                check(++visited <= 4000 && depth <= 80) { "当前窗口的控件树超出读取限制" }
+                if (node.isPassword) return
+                if (node.isVisibleToUser) {
+                    val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+                    val attributes = selectorFields.zip(listOf(node.viewIdResourceName, node.text, node.contentDescription,
+                        node.packageName, node.className)).mapNotNull { (key, value) ->
+                        value?.toString()?.takeIf { it.isNotBlank() && it.toByteArray(Charsets.UTF_8).size <= 1024 }?.let { key to it }
+                    }.toMap()
+                    if (selectorFields.take(3).any(attributes::containsKey) && bounds.intersect(0, 0, geometry.width, geometry.height)) {
+                        widgets.add(AndroidWidget(attributes, CoordinateBox(bounds.left, bounds.top, bounds.width(), bounds.height()), depth))
+                        check(widgets.size <= 1000) { "当前窗口的可见控件数量超限" }
+                    }
+                }
+                for (index in 0 until node.childCount) {
+                    val child = node.getChild(index) ?: continue
+                    try { visit(child, depth + 1) } finally { child.recycle() }
+                }
+            }
+            visit(root, 0)
+            check(currentDisplay() == geometry) { "设备屏幕方向或尺寸已变化" }
+            return WidgetTree(root.windowId, geometry, widgets)
+        } finally { root.recycle() }
+    }
+
+    private fun release() {
+        automation?.let { service -> runCatching { UiAutomation::class.java.getMethod("disconnect").invoke(service) } }
+        automation = null
+        callbacks?.quitSafely()
+        callbacks = null
+    }
+
+    @Synchronized override fun close() {
+        if (closed) return
+        closed = true
+        widgetWorker.execute {
+            release()
+            released = true
+        }
+    }
+}
+
+internal fun captureWidgetSnapshot(output: OutputStream) {
+    WidgetTreeSession().use { session ->
+        val data = session.query(12) { reader ->
+            val start = reader.read()
+            val image = ByteArrayOutputStream()
+            val work = java.nio.file.Files.createTempDirectory(File("/data/local/tmp").toPath(), "autohub-widget-").toFile()
+            val screen = try {
+                livePreview(work, image)
+            } finally { work.deleteRecursively() }
+            check(start.geometry == ScreenGeometry(screen.getInt("width"), screen.getInt("height"), screen.getInt("rotation"))) {
+                "设备屏幕方向或尺寸已变化"
+            }
+            val end = reader.read()
+            check(start == end) { "画面或控件位置已变化，请在画面稳定后重新抓取" }
+            check(image.size() <= 512 * 1024) { "实机画面超出取件大小限制" }
+            JSONObject().put("width", start.geometry.width).put("height", start.geometry.height)
+                .put("rotation", start.geometry.rotation).put("widgets", JSONArray(start.widgets.map(AndroidWidget::json)))
+                .put("image", Base64.encodeToString(image.toByteArray(), Base64.NO_WRAP)).toString().toByteArray(Charsets.UTF_8)
+        }
+        check(data.size <= 2 * 1024 * 1024) { "控件快照超出大小限制" }
+        output.write(data)
+    }
+}
+
+internal class WidgetRecognition(private val maa: Maa, private val local: ShellController,
+    private val stopped: () -> Boolean, private val report: (String) -> Unit) : Closeable {
+    private var session = WidgetTreeSession()
+    private val issues = mutableMapOf<String, String>()
+
+    fun register(resource: Pointer) {
+        check(maa.MaaResourceRegisterCustomRecognition(resource, WIDGET_RECOGNITION, recognition, null).toInt() != 0) {
+            "无法注册 Android 控件识别"
+        }
+    }
+
+    private val recognition = CustomRecognition { _, _, node, _, params, image, roi, _, box, detail ->
+        if (stopped()) return@CustomRecognition 0
+        val id = node.getString(0, "UTF-8")
+        try {
+            val input = JSONObject(params.getString(0, "UTF-8"))
+            val selector = selectorFields.mapNotNull { key -> input.optString(key).takeIf { it.isNotEmpty() }?.let { key to it } }.toMap()
+            check(selectorFields.take(3).any { !selector[it].isNullOrBlank() }) { "控件选择器缺少资源 ID、文本或内容描述" }
+            val geometry = checkNotNull(local.widgetGeometry) { "无法取得当前任务截图的屏幕方向" }
+            if (session.released) session = WidgetTreeSession()
+            val tree = session.query(7, WidgetTreeSession::read)
+            check(geometry == tree.geometry) { "任务截图的方向或尺寸已变化" }
+            val frame = CoordinateFrame(maa.MaaImageBufferWidth(image), maa.MaaImageBufferHeight(image))
+            check(frame.width > 0 && frame.height > 0) { "任务截图尺寸无效" }
+            val region = CoordinateBox(maa.MaaRectGetX(roi), maa.MaaRectGetY(roi), maa.MaaRectGetW(roi), maa.MaaRectGetH(roi))
+            val matches = matchingWidgetBoxes(tree.widgets, selector, geometry, frame, region)
+            if (stopped()) return@CustomRecognition 0
+            val hit = matches.singleOrNull()
+            if (hit == null) {
+                issue(id, if (matches.isEmpty()) "未找到匹配控件" else "匹配到 ${matches.size} 个控件，请缩小识别范围")
+                0
+            } else {
+                issues.remove(id)
+                maa.MaaStringBufferSet(detail, "{}")
+                maa.MaaRectSet(box, hit.x, hit.y, hit.width, hit.height)
+            }
+        } catch (error: Exception) {
+            if (!stopped()) issue(id, error.message ?: "无法读取 Android 控件树")
+            0
+        }
+    }
+
+    private fun issue(node: String, message: String) {
+        if (issues.put(node, message) != message) report("控件识别「$node」· $message")
+    }
+
+    override fun close() = session.close()
+}

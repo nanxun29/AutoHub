@@ -79,6 +79,18 @@ func importRecognition(fields map[string]json.RawMessage, node *WorkflowNode, de
 		allowed = append(allowed, composite)
 	case "Custom":
 		params["custom_recognition"] = &node.CustomRecognition
+		var name string
+		if err := read("custom_recognition", &name); err != nil {
+			return nil, err
+		}
+		if name == widgetRecognition {
+			selector, err := decodeWidgetSelector(fields["custom_recognition_param"], incomplete)
+			if err != nil {
+				return nil, err
+			}
+			node.Recognition, node.WidgetSelector = "AndroidWidget", &selector
+			allowed = append(allowed, "custom_recognition_param")
+		}
 	default:
 		return nil, fmt.Errorf("recognition：不支持 %q", node.Recognition)
 	}
@@ -91,6 +103,9 @@ func importRecognition(fields map[string]json.RawMessage, node *WorkflowNode, de
 	}
 	for key := range params {
 		allowed = append(allowed, key)
+	}
+	if node.Recognition == "AndroidWidget" {
+		node.CustomRecognition = ""
 	}
 	if method != 4 {
 		return nil, fmt.Errorf("method：只支持 RGB (4)，当前值为 %d", method)
