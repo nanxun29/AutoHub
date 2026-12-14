@@ -12,8 +12,8 @@ android {
         applicationId = "dev.autohub.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.2.8"
+        versionCode = providers.gradleProperty("autohubVersionCode").orNull?.toInt() ?: 10
+        versionName = providers.gradleProperty("autohubVersionName").getOrElse("0.2.8")
         ndk { abiFilters += "arm64-v8a" }
         val publicKey = providers.gradleProperty("autohubPublicKey").orElse("").get()
         require(publicKey.matches(Regex("[A-Za-z0-9+/=]*"))) { "autohubPublicKey must be base64" }

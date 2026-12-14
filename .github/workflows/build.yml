@@ -201,10 +201,49 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
 
-  # tag 触发时把 fpk 发到 GitHub Releases
+  apk:
+    name: 构建 Android APK (ARM64)
+    needs: meta
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      ORG_GRADLE_PROJECT_autohubPublicKey: ${{ vars.AUTOHUB_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+      - name: 准备 MaaFramework 和 OCR 模型
+        run: ./scripts/setup-maa.ps1
+      - name: 构建调试包
+        run: |
+          if (!$env:ORG_GRADLE_PROJECT_autohubPublicKey) {
+            Write-Warning '未设置 AUTOHUB_PUBLIC_KEY，APK 将无法验签安装插件'
+          }
+          gradle -p android :app:assembleDebug "-PautohubVersionName=$env:VERSION" "-PautohubVersionCode=$env:GITHUB_RUN_NUMBER"
+      - name: 生成 APK 校验文件
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $name = "autohub_$env:VERSION-arm64-debug.apk"
+          Copy-Item android/app/build/outputs/apk/debug/app-debug.apk "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content "dist/$name.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-${{ needs.meta.outputs.version }}
+          path: dist/*.apk*
+          if-no-files-found: error
+
+  # tag 触发时把 fpk 和 APK 发到 GitHub Releases
   release:
     name: 发布 GitHub Release
-    needs: [meta, fpk]
+    needs: [meta, fpk, apk]
     if: needs.meta.outputs.is_release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -213,6 +252,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fnos-fpk-${{ needs.meta.outputs.version }}
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk-${{ needs.meta.outputs.version }}
           path: dist
 
       - name: 创建或更新 Release
@@ -224,9 +268,9 @@ jobs:
           set -euo pipefail
           ls -lh dist
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.fpk dist/*.sha256 --repo "$REPO" --clobber
+            gh release upload "$TAG" dist/*.fpk dist/*.apk dist/*.sha256 --repo "$REPO" --clobber
           else
-            gh release create "$TAG" dist/*.fpk dist/*.sha256 \
+            gh release create "$TAG" dist/*.fpk dist/*.apk dist/*.sha256 \
               --repo "$REPO" \
               --title "$TAG" \
               --generate-notes \
