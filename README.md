@@ -97,7 +97,7 @@ adb reverse tcp:8080 tcp:8080
 3. `apk` 在 Windows 上独立构建 ARM64 调试包。可在 Actions 的 `android-apk-<version>` 制品中下载 APK 和 SHA-256 校验文件。应用版本名使用构建版本，版本码使用工作流运行编号。
 4. `release` 在标签构建成功后将 FPK、APK 和各自的校验文件附到 GitHub Release。
 
-要在 APK 中安装插件，请在 GitHub 仓库 Settings → Secrets and variables → Actions → Variables 中将 `AUTOHUB_PUBLIC_KEY` 设为目标服务端的 `public-key` 输出，再运行构建。只填写公钥，签名私钥留在服务端。未配置公钥时仍可构建，但插件验签会失败。调试包使用运行器生成的调试证书，不同构建之间可能无法覆盖安装。
+要在 APK 中安装插件，请在 GitHub 仓库 Settings → Secrets and variables → Actions 的 Repository variables 或 Repository secrets 中将 `AUTOHUB_PUBLIC_KEY` 设为目标服务端的 `public-key` 输出，再运行构建。只填写公钥，签名私钥留在服务端。两处均设置时优先读取非空变量。公钥缺失或格式错误时，CI 会停止 APK 构建。即使使用 Secrets，公钥也会写入 APK。调试包使用运行器生成的调试证书，不同构建之间可能无法覆盖安装。
 
 fnOS 包是**原生**的：直接运行 Go 二进制，不依赖 Docker，也不用 fnOS 系统自带的 PostgreSQL——数据库是包内的一份 PG 17，数据目录在应用自己的 `@appdata`，只监听私有 unix socket。安装时可在向导里设置管理台端口和管理员密码，装好后在「应用设置」里可以改端口或重设密码（留空表示保持不变）。
 

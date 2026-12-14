@@ -209,7 +209,6 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.meta.outputs.version }}
-      ORG_GRADLE_PROJECT_autohubPublicKey: ${{ vars.AUTOHUB_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -221,11 +220,21 @@ jobs:
           gradle-version: '8.14'
       - name: 准备 MaaFramework 和 OCR 模型
         run: ./scripts/setup-maa.ps1
-      - name: 构建调试包
+      - name: 校验插件公钥并构建调试包
+        env:
+          AUTOHUB_PUBLIC_KEY: ${{ vars.AUTOHUB_PUBLIC_KEY || secrets.AUTOHUB_PUBLIC_KEY }}
         run: |
-          if (!$env:ORG_GRADLE_PROJECT_autohubPublicKey) {
-            Write-Warning '未设置 AUTOHUB_PUBLIC_KEY，APK 将无法验签安装插件'
+          if ([string]::IsNullOrWhiteSpace($env:AUTOHUB_PUBLIC_KEY)) {
+            throw '请在 Repository variables 或 Secrets 设置 AUTOHUB_PUBLIC_KEY'
           }
+          $key = $env:AUTOHUB_PUBLIC_KEY.Trim()
+          # RFC 8410 Ed25519 SubjectPublicKeyInfo header followed by 32 key bytes.
+          if ($key -cnotmatch '^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$' -or
+              [Convert]::ToBase64String([Convert]::FromBase64String($key)) -cne $key) {
+            throw 'AUTOHUB_PUBLIC_KEY 格式错误，请使用服务端 public-key 输出的 Base64 公钥'
+          }
+          $env:ORG_GRADLE_PROJECT_autohubPublicKey = $key
+          Write-Host 'Ed25519 公钥格式校验通过'
           gradle -p android :app:assembleDebug "-PautohubVersionName=$env:VERSION" "-PautohubVersionCode=$env:GITHUB_RUN_NUMBER"
       - name: 生成 APK 校验文件
         run: |
