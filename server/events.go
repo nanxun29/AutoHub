@@ -15,6 +15,7 @@ import (
 )
 
 type deviceMessage struct {
+	Debug     *debugState       `json:"debug"`
 	Kind      string            `json:"kind"`
 	ID        string            `json:"id"`
 	Installed map[string]string `json:"installed"`
@@ -28,10 +29,20 @@ func (s *server) socket(c *gin.Context) {
 		return
 	}
 	defer connection.Close()
+	if c.GetHeader("X-AutoHub-Uninstall") == "1" {
+		s.uninstallPeers.Store(id, connection)
+		defer s.uninstallPeers.CompareAndDelete(id, connection)
+	} else {
+		s.uninstallPeers.Delete(id)
+	}
 	captureReady := c.GetHeader(coordinateCapabilityHeader) == coordinateCapability
 	connection.SetReadLimit(64 << 10)
 	_ = connection.SetReadDeadline(time.Now().Add(25 * time.Second))
 	connection.SetPongHandler(func(string) error { return connection.SetReadDeadline(time.Now().Add(25 * time.Second)) })
+	if c.GetHeader("X-AutoHub-Debug") == "1" {
+		s.debug.connect(id, connection)
+		defer s.debug.disconnect(id, connection)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -41,6 +52,8 @@ func (s *server) socket(c *gin.Context) {
 				return
 			}
 			switch message.Kind {
+			case "debugState":
+				s.debug.update(id, connection, message.Debug)
 			case "ack":
 				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND acknowledged_at IS NULL", message.ID, id).Update("acknowledged_at", time.Now()).Error; err != nil {
 					return
@@ -75,7 +88,7 @@ func (s *server) socket(c *gin.Context) {
 	defer s.screens.disconnect(id, connection)
 	s.interactive.connect(id, connection, c.GetHeader(interactiveHeader) == interactiveVersion)
 	defer s.interactive.disconnect(id, connection)
-	s.widgets.connect(id, connection, c.GetHeader(widgetCapabilityHeader) == "1")
+	s.widgets.connect(id, connection, c.GetHeader(widgetCapabilityHeader) == "1", c.GetHeader("X-AutoHub-Widget-V2") == "1")
 	defer s.widgets.disconnect(id, connection)
 	lastPreview := ""
 	for {
@@ -89,6 +102,12 @@ func (s *server) socket(c *gin.Context) {
 				return
 			}
 		case <-commands.C:
+			if cmd := s.debug.take(id, connection); cmd != nil {
+				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+				if connection.WriteJSON(cmd) != nil {
+					return
+				}
+			}
 			if preview := s.interactive.previewID(id, connection); preview != lastPreview {
 				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
 				if connection.WriteJSON(gin.H{"kind": "preview", "id": preview}) != nil {
@@ -152,6 +171,10 @@ func (s *server) receiveEvents(c *gin.Context) {
 	last := 0
 	var terminalStatus string
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var owner Device
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&owner, "id = ? AND revoked = false", device).Error; err != nil {
+			return err
+		}
 		var run Run
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", input.RunID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) && len(input.Items) > 0 && len(input.Items) <= 50 && input.Events[0].Sequence == 1 {

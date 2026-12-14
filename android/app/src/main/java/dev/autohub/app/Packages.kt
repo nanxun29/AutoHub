@@ -32,7 +32,7 @@ internal fun unpack(stream: InputStream, folder: File) {
             check(output.canonicalPath.startsWith(folder.canonicalPath + File.separator)) { "插件包路径无效" }
             if (entry.isDirectory) { output.mkdirs(); continue }
             val model = (name.startsWith("model/classify/") || name.startsWith("model/detect/")) && name.endsWith(".onnx")
-            check(model || name == "plugin.json" || name == COORDINATE_MARKER || name == LOOP_SCREEN_MARKER || name == INTERACTIVE_MARKER || name == WIDGET_MARKER ||
+            check(model || name == "plugin.json" || name == COORDINATE_MARKER || name == LOOP_SCREEN_MARKER || name == INTERACTIVE_MARKER || name == WIDGET_MARKER || name == "autohub-widgets-v2.json" ||
                 name.startsWith("pipeline/") && name.endsWith(".json") || name.startsWith("image/") && name.endsWith(".png", true)) { "插件文件类型无效" }
             val entryLimit = if (model) MODEL_LIMIT else ENTRY_LIMIT
             output.parentFile?.mkdirs()
@@ -57,6 +57,19 @@ class Packages(context: Context) {
     fun archive(id: String, version: String): File {
         require(pluginID.matches(id) && pluginVersion.matches(version))
         return File(File(root, id), "$version.zip")
+    }
+
+    fun uninstall(id: String) {
+        require(pluginID.matches(id))
+        val folder = File(root, id)
+        check(folder.canonicalFile.parentFile == root.canonicalFile)
+        if (!folder.exists()) return
+        val files = checkNotNull(folder.listFiles())
+        for (file in files) {
+            if (file.extension == "zip" && pluginVersion.matches(file.nameWithoutExtension)) {
+                check(file.delete()) { "无法删除插件包" }
+            }
+        }
     }
 
     fun install(id: String, version: String, stream: InputStream, signature: String): JSONObject {

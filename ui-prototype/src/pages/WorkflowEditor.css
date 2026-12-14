@@ -210,3 +210,20 @@
   #workflow-plugin-panel, #workflow-node-panel { inset: 8px 8px auto 60px; width: auto; max-height: calc(100% - 16px); }
   .workflow-editor .react-flow__minimap { display: none; }
 }
+
+.node-debug { padding-bottom: 10px; }
+.node-breakpoint { width: 10px; height: 10px; background: #e74b43; border-radius: 50%; flex-shrink: 0; }
+.workflow-editor .workflow-step-current { outline: 3px solid #e29c28; outline-offset: 4px; }
+.debug-dock {
+  display: grid; grid-template-columns: minmax(265px, 32%) 1fr;
+  height: min(265px, 36vh); min-height: 120px; flex: none;
+  background: var(--workflow-surface); border-top: 1px solid var(--workflow-border);
+}
+.debug-actions, .debug-log { padding: 12px 16px; overflow: auto; }
+.debug-actions { display: grid; gap: 8px; align-content: start; border-right: 1px solid var(--workflow-border); }
+.debug-log { font: 13px/1.9 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.debug-log time { color: var(--workflow-muted); margin-right: 8px; }
+@media (max-width: 650px) {
+  .debug-dock { grid-template-columns: 1fr; overflow: auto; }
+  .debug-actions, .debug-log { overflow: visible; }
+}

@@ -56,7 +56,7 @@ func validateZIPRecognition(raw json.RawMessage, location string, resources map[
 	case "Custom":
 		switch input.Custom {
 		case androidRecognition:
-		case widgetRecognition:
+		case widgetRecognition, widgetV2:
 			selector, err := decodeWidgetSelector(input.CustomParam, false)
 			if err != nil {
 				return invalid(err.Error())

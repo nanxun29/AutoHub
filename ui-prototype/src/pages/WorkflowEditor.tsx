@@ -7,7 +7,9 @@ import {
 import '@xyflow/react/dist/style.css';
 import { Alert, App, Button, Card, Dropdown, Empty, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { api, json, type Action, type Device, type Manifest } from '../api';
+import DebugControls from './DebugControls';
+import DevicePreview from './DevicePreview';
+import { api, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
 import { workflowEdgeTypes, type CanvasLink } from './WorkflowLink';
@@ -57,7 +59,7 @@ type Step = RecognitionSpec & {
 type Resource = { name: string; width: number; height: number };
 type Draft = { manifest: Manifest; nodes: Step[]; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport };
 type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes'>;
-type CanvasNode = Node<{ step: Step; entry: boolean }, 'workflowStep'>;
+type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: boolean }, 'workflowStep'>;
 
 const actionLabels: Record<ActionType, string> = {
   DoNothing: '空操作', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
@@ -111,7 +113,7 @@ function initialDraft(): Draft {
   };
 }
 
-const StepNode = memo(function StepNode({ id, data: { step, entry }, selected, isConnectable }: NodeProps<CanvasNode>) {
+const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, current }, selected, isConnectable }: NodeProps<CanvasNode>) {
   const terminal = step.action === 'StopTask';
   const app = step.action === 'StartApp' || step.action === 'StopApp';
   const vision = step.recognition !== 'DirectHit';
@@ -121,11 +123,12 @@ const StepNode = memo(function StepNode({ id, data: { step, entry }, selected, i
   const showError = !terminal || !!step.onError;
   const updateInternals = useUpdateNodeInternals();
   useEffect(() => updateInternals(id), [id, showNext, showError, entry, step.loop?.mode, updateInternals]);
-  return <div className={`workflow-step workflow-step-${kind}${selected ? ' workflow-step-selected' : ''}`}>
+  return <div className={`workflow-step workflow-step-${kind}${current ? " workflow-step-current" : ""}${selected ? ' workflow-step-selected' : ''}`}>
     <Handle type="target" position={Position.Left} aria-label={`${nodeName(step)} · 接入连线`} isConnectable={isConnectable} />
     <Flex gap={6} align="center" className="workflow-step-heading">
       <span className="workflow-step-icon"><Icon /></span>
       <Typography.Text strong ellipsis className="workflow-step-title" title={nodeName(step)}>{nodeName(step)}</Typography.Text>
+      {breaks.length > 0 && <Tooltip title={breaks.join('、')}><span aria-label="已设置断点" className="node-breakpoint" /></Tooltip>}
       {entry && <Tag color="blue">入口</Tag>}
       {terminal && <Tag>结束</Tag>}
     </Flex>
@@ -323,6 +326,15 @@ function NodeForm({ step, nodes, images, models, devices, disabled, uploadTempla
         onChange={(event) => update({ package: event.target.value.trim() })} />
     </Field>}
     {(step.action === 'Click' || step.action === 'LongPress') && <Field label="动作坐标（留空则使用识别位置）">
+      {anchors.some(a => a.value !== step.id) && <Select
+        aria-label="引用上游识别框中心" placeholder="引用上游识别框中心" style={{ width: '100%' }}
+        value={coordinates.target?.mode === 'anchor' && coordinates.target.anchor !== step.id ? coordinates.target.anchor : undefined}
+        options={anchors.filter(a => a.value !== step.id)}
+        onChange={anchor => update({ target: undefined, coordinates: { ...coordinates,
+          target: { mode: 'anchor', anchor, orientation: coordinates.target?.orientation ?? 'portrait', values: [0.5, 0.5] } } })} />}
+      {coordinates.target?.mode === 'anchor' && <Segmented value={coordinates.target.orientation}
+        options={[{ label: '竖屏', value: 'portrait' }, { label: '横屏', value: 'landscape' }]}
+        onChange={orientation => update({ coordinates: { ...coordinates, target: { ...coordinates.target, orientation: orientation as RelativePosition['orientation'] } } })} />}
       {describe('target', <VectorInputs value={step.target} labels={['目标 X', '目标 Y']} onChange={(target) => update({ target })} />)}
       <Button size="small" onClick={() => setCapture({ kind: 'point' })}>截图取点</Button>
     </Field>}
@@ -426,7 +438,31 @@ function clampWidth(width: number) {
   return Math.max(280, Math.min(540, width));
 }
 
-export default function WorkflowEditor({ id, devices }: { id: string; devices: Device[] }) {
+export default function WorkflowEditor({ id, devices, tasks: installedTasks = [] }: { id: string; devices: Device[]; tasks?: Task[] }) {
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const nodeDrag = useRef<Partial<Step> | undefined>(undefined);
+  const [viewDevice, setViewDevice] = useState<Device>();
+  const [debugStage, setDebugStage] = useState('');
+  const [ended, setEnded] = useState('');
+  const [logs, setLogs] = useState<RunEvent[]>([]);
+  const [debugTask, setDebugTask] = useState<string>();
+  const [debugRun, setDebugRun] = useState<Run>();
+  useEffect(() => {
+    if (!debugRun) return;
+    let closed = false;
+    let timer: number;
+    const read = async () => {
+      const events = await api<RunEvent[]>('/runs/' + debugRun.id + '/events').catch(() => undefined);
+      if (closed) return;
+      if (events) setLogs(events.slice(-60));
+      if (!ended) timer = window.setTimeout(read, 1800);
+    };
+    void read();
+    return () => { closed = true; window.clearTimeout(timer); };
+  }, [debugRun, ended]);
+  const [breakpoints, setBreakpoints] = useState<Record<string, string[]>>({});
+  const debugTasks = installedTasks.filter(t => t.pluginId === id && devices.some(d => d.id === t.deviceId && d.installed[id]));
+  const chosen = debugTasks.find(t => t.id === debugTask);
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const [draft, setDraft] = useState<Draft | undefined>(() => id ? undefined : initialDraft());
@@ -504,10 +540,10 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
     edit((current) => ({ ...current, nodes: current.nodes.map((step) => step.id === stepId ? { ...step, ...delta } : step) }));
 
   const baseCanvasNodes = useMemo<CanvasNode[]>(() => (draft?.nodes ?? []).map((step) => ({
-    id: step.id, type: 'workflowStep', data: { step, entry: !!draft?.manifest.tasks.some((task) => task.entry === step.id) },
+    id: step.id, type: 'workflowStep', data: { step, breaks: breakpoints[step.id] ?? [], current: !ended && debugStage.split(' · ')[1] === step.id, entry: !!draft?.manifest.tasks.some((task) => task.entry === step.id) },
     position: { x: step.x, y: step.y }, selected: selected === step.id,
     measured: sizes.get(step.id), ariaLabel: nodeName(step),
-  })), [draft?.nodes, draft?.manifest.tasks, selected, sizes]);
+  })), [draft?.nodes, draft?.manifest.tasks, selected, sizes, breakpoints, debugStage, ended]);
   const canvasNodes = useMemo(() => dragPositions.size ? baseCanvasNodes.map((node) => {
     const position = dragPositions.get(node.id);
     return position ? { ...node, position, dragging: true } : node;
@@ -623,7 +659,7 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
     setSelectedEdge(undefined);
   }
 
-  function addStep(loop = false, at?: CanvasNode['position'], copy?: Step) {
+  function addStep(loop = false, at?: CanvasNode['position'], copy?: Step, preset?: Partial<Step>) {
     if (!draft) return;
     const stepId = `step_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
     const viewport = flow.current?.getViewport() ?? { x: 0, y: 0, zoom: 1 };
@@ -644,7 +680,7 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
       copy ? { ...structuredClone(copy), id: stepId, label: nodeName(copy) + ' 副本', ...position,
         next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined,
         loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
-      { id: stepId, label: loop ? '循环' : '新节点', recognition: 'DirectHit', action: 'DoNothing',
+      { id: stepId, label: loop ? '循环' : '新节点', recognition: 'DirectHit', action: 'DoNothing', ...preset,
         ...(loop ? { loop: { mode: 'count' as const, limit: 3 } } : {}), ...position }],
     }));
     if (belowCanvas && nextViewport) void flow.current?.setViewport(nextViewport);
@@ -912,6 +948,22 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
             }} />
         </Tooltip>)}
         <hr />
+        <Popover trigger="click" placement="right" title="节点库" content={<Flex vertical gap={6} style={{ maxHeight: '70vh', overflow: 'auto', width: 205 }}>
+          <Input allowClear placeholder="搜索节点" value={paletteQuery} onChange={e => setPaletteQuery(e.target.value)} />
+          {([
+            ['识别', [{ label: '文字识别', recognition: 'OCR' }, { label: '控件识别', recognition: 'AndroidWidget' }, { label: '图片匹配', recognition: 'TemplateMatch' }]],
+            ['动作', [{ label: '点击', action: 'Click' }, { label: '滑动', action: 'Swipe' }, { label: '输入文本', action: 'InputText' }]],
+            ['组合', [{ label: '识字并点击', recognition: 'OCR', action: 'Click' }, { label: '查找控件并点击', recognition: 'AndroidWidget', action: 'Click' }]],
+            ['逻辑', [{ label: '全部满足', recognition: 'And' }, { label: '任一满足', recognition: 'Or' }]],
+            ['流程', [{ label: '等待人工处理', action: 'WaitForOperator' }, { label: '结束', action: 'StopTask' }]],
+          ] as [string, Partial<Step>[]][]).map(([group, items]) => <Flex vertical key={group}>
+            <Typography.Text type="secondary">{group}</Typography.Text>
+            {items.filter(item => item.label?.includes(paletteQuery.trim())).map(item => <Button type="text" key={item.label} disabled={locked}
+              draggable={!locked} onDragStart={e => { nodeDrag.current = item; e.dataTransfer.setData('text/plain', item.label!); }}
+              onDragEnd={() => { nodeDrag.current = undefined; }}
+              onClick={() => addStep(false, undefined, undefined, item)}>{item.label}</Button>)}
+          </Flex>)}
+        </Flex>}><Button type="text" aria-label="节点库" icon={<AppstoreOutlined />} disabled={locked} /></Popover>
         <Tooltip title="添加节点 (N)" placement="right"><Button type="text" icon={<PlusOutlined />} aria-label="添加节点" disabled={locked} onClick={() => addStep()} /></Tooltip>
         <Tooltip title="添加循环" placement="right"><Button type="text" icon={<ReloadOutlined />} aria-label="添加循环" disabled={locked} onClick={() => addStep(true)} /></Tooltip>
         <hr />
@@ -933,7 +985,14 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
         <Button danger type="text" size="small" disabled={locked} onClick={() => disconnect(edge)}>断开连线</Button>
       </div>}
         <Dropdown trigger={['contextMenu']} disabled={locked} menu={{ items: menu, onClick: ({ key }) => command(key, menuPoint) }}>
-        <div className="workflow-canvas" ref={canvas} tabIndex={-1} hidden={mode !== 'canvas'}
+        <div className="workflow-canvas" ref={canvas}
+          onDragOver={e => { if (nodeDrag.current && !locked) e.preventDefault(); }}
+          onDrop={e => {
+            if (!nodeDrag.current || locked) return;
+            e.preventDefault();
+            addStep(false, flow.current?.screenToFlowPosition({ x: e.clientX, y: e.clientY }), undefined, nodeDrag.current);
+            nodeDrag.current = undefined;
+          }} tabIndex={-1} hidden={mode !== 'canvas'}
           onDoubleClick={event => {
             if (!locked && event.target instanceof Element && event.target.classList.contains('react-flow__pane')) {
               addStep(false, flow.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
@@ -988,6 +1047,30 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
             }
           }} />
         <fieldset disabled={locked} className="workflow-fields">
+          <details className="node-debug">
+            <summary>调试与断点 · {breakpoints[step.id]?.length ?? 0}</summary>
+            <Flex vertical gap={8}>
+              <Typography.Text type="secondary" copyable>{step.id}</Typography.Text>
+              <Select mode="multiple" placeholder="选择断点阶段" aria-label="断点阶段" value={breakpoints[step.id] ?? []}
+                options={['识别前', '动作前', '动作后'].map(value => ({ value, label: value }))}
+                onChange={values => setBreakpoints(prev => ({ ...prev, [step.id]: values }))} />
+              <Select placeholder="设备上的已安装任务" aria-label="调试任务" value={chosen?.id}
+                onChange={setDebugTask} options={debugTasks.map(t => {
+                  const device = devices.find(d => d.id === t.deviceId)!;
+                  return { value: t.id, label: device.name + ' · ' + t.name + ' · ' + device.installed[id] };
+                })} />
+              <Typography.Text type="secondary">使用设备已安装版本。未发布的草稿改动不会生效，断点在启动时加载。</Typography.Text>
+              <Space wrap>
+                {['单独执行', '调试流程'].map((text, index) => <Button key={text} disabled={!!(debugRun && !ended) || !chosen || (index === 0 && !!step.loop)}
+                  onClick={() => chosen && void run(async () => {
+                    const started = await api<Run>('/runs', json('POST', { deviceId: chosen.deviceId,
+                      taskIds: [chosen.id], debug: true, node: index === 0 ? step.id : undefined,
+                      breakpoints: Object.fromEntries(Object.entries(breakpoints).filter(([, phases]) => phases.length)) }));
+                    setDebugStage(''); setEnded(''); setLogs([]); setDebugRun(started);
+                  })}>{text}</Button>)}
+              </Space>
+            </Flex>
+          </details>
           <NodeForm uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={draft.nodes} devices={devices} disabled={locked}
             update={(delta) => updateStep(step.id, delta)} remove={() => removeStep(step.id)} />
         </fieldset>
@@ -1004,5 +1087,24 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
           }} />
       </Card>}
     </div>
+    {viewDevice && <DevicePreview device={viewDevice.id} name={viewDevice.name} close={() => setViewDevice(undefined)} />}
+    {debugRun && <section className="debug-dock">
+      <div className="debug-actions">
+        {ended ? <Typography.Text strong>调试{statusLabel[ended] ?? ended}</Typography.Text> :
+          <DebugControls id={debugRun.id} onEnd={setEnded} onStage={setDebugStage} />}
+        <Button size="small" danger={!ended} onClick={() => void run(async () => {
+          if (!ended) await api('/runs/' + debugRun.id + '/stop', { method: 'POST' });
+          else { setDebugRun(undefined); setDebugStage(''); }
+        })}>{ended ? '关闭控制台' : '停止调试'}</Button>
+      </div>
+      <div role="log" className="debug-log">
+        <Flex justify="space-between"><strong>执行记录</strong>
+          <Button size="small" disabled={!devices.some(d => d.id === debugRun.deviceId)}
+            onClick={() => setViewDevice(devices.find(d => d.id === debugRun.deviceId))}>实机画面</Button>
+        </Flex>
+        {!logs.length && <p>等待设备上报调试状态…</p>}
+        {[...logs].reverse().map(event => <div key={event.sequence}><time>{displayTime(event.createdAt)}</time> {event.message}</div>)}
+      </div>
+    </section>}
   </Flex>;
 }

@@ -16,6 +16,11 @@ const widgetSnapshotLimit = 2 << 20
 const widgetSnapshotKey = "X-AutoHub-Snapshot-Key"
 
 type widgetCandidate struct {
+	TreePath  string `json:"treePath,omitempty"`
+	Clickable string `json:"clickable,omitempty"`
+	Enabled   string `json:"enabled,omitempty"`
+	Selected  string `json:"selected,omitempty"`
+	Checked   string `json:"checked,omitempty"`
 	WidgetSelector
 	Bounds []int `json:"bounds"`
 	Depth  int   `json:"depth"`
@@ -44,7 +49,7 @@ func (data widgetSnapshotData) valid() bool {
 		return false
 	}
 	for _, widget := range data.Widgets {
-		if len(widget.Bounds) != 4 {
+		if len(widget.Bounds) != 4 || len(widget.TreePath) > 512 {
 			return false
 		}
 		x0, y0, x1, y1 := widget.Bounds[0], widget.Bounds[1], widget.Bounds[2], widget.Bounds[3]
@@ -66,6 +71,7 @@ type widgetSnapshot struct {
 }
 
 type widgetPeer struct {
+	v2       bool
 	socket   *websocket.Conn
 	snapshot *widgetSnapshot
 }
@@ -75,14 +81,14 @@ type widgetSnapshotStore struct {
 	peers map[string]*widgetPeer
 }
 
-func (s *widgetSnapshotStore) connect(device string, socket *websocket.Conn, supported bool) {
+func (s *widgetSnapshotStore) connect(device string, socket *websocket.Conn, supported bool, advanced ...bool) {
 	s.Lock()
 	defer s.Unlock()
 	if s.peers == nil {
 		s.peers = make(map[string]*widgetPeer)
 	}
 	if supported {
-		s.peers[device] = &widgetPeer{socket: socket}
+		s.peers[device] = &widgetPeer{socket: socket, v2: len(advanced) > 0 && advanced[0]}
 	} else {
 		delete(s.peers, device)
 	}
@@ -94,6 +100,12 @@ func (s *widgetSnapshotStore) disconnect(device string, socket *websocket.Conn) 
 	if peer := s.peers[device]; peer != nil && peer.socket == socket {
 		delete(s.peers, device)
 	}
+}
+
+func (s *widgetSnapshotStore) advanced(device string) bool {
+	s.Lock()
+	defer s.Unlock()
+	return s.peers[device] != nil && s.peers[device].v2
 }
 
 func (s *widgetSnapshotStore) supports(device string) bool {

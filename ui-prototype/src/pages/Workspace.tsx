@@ -1,3 +1,6 @@
+import './Workspace.css';
+import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
+import DebugControls from './DebugControls';
 import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Input, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ApartmentOutlined, AppstoreOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
@@ -18,7 +21,7 @@ const routes = [
   { path: '/logs', name: '执行记录', icon: <FileTextOutlined /> },
   { path: '/notifications', name: '通知接收端', icon: <ApartmentOutlined /> },
 ];
-type Detail = { kind: 'pair' } | { kind: 'plugin'; id: string } | { kind: 'publish'; id?: string }
+type Detail = { kind: 'distribute' | 'inventory'; id: string } | { kind: 'device'; id: string } | { kind: 'pair' } | { kind: 'plugin'; id: string } | { kind: 'publish'; id?: string }
   | { kind: 'task'; task?: Task } | { kind: 'run'; id: string } | { kind: 'convert'; id: string };
 
 function ConvertPlugin({ id, versions }: { id: string; versions: string[] }) {
@@ -115,14 +118,19 @@ function Publish({ id, published }: { id?: string; published: () => Promise<void
 }
 
 function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device: Device; task?: Task; save: (value: Task) => Promise<void> }) {
-  const options = data.versions.filter((version) => device.installed[version.pluginId] === version.version).flatMap((version) => version.manifest.tasks.map((action) => ({
-    value: `${version.pluginId}:${action.id}`, label: `${version.manifest.name} · ${action.name}`,
+  const versions = latestVersions(data);
+  const installed = task && data.versions.find(v => v.pluginId === task.pluginId && device.installed[v.pluginId] === v.version);
+  if (installed && !versions.some(v => v.pluginId === installed.pluginId && v.manifest.tasks.some(a => a.id === task?.actionId))) {
+    versions.push(installed);
+  }
+  const options = versions.flatMap((version) => version.manifest.tasks.map((action) => ({
+    value: `${version.pluginId}:${action.id}`, label: `${version.manifest.name} · ${action.name} · ${version.version}${device.installed[version.pluginId] === version.version ? "" : "（自动安装）"}`,
   })));
   return <ProForm<{ name: string; action: string; count: number }> initialValues={{ name: task?.name, action: task ? `${task.pluginId}:${task.actionId}` : undefined, count: task?.configuration.count ?? 1 }}
     onFinish={async ({ name, action, count }) => { const [pluginId, actionId] = action.split(':'); await save({ id: task?.id ?? '', position: task?.position ?? 0, deviceId: device.id, name, pluginId, actionId, configuration: { count } }); }}
     submitter={{ resetButtonProps: false, searchConfig: { submitText: '保存任务' } }}>
     <ProFormText name="name" label="任务名称" rules={[{ required: true, whitespace: true }]} />
-    <ProFormSelect name="action" label="设备已安装的插件任务" options={options} rules={[{ required: true }]} />
+    <ProFormSelect name="action" label="已发布的插件任务" extra="保存时自动安装所需版本，设备确认后才会创建任务。" options={options} rules={[{ required: true }]} />
     <ProFormDigit name="count" label="执行次数" min={1} max={5} rules={[{ required: true, type: 'integer', min: 1, max: 5 }]} />
   </ProForm>;
 }
@@ -152,6 +160,7 @@ function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events
     ]} />
     {warning && <Alert showIcon type="warning" title={warning} />}
     <Progress percent={run.progress} status={run.status === 'failed' ? 'exception' : undefined} />
+    {pending && <DebugControls id={run.id} />}
     <RunInterventionNotice device={run.deviceId} runId={run.id} />
     <Space wrap>{device && <Button onClick={showPreview}>实机画面</Button>}{active(run) && <Button danger disabled={run.status === 'stopping'} onClick={stop}>停止执行</Button>}</Space>
     <Typography.Title level={5}>执行顺序</Typography.Title>
@@ -170,12 +179,15 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   const [data, setData] = useState<WorkspaceData>();
   const [login, setLogin] = useState(false);
   const [error, setError] = useState('');
+  const [filter, setFilter] = useState('');
+  useEffect(() => setFilter(''), [pathname]);
   const [selectedDevice, selectDevice] = useState('');
   const [selected, select] = useState<string[]>([]);
   const [detail, setDetail] = useState<Detail>();
   const [preview, setPreview] = useState<Device>();
   const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
   const [events, setEvents] = useState<RunEvent[]>([]);
+  const [debug, setDebug] = useState(false);
   const [starting, setStarting] = useState(false);
   const revision = useRef(0);
   const runID = detail?.kind === 'run' ? detail.id : undefined;
@@ -228,29 +240,66 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   </Flex>;
 
   const device = data.devices.find(({ id }) => id === selectedDevice) ?? data.devices[0];
+  const matches = (...values: string[]) => values.join(' ').toLowerCase().includes(filter.trim().toLowerCase());
   const deviceTasks = data.tasks.filter((task) => task.deviceId === device?.id);
   const runnable = deviceTasks.filter(({ id }) => selected.includes(id));
   const run = data.runs.find(({ id }) => id === runID);
   const inProgress = data.runs.some((item) => item.deviceId === device?.id && active(item));
-  const heading = detail?.kind === 'pair' ? '设备配对' : detail?.kind === 'plugin' ? '编辑插件草稿' : detail?.kind === 'publish' ? '上传插件 ZIP' : detail?.kind === 'convert' ? '转为节点草稿' : detail?.kind === 'task' ? (detail.task ? '编辑任务' : '新增任务') : '执行详情';
+  const heading = detail?.kind === 'distribute' ? '分发插件' : detail?.kind === 'inventory' ? '设备插件' : detail?.kind === 'device' ? '编辑设备' : detail?.kind === 'pair' ? '设备配对' : detail?.kind === 'plugin' ? '编辑插件草稿' : detail?.kind === 'publish' ? '上传插件 ZIP' : detail?.kind === 'convert' ? '转为节点草稿' : detail?.kind === 'task' ? (detail.task ? '编辑任务' : '新增任务') : '执行详情';
   const devicePicker = <Select aria-label="执行设备" placeholder="选择设备" value={device?.id} onChange={(id) => { selectDevice(id); select([]); }} options={data.devices.map((target) => ({ value: target.id, label: `${target.name}${online(target) ? '' : '（离线）'}` }))} />;
-  const taskButtons = <Space wrap>{devicePicker}<Button disabled={!device || !Object.keys(device.installed).length} onClick={() => setDetail({ kind: 'task' })}>新增任务</Button>
+  const taskButtons = <Space wrap>{devicePicker}<Button disabled={!device || !data.versions.length} onClick={() => setDetail({ kind: 'task' })}>新增任务</Button>
+    <Button type={debug ? 'primary' : 'default'} aria-pressed={debug} disabled={starting || inProgress} onClick={() => setDebug(!debug)}>单步调试{debug ? ' · 开' : ''}</Button>
     <Button type="primary" loading={starting} disabled={!device || !online(device) || !runnable.length || inProgress} onClick={async () => {
       setStarting(true);
-      try { await action(async () => { const started = await api<Run>('/runs', json('POST', { deviceId: device.id, taskIds: runnable.map(({ id }) => id) })); setDetail({ kind: 'run', id: started.id }); }); }
+      try { await action(async () => { const started = await api<Run>('/runs', json('POST', { deviceId: device.id, debug, taskIds: runnable.map(({ id }) => id) })); setDetail({ kind: 'run', id: started.id }); }); }
       finally { setStarting(false); }
-    }}>开始执行{runnable.length ? `（${runnable.length}）` : ''}</Button></Space>;
+    }}>{debug ? '开始调试' : '开始执行'}{runnable.length ? `（${runnable.length}）` : ''}</Button></Space>;
 
   function devices() {
-    return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices} pagination={false} scroll={{ x: 580 }} columns={[
+    return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices.filter(d => matches(d.name, d.id))} pagination={false} scroll={{ x: 790 }} columns={[
       { title: '设备', dataIndex: 'name' }, { title: '连接状态', render: (_, target) => <Badge status={online(target) ? 'success' : 'default'} text={online(target) ? '在线' : '离线'} /> },
       { title: '实机画面', render: (_, target) => <Button type="link" onClick={() => setPreview(target)}>打开预览</Button> },
       { title: '最近同步', render: (_, target) => displayTime(target.lastSeen) }, { title: '插件', render: (_, target) => Object.entries(target.installed).map(([key, version]) => <Tag key={key}>{key} {version}</Tag>) },
+      { title: '操作', valueType: 'option', fixed: 'right', width: 198, render: (_, target) => [
+        <Button key="plugins" type="link" onClick={() => setDetail({ kind: 'inventory', id: target.id })}>插件</Button>,
+        <Button key="edit" type="link" onClick={() => setDetail({ kind: 'device', id: target.id })}>编辑</Button>,
+        <Popconfirm key="remove" title={`删除设备「${target.name}」？`} okText="删除并解绑" cancelText="取消" okButtonProps={{ danger: true }}
+          description={<div style={{ maxWidth: 300 }}>旧凭据将失效，关联任务从管理端隐藏。保留历史记录和手机本地数据，重新配对需重新配置任务。
+            {!online(target) && <div>设备离线，无法停止手机本地任务。未结束的云端记录将标为失败。</div>}</div>}
+          onConfirm={() => action(async () => {
+            await api('/devices/' + encodeURIComponent(target.id), { method: 'DELETE' });
+            if (device?.id === target.id) { selectDevice(''); select([]); setDebug(false); }
+            if (preview?.id === target.id) setPreview(undefined);
+            void message.success('设备已删除，原配对已失效');
+          })}><Button type="link" danger>删除</Button></Popconfirm>,
+      ] },
     ]} />;
   }
 
   function drawer() {
     if (!detail) return null;
+    if (detail.kind === 'distribute') return <PluginDelivery key={detail.id} plugin={detail.id} data={data!} refresh={refresh} />;
+    if (detail.kind === 'inventory') {
+      const target = data!.devices.find(d => d.id === detail.id);
+      return target ? <PluginDelivery key={target.id} device={target} data={data!} refresh={refresh} /> : <Empty description="设备已删除" />;
+    }
+    if (detail.kind === 'device') {
+      const target = data!.devices.find(item => item.id === detail.id);
+      if (!target) return <Empty description="设备已删除" />;
+      return <Form key={target.id} layout="vertical" initialValues={{ name: target.name }}
+        onFinish={({ name }) => action(async () => {
+          await api('/devices/' + encodeURIComponent(target.id), json('PATCH', { name: name.trim() }));
+          setDetail(undefined);
+          void message.success('设备名称已更新');
+        })}>
+        <Form.Item label="设备 ID"><Typography.Text copyable>{target.id}</Typography.Text></Form.Item>
+        <Form.Item name="name" label="设备名称" rules={[{ required: true, whitespace: true, message: '请输入设备名称' },
+          { validator: (_, value) => new TextEncoder().encode(value?.trim()).length <= 240 ? Promise.resolve() : Promise.reject(new Error('设备名称不能超过 240 字节')) }]}>
+          <Input maxLength={240} autoFocus />
+        </Form.Item>
+        <Space><Button type="primary" htmlType="submit">保存名称</Button><Button onClick={() => setDetail(undefined)}>取消</Button></Space>
+      </Form>;
+    }
     if (detail.kind === 'pair') return pair ? <Descriptions column={1} items={[{ label: '配对码', children: <Typography.Text copyable code>{pair.code}</Typography.Text> }, { label: '过期时间', children: displayTime(pair.expiresAt) }]} /> : null;
     if (detail.kind === 'plugin') {
       const existing = data!.plugins.find((plugin) => plugin.id === detail.id);
@@ -268,6 +317,11 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     if (detail.kind === 'convert') return <ConvertPlugin key={detail.id} id={detail.id}
       versions={data!.versions.filter((version) => version.pluginId === detail.id).map(({ version }) => version)} />;
     if (detail.kind === 'task' && device) return <TaskEditor key={detail.task?.id ?? 'new'} data={data!} device={device} task={detail.task} save={(task) => action(async () => {
+      const release = data!.versions.find(v => v.pluginId === task.pluginId && v.manifest.tasks.some(a => a.id === task.actionId));
+      if (release && device.installed[task.pluginId] !== release.version) {
+        const hide = message.loading('正在等待设备安装 ' + release.manifest.name + ' ' + release.version, 0);
+        try { await deliver(device, task.pluginId, release.version); } finally { hide(); }
+      }
       await api(task.id ? `/tasks/${task.id}` : '/tasks', json(task.id ? 'PUT' : 'POST', task)); setDetail(undefined);
     })} />;
     if (run) return <RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
@@ -276,27 +330,45 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     return <Empty />;
   }
 
-  if (editingWorkflow) return <WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} />;
+  if (editingWorkflow) return <WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />;
 
-  return <ProLayout {...defaultSettings} title="AutoHub" logo={<AppstoreOutlined />} locale="zh-CN" navTheme={dark ? 'realDark' : 'light'} location={{ pathname: page.path }} route={{ path: '/', routes }}
+  return <ProLayout {...defaultSettings} className="hub-workspace" layout="side" fixedHeader siderWidth={208} title="AutoHub" logo={<AppstoreOutlined />} locale="zh-CN" navTheme={dark ? 'realDark' : 'light'} location={{ pathname: page.path }} route={{ path: '/', routes }}
     menuItemRender={(item, children) => item.path ? <Link aria-label={item.name} to={item.path}>{children}</Link> : children}
-    actionsRender={() => [<Button type="text" key="theme" aria-label="切换主题" icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={changeTheme} />, <Button type="text" key="logout" onClick={() => void action(() => api('/session', { method: 'DELETE' }))}>退出</Button>]}>
-    <PageContainer title={page.name} breadcrumbRender={false} extra={page.path === '/tasks' ? [taskButtons] : page.path === '/devices' ? [<Button key="pair" type="primary" onClick={() => void action(async () => {
+    actionsRender={() => [<Badge key="online" status={data.devices.some(online) ? 'success' : 'default'} text={data.devices.filter(online).length + ' 台在线'} />, <Button type="text" key="theme" aria-label="切换主题" icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={changeTheme} />, <Button type="text" key="logout" onClick={() => void action(() => api('/session', { method: 'DELETE' }))}>退出</Button>]}>
+    <PageContainer title={page.name} breadcrumbRender={false} extra={page.path === '/devices' ? [<Button key="pair" type="primary" onClick={() => void action(async () => {
       setPair(await api('/pairing-codes', { method: 'POST' })); setDetail({ kind: 'pair' });
     })}>配对设备</Button>] : page.path === '/plugins' ? [
       <Button key="upload" onClick={() => setDetail({ kind: 'publish' })}>上传插件 ZIP</Button>,
       <Button key="create" type="primary" onClick={() => history.push(editorPath())}>在线新建</Button>,
     ] : undefined}>
       <Flex vertical gap="middle">
+        {page.path !== '/' && page.path !== '/notifications' && <Flex wrap align="center" justify="space-between" gap={10}>
+          <Input.Search allowClear placeholder={'搜索' + page.name} aria-label={'搜索' + page.name} style={{ width: 245, maxWidth: '100%' }}
+            value={filter} onChange={e => setFilter(e.target.value)} />
+          {page.path === '/tasks' && taskButtons}
+        </Flex>}
         {page.path === '/' && <><Row gutter={[16, 16]}>{[
           ['设备', data.devices.length], ['在线', data.devices.filter(online).length], ['运行中', data.runs.filter(active).length], ['已发布插件', new Set(data.versions.map((version) => version.pluginId)).size],
-        ].map(([title, value]) => <Col xs={12} lg={6} key={title}><Card><Statistic title={title} value={value} /></Card></Col>)}</Row>{devices()}</>}
+        ].map(([title, value]) => <Col xs={12} lg={6} key={title}><Card><Statistic title={title} value={value} /></Card></Col>)}</Row>
+          <Row gutter={[16,16]}>
+            <Col xs={24} xl={15}><Card title="设备状态" extra={<Link to="/devices">设备管理</Link>} styles={{ body: { padding: 0 } }}>{devices()}</Card></Col>
+            <Col xs={24} xl={9}><Card title="最近执行" extra={<Link to="/logs">全部记录</Link>}>
+              {!data.runs.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无运行记录" />}
+              {data.runs.slice(0,6).map(item => <button key={item.id} className="hub-run" onClick={() => setDetail({ kind: 'run', id: item.id })}>
+                <span><strong>{item.items[0]?.name}</strong><small>{displayTime(item.createdAt)}</small></span>
+                <Tag color={item.status === 'failed' ? 'error' : active(item) ? 'processing' : 'default'}>{statusLabel[item.status]}</Tag>
+              </button>)}
+            </Card></Col>
+          </Row></>}
         {page.path === '/devices' && devices()}
         {page.path === '/notifications' && <NotificationSettings />}
-        {page.path === '/plugins' && <>{devicePicker}<ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins} scroll={{ x: 620 }} columns={[
+        {page.path === '/plugins' && <><ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins.filter(p => matches(p.id, p.draft.name))} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },
           { title: '已发布版本', render: (_, item) => data.versions.find((version) => version.pluginId === item.id)?.version ?? '—' },
-          { title: '设备版本', render: (_, item) => device?.installed[item.id] ?? '—' },
+          { title: '已安装设备', render: (_, item) => {
+            const installed = data.devices.filter(d => d.installed[item.id]);
+            return <Tooltip title={installed.map(d => d.name + ' · ' + d.installed[item.id]).join('，')}>{installed.length} 台</Tooltip>;
+          } },
           { title: '操作', valueType: 'option', render: (_, item) => {
             const published = data.versions.find((version) => version.pluginId === item.id);
             const hasWorkflow = data.workflowIds?.includes(item.id);
@@ -307,18 +379,22 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
                 ? <Tooltip key="convert" title="已有在线草稿，请打开节点编辑"><span tabIndex={0}><Button type="link" disabled>转为节点草稿</Button></span></Tooltip>
                 : <Button key="convert" type="link" onClick={() => setDetail({ kind: 'convert', id: item.id })}>转为节点草稿</Button>),
               <Button key="publish" type="link" onClick={() => setDetail({ kind: 'publish', id: item.id })}>{published ? '上传新版本' : '上传插件包'}</Button>,
-              <Button key="install" type="link" disabled={!device || !online(device) || !published || device.installed[item.id] === published.version} onClick={() => void action(async () => {
-                await api(`/devices/${device.id}/install`, json('POST', { pluginId: item.id, version: published?.version })); void message.success('已请求设备安装');
-              })}>{device?.installed[item.id] ? '更新' : '安装'}</Button>];
+              <Button key="distribute" type="link" disabled={!published} onClick={() => setDetail({ kind: 'distribute', id: item.id })}>分发</Button>,
+              <Popconfirm key="delete" title={`删除全局插件「${item.draft.name}」？`}
+                description="将永久删除草稿、资源和全部发布版本。执行记录保留。" okText="确认删除" okButtonProps={{ danger: true }}
+                onConfirm={() => action(async () => {
+                  await api('/plugins/' + encodeURIComponent(item.id), { method: 'DELETE' });
+                  void message.success('插件已删除');
+                })}><Button type="link" danger>删除</Button></Popconfirm>];
           } },
         ]} /></>}
-        {page.path === '/tasks' && <ProTable<Task> rowKey="id" search={false} options={false} pagination={false} dataSource={deviceTasks} scroll={{ x: 560 }}
+        {page.path === '/tasks' && <ProTable<Task> rowKey="id" search={false} options={false} pagination={false} dataSource={deviceTasks.filter(t => matches(t.name, t.pluginId))} scroll={{ x: 560 }}
           rowSelection={{ selectedRowKeys: runnable.map(({ id }) => id), onChange: (keys) => select(keys.map(String)) }} columns={[
             { title: '任务', dataIndex: 'name' }, { title: '插件', dataIndex: 'pluginId' }, { title: '执行次数', dataIndex: ['configuration', 'count'] },
             { title: '操作', valueType: 'option', render: (_, task) => [<Button key="edit" type="link" onClick={() => setDetail({ kind: 'task', task })}>编辑</Button>,
               <Popconfirm key="delete" title={`删除「${task.name}」？`} description="执行记录会保留。" onConfirm={() => action(() => api(`/tasks/${task.id}`, { method: 'DELETE' }))}><Button danger type="link">删除</Button></Popconfirm>] },
           ]} />}
-        {page.path === '/logs' && <ProTable<Run> rowKey="id" search={false} options={false} dataSource={data.runs} scroll={{ x: 600 }} columns={[
+        {page.path === '/logs' && <ProTable<Run> rowKey="id" search={false} options={false} dataSource={data.runs.filter(r => matches(statusLabel[r.status], ...r.items.map(it => it.name)))} scroll={{ x: 600 }} columns={[
           { title: '任务批次', render: (_, item) => item.items.length > 1 ? `${item.items[0]?.name}等 ${item.items.length} 项` : item.items[0]?.name },
           { title: '状态', render: (_, item) => <Tag>{statusLabel[item.status]}</Tag> }, { title: '进度', render: (_, item) => <Progress percent={item.progress} size="small" /> },
           { title: '启动时间', render: (_, item) => displayTime(item.createdAt) },
@@ -332,6 +408,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
 }
 
 export default function Workspace() {
-  const [dark, setDark] = useState(false);
-  return <ConfigProvider locale={zhCN} theme={{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}><App><Manager dark={dark} changeTheme={() => setDark((value) => !value)} /></App></ConfigProvider>;
+  const [dark, setDark] = useState(() => localStorage.getItem('autohub-theme') === 'dark');
+  useEffect(() => localStorage.setItem('autohub-theme', dark ? 'dark' : 'light'), [dark]);
+  return <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: dark ? "#69c9aa" : "#176953", borderRadius: 8 }, algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}><App><Manager dark={dark} changeTheme={() => setDark((value) => !value)} /></App></ConfigProvider>;
 }

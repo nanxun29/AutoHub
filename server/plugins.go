@@ -64,7 +64,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	adaptiveNodes := map[string]WorkflowNode{}
 	hasCoordinateMarker := false
 	var total uint64
-	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget bool
+	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget, hasV2, needsV2 bool
 	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
 		if name == "" || name == "." || name == ".." || path.Clean(name) != name || strings.HasPrefix(name, "../") || strings.HasPrefix(name, "/") || strings.ContainsAny(name, `\:`) || seen[strings.ToLower(name)] {
@@ -81,7 +81,7 @@ func validateArchive(data []byte) (Manifest, error) {
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
 		_, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
-		if name != "plugin.json" && name != coordinateMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && !pipeline && !isModel && !image {
+		if name != "plugin.json" && name != coordinateMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -109,6 +109,11 @@ func validateArchive(data []byte) (Manifest, error) {
 				return manifest, errors.New("循环画面判定版本标记无效")
 			}
 			hasLoopScreenMarker = true
+		} else if name == widgetV2Marker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":2}`)) {
+				return manifest, errors.New("控件 V2 标记无效")
+			}
+			hasV2 = true
 		} else if name == widgetMarker {
 			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
 				return manifest, errors.New("Android 控件识别版本标记无效")
@@ -178,6 +183,7 @@ func validateArchive(data []byte) (Manifest, error) {
 					return manifest, err
 				}
 				usesWidget = usesWidget || usesWidgetRecognition(reco)
+				needsV2 = needsV2 || usesWidgetV2(reco)
 				reco.ID = entry
 				recognitionNodes[entry] = reco
 				entries[entry] = true
@@ -187,7 +193,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	if hasCoordinateMarker != (len(adaptiveNodes) != 0) {
 		return manifest, errors.New("百分比坐标与插件版本标记不匹配")
 	}
-	if hasWidgetMarker != usesWidget {
+	if hasWidgetMarker != usesWidget || hasV2 != needsV2 {
 		return manifest, errors.New("Android 控件识别与插件版本标记不匹配")
 	}
 	if hasInteractiveMarker != usesInteractive {
@@ -407,6 +413,10 @@ func (s *server) download(c *gin.Context) {
 	}
 	if archiveHasMarker(version.Archive, interactiveMarker) && c.GetHeader(interactiveHeader) != interactiveVersion {
 		fail(c, 409, "该插件使用人工处理或二维码通知，请升级 Android AutoHub")
+		return
+	}
+	if archiveHasMarker(version.Archive, widgetV2Marker) && c.GetHeader("X-AutoHub-Widget-V2") != "1" {
+		fail(c, 409, "请升级到支持控件 V2 的 Android 客户端")
 		return
 	}
 	if archiveHasMarker(version.Archive, widgetMarker) && c.GetHeader(widgetCapabilityHeader) != "1" {

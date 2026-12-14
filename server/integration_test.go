@@ -155,7 +155,7 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatal("invalid retrieved package signature")
 	}
 	socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(host.URL, "http")+"/api/v1/device/socket", http.Header{
-		"Authorization": {"Bearer " + auth.Token}, coordinateCapabilityHeader: {coordinateCapability},
+		"Authorization": {"Bearer " + auth.Token}, coordinateCapabilityHeader: {coordinateCapability}, "X-AutoHub-Debug": {"1"}, "X-AutoHub-Uninstall": {"1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,6 +207,19 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if data := request("GET", "/screenshots/"+shot.ID+"/image", nil, "", 200); !bytes.Equal(data, png) {
 		t.Fatal("screenshot did not match the device PNG")
 	}
+	endpoint := "/devices/" + auth.DeviceID + "/plugins"
+	request("GET", endpoint, nil, "", 200)
+	request("DELETE", "/plugins/"+manifest.ID, nil, "", 409)
+	request("DELETE", endpoint+"/"+manifest.ID, nil, "", 202)
+	var remove Command
+	_ = socket.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := socket.ReadJSON(&remove); err != nil || remove.Kind != "uninstall" {
+		t.Fatalf("uninstall: %v %+v", err, remove)
+	}
+	if err := socket.WriteJSON(deviceMessage{Kind: "ack", ID: remove.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_ = socket.SetReadDeadline(time.Time{})
 	var order []string
 	for _, action := range manifest.Tasks {
 		var task Task
@@ -216,6 +229,7 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		}
 		order = append(order, task.ID)
 	}
+	request("DELETE", endpoint+"/"+manifest.ID, nil, "", 409)
 	var run struct {
 		ID    string
 		Items []Item
@@ -274,4 +288,87 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if err := json.Unmarshal(request("GET", "/runs/"+run.ID+"/events", nil, "", 200), &history); err != nil || len(history) != 2 || history[1].Status != "done" {
 		t.Fatalf("history=%+v, error=%v", history, err)
 	}
+	debugRequest := map[string]any{"deviceId": auth.DeviceID, "taskIds": []string{order[1]}, "debug": true, "node": "Two", "breakpoints": map[string][]string{"Two": {"动作前"}}}
+	var debugRun Run
+	if err := json.Unmarshal(request("POST", "/runs", debugRequest, "", 202), &debugRun); err != nil {
+		t.Fatal(err)
+	}
+	_ = socket.SetReadDeadline(time.Now().Add(6 * time.Second))
+	var debugStart Command
+	if err := socket.ReadJSON(&debugStart); err != nil || debugStart.Kind != "debugRun" || debugStart.ID != debugRun.ID {
+		t.Fatalf("wrong debug start: %v %+v", err, debugStart)
+	}
+	var payload struct {
+		ID          string
+		Node        string
+		Breakpoints map[string][]string
+	}
+	if err := json.Unmarshal(debugStart.Payload, &payload); err != nil || payload.ID != debugRun.ID || payload.Node != "Two" || len(payload.Breakpoints["Two"]) != 1 {
+		t.Fatalf("bad debug payload: %+v", payload)
+	}
+	if err := socket.WriteJSON(deviceMessage{Kind: "ack", ID: debugStart.ID}); err != nil {
+		t.Fatal(err)
+	}
+	state := debugState{Run: debugRun.ID, Token: "first", Stage: "动作前 · Two", Paused: true}
+	if err := socket.WriteJSON(deviceMessage{Kind: "debugState", Debug: &state}); err != nil {
+		t.Fatal(err)
+	}
+	path := "/runs/" + debugRun.ID + "/debug"
+	for i := 0; i < 50; i++ {
+		var got debugState
+		if err := json.Unmarshal(request("GET", path, nil, "", 200), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got == state {
+			break
+		}
+		if i == 49 {
+			t.Fatal("no debug pause reported")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	request("POST", path, map[string]string{"action": "step", "token": "old"}, "", 409)
+	request("POST", path, map[string]string{"action": "step", "token": "first"}, "", 204)
+	var control debugCommand
+	if err := socket.ReadJSON(&control); err != nil || control.Kind != "debugControl" || control.Action != "step" || control.Run != debugRun.ID || control.Token != "first" {
+		t.Fatalf("bad debug delivery: %v %+v", err, control)
+	}
+
+	devicePath := "/devices/" + auth.DeviceID
+	request("PATCH", devicePath, map[string]string{"name": "   "}, "", 400)
+	request("PATCH", devicePath, map[string]string{"name": "  测试设备  "}, "", 204)
+	var renamed Device
+	if err := db.First(&renamed, "id = ?", auth.DeviceID).Error; err != nil || renamed.Name != "测试设备" {
+		t.Fatalf("rename failed: %v", err)
+	}
+	request("DELETE", devicePath, nil, "", 409)
+	if err := db.Model(&Run{}).Where("id = ?", debugRun.ID).Update("status", "stopped").Error; err != nil {
+		t.Fatal(err)
+	}
+	request("DELETE", devicePath, nil, "", 204)
+	request("DELETE", devicePath, nil, "", 404)
+	request("PATCH", devicePath, map[string]string{"name": "revived"}, "", 404)
+	request("POST", "/device/events", events, auth.Token, 401)
+	var after struct {
+		Devices []Device
+		Tasks   []Task
+	}
+	if err := json.Unmarshal(request("GET", "/workspace", nil, "", 200), &after); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range after.Devices {
+		if d.ID == auth.DeviceID {
+			t.Fatal("revoked device still visible")
+		}
+	}
+	for _, task := range after.Tasks {
+		if task.DeviceID == auth.DeviceID {
+			t.Fatal("orphan task visible")
+		}
+	}
+	if err := json.Unmarshal(request("GET", "/runs/"+run.ID+"/events", nil, "", 200), &history); err != nil || len(history) != 2 {
+		t.Fatal("lost run history")
+	}
+	request("DELETE", "/plugins/"+manifest.ID, nil, "", 204)
+	request("DELETE", "/plugins/"+manifest.ID, nil, "", 404)
 }

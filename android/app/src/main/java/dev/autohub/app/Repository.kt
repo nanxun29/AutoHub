@@ -104,9 +104,17 @@ class Repository(private val context: Context) {
         val input = JSONObject().put("code", code.trim()).put("name", name.trim())
         val request = Request.Builder().url("$base/api/v1/pair").post(input.toString().toRequestBody(JSON_TYPE)).build()
         val secret = client.newCall(request).execute().use { JSONObject(body(it)) }.put("base", base)
-        store.put(Record("credentials", secret.toString()))
+        database.withTransaction {
+            // Never replay events belonging to an earlier binding to a new device.
+            for (entry in store.list("run:")) {
+                val saved = JSONObject(entry.value)
+                if (!saved.has("owner")) store.put(Record(entry.key, saved.put("owner", "").toString()))
+            }
+            store.put(Record("credentials", secret.toString()))
+        }
         credentials = secret
         paired.value = true
+        notice.value = ""
         startConnection()
     }
 
@@ -134,23 +142,40 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
                     connected.value = true
+                    debugBar.replay()
                     scope.launch { inventory(); sync() }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (socket != webSocket) return
                     val message = runCatching { JSONObject(text) }.getOrNull() ?: return
-                    if (message.optString("kind") == "preview") {
+                    if (message.optString("kind") == "debugControl") {
+                        debugBar.command(message)
+                    } else if (message.optString("kind") == "preview") {
                         setPreview(webSocket, message.optString("id"))
                     } else if (message.optString("kind") == "widgetSnapshot") {
                         scope.launch { reportWidgetSnapshot(webSocket, message.optString("id")) }
                     } else if (incoming.trySend(message).isFailure) lost(webSocket)
                 }
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { response?.close(); lost(webSocket) }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val revoked = response?.code == 401 && response.header("X-AutoHub-Pairing") == "revoked"
+                    response?.close()
+                    if (!revoked) { lost(webSocket); return }
+                    synchronized(connection) {
+                        if (socket !== webSocket || credentials !== secret) return
+                        closeConnection()
+                        credentials = null
+                    }
+                    scope.launch {
+                        syncLock.withLock { store.remove("credentials") }
+                        paired.value = false
+                        notice.value = "管理端已删除此设备，请使用新的配对码重新绑定"
+                    }
+                }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
             })
         }
@@ -194,7 +219,11 @@ class Repository(private val context: Context) {
         }
     }
 
-    private fun interventionBridge(runId: String) = object : IMaaIntervention.Stub() {
+    val debugBar = DebugBar(context, ::send) { stop() }
+
+    private fun interventionBridge(runId: String, node: String) = object : IMaaIntervention.Stub() {
+        override fun isolatedNode(): String = node
+        override fun holdStage(stage: String): Boolean = !stopRequested.get() && debugBar.hold(stage)
         override fun open(id: String, configuration: String, image: ByteArray): String {
             val data = JSONObject(configuration).put("id", id).put("runId", runId)
             if (image.isNotEmpty()) data.put("image", Base64.encodeToString(image, Base64.NO_WRAP))
@@ -266,7 +295,27 @@ class Repository(private val context: Context) {
                         inventory()
                     }
                 }
-                "run" -> {
+                "uninstall" -> {
+                    val plugin = payload.getString("pluginId")
+                    runCatching {
+                        runLock.withLock {
+                            check(activeRun == null) { "任务运行中，无法卸载" }
+                            check(plans.value.none { plan -> plan.getJSONArray("tasks").objects().any { it.optString("pluginId") == plugin } }) {
+                                "本地计划仍引用此插件，请先移除计划"
+                            }
+                            val manifest = store.get("plugin:$plugin")?.let(::JSONObject)
+                            if (manifest != null) {
+                                check(manifest.getString("version") == payload.getString("version")) { "设备插件版本已变化" }
+                                packages.uninstall(plugin)
+                                store.remove("plugin:$plugin")
+                                refresh()
+                            }
+                        }
+                    }.onFailure { notice.value = it.message ?: "卸载失败" }
+                    inventory()
+                }
+                "run", "debugRun" -> {
+                    payload.put("debug", message.getString("kind") == "debugRun")
                     val stale = Instant.parse(message.getString("createdAt")).plusSeconds(30).isBefore(Instant.now())
                     start(payload, if (stale) "远程请求已过期" else null)
                 }
@@ -350,17 +399,17 @@ class Repository(private val context: Context) {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) { e.message ?: "执行服务未授权" }
-        val run = JSONObject(input.toString()).put("events", JSONArray()).put("status", "queued").put("synced", 0)
+        val run = JSONObject(input.toString()).put("owner", credentials?.optString("deviceId").orEmpty()).put("events", JSONArray()).put("status", "queued").put("synced", 0)
         store.put(Record("run:$id", run.toString()))
         if (blocked != null) { record(id, "failed", 0, 0, blocked); return false }
         stopRequested.set(false)
         activeRun = id
         record(id, "running", 0, 0, "设备已开始执行任务批次")
-        scope.launch { execute(id, run.items().objects()) }
+        scope.launch { execute(id, run.items().objects(), run.optBoolean("debug"), run.optString("node"), run.optJSONObject("breakpoints")) }
         true
     }
 
-    private suspend fun execute(id: String, items: List<JSONObject>) {
+    private suspend fun execute(id: String, items: List<JSONObject>, debug: Boolean, node: String, breakpoints: JSONObject?) {
         var current = 0
         var progress = 0
         try {
@@ -383,8 +432,10 @@ class Repository(private val context: Context) {
                             for (message in reports) record(id, "running", itemIndex, itemProgress, message)
                         }
                         try {
-                            maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id)) { reports.trySend(it) }
+                            debugBar.start(id, debug, breakpoints)
+                            maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, if (debug) node else "")) { reports.trySend(it) }
                         } finally {
+                            debugBar.finish()
                             reports.close()
                             persist.join()
                         }
@@ -435,6 +486,7 @@ class Repository(private val context: Context) {
         for (entry in store.list("run:")) {
             while (connected.value) {
                 val run = JSONObject(checkNotNull(store.get(entry.key)))
+                if (run.has("owner") && run.optString("owner") != credentials?.optString("deviceId")) break
                 val events = run.getJSONArray("events").objects()
                 val sent = run.optInt("synced")
                 if (sent >= events.size) break
@@ -479,7 +531,7 @@ class Repository(private val context: Context) {
         val secret = checkNotNull(credentials)
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
-            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header(WIDGET_HEADER, "1")
+            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
     }
 
     private fun body(response: Response): String {

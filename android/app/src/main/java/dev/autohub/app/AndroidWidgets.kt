@@ -34,8 +34,8 @@ internal fun validWidgetSelector(fields: Map<String, String>) =
     selectorFields.take(3).any { !fields[it].isNullOrBlank() } ||
         (!fields["className"].isNullOrBlank() && !fields["packageName"].isNullOrBlank())
 
-internal data class AndroidWidget(val attributes: Map<String, String>, val bounds: CoordinateBox, val depth: Int) {
-    fun json(): JSONObject = JSONObject(attributes).put("depth", depth).put("bounds", JSONArray(listOf(
+internal data class AndroidWidget(val attributes: Map<String, String>, val bounds: CoordinateBox, val depth: Int, val path: String = "") {
+    fun json(): JSONObject = JSONObject(attributes).put("treePath", path).put("depth", depth).put("bounds", JSONArray(listOf(
         bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height,
     )))
 }
@@ -133,7 +133,7 @@ internal class WidgetTreeSession : Closeable {
             } finally { windows.forEach { it.recycle() } }
             val widgets = ArrayList<AndroidWidget>()
             var visited = 0
-            fun visit(node: AccessibilityNodeInfo, depth: Int, visibleDepth: Int) {
+            fun visit(node: AccessibilityNodeInfo, depth: Int, visibleDepth: Int, path: String) {
                 check(!closed && !Thread.currentThread().isInterrupted) { "控件树采集已取消" }
                 check(++visited <= 4000 && depth <= 80) { "当前窗口的控件树超出读取限制" }
                 if (node.isPassword) return
@@ -145,17 +145,19 @@ internal class WidgetTreeSession : Closeable {
                         value?.toString()?.takeIf { it.isNotBlank() && it.toByteArray(Charsets.UTF_8).size <= 1024 }?.let { key to it }
                     }.toMap()
                     if (validWidgetSelector(attributes) && bounds.intersect(0, 0, geometry.width, geometry.height)) {
-                        widgets.add(AndroidWidget(attributes, CoordinateBox(bounds.left, bounds.top, bounds.width(), bounds.height()), visibleDepth))
+                        widgets.add(AndroidWidget(attributes + mapOf(
+                            "clickable" to node.isClickable.toString(), "enabled" to node.isEnabled.toString(),
+                            "selected" to node.isSelected.toString(), "checked" to node.isChecked.toString()), CoordinateBox(bounds.left, bounds.top, bounds.width(), bounds.height()), visibleDepth, path))
                         childDepth++
                         check(widgets.size <= 1000) { "当前窗口的可见控件数量超限" }
                     }
                 }
                 for (index in 0 until node.childCount) {
                     val child = node.getChild(index) ?: continue
-                    try { visit(child, depth + 1, childDepth) } finally { child.recycle() }
+                    try { visit(child, depth + 1, childDepth, "$path/$index") } finally { child.recycle() }
                 }
             }
-            visit(root, 0, 0)
+            visit(root, 0, 0, "0")
             check(currentDisplay() == geometry) { "设备屏幕方向或尺寸已变化" }
             return WidgetTree(root.windowId, geometry, widgets)
         } finally { root.recycle() }
@@ -208,8 +210,64 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
     private val issues = mutableMapOf<String, String>()
 
     fun register(resource: Pointer) {
-        check(maa.MaaResourceRegisterCustomRecognition(resource, WIDGET_RECOGNITION, recognition, null).toInt() != 0) {
+        for (name in listOf(WIDGET_RECOGNITION, "AutoHubAndroidWidgetV2"))
+            check(maa.MaaResourceRegisterCustomRecognition(resource, name, recognition, null).toInt() != 0) {
             "无法注册 Android 控件识别"
+        }
+    }
+
+    private val batches = mutableMapOf<String, WidgetBatch>()
+    private val plans = mutableMapOf<String, JSONObject>()
+    fun isBatch(id: String) = id in plans
+    var inBatch = false
+        private set
+
+    fun prepareBatches(root: File, resource: Pointer, bridge: IMaaIntervention) {
+        val file = File(root, "pipeline/workflow.json")
+        if (!file.isFile) return
+        val pipeline = JSONObject(file.readText())
+        for (id in pipeline.keys()) {
+            val step = pipeline.optJSONObject(id) ?: continue
+            if (step.optString("custom_recognition") != "AutoHubAndroidWidgetV2") continue
+            if (step.optJSONObject("custom_recognition_param")?.optString("strategy") != "all") continue
+            if (step.optString("action") == "DoNothing") continue
+            check(step.optString("action") in listOf("Click", "LongPress") && !step.has("target")) { "批量操作仅支持按识别位置点击或长按" }
+            plans[id] = JSONObject(step.toString())
+            step.put("action", "Custom").put("custom_action", "AutoHubBatchV2")
+        }
+        if (plans.isEmpty()) return
+        file.writeText(pipeline.toString())
+        intervention = bridge
+        check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubBatchV2", batchAction, null).toInt() != 0)
+    }
+    private lateinit var intervention: IMaaIntervention
+    private val batchAction = CustomAction { context, _, node, _, _, _, _, _ ->
+        val id = node.getString(0, "UTF-8")
+        inBatch = true
+        try {
+            val plan = plans.getValue(id)
+            val batch = checkNotNull(batches.remove(id)) { "批量识别结果已失效" }
+            val args = JSONObject()
+            if (plan.has("duration")) args.put("duration", plan.getInt("duration"))
+            batch.execute(stopped, { stage ->
+                while (!stopped() && intervention.holdStage(stage)) android.os.SystemClock.sleep(120)
+            }) { rect ->
+                val box = checkNotNull(maa.MaaRectCreate())
+                try {
+                    check(maa.MaaRectSet(box, rect.x, rect.y, rect.width, rect.height).toInt() != 0)
+                    val result = maa.MaaContextRunActionDirect(context, plan.getString("action"), args.toString(), box, "{}")
+                    val ok = com.sun.jna.ptr.ByteByReference()
+                    check(result != 0L && maa.MaaTaskerGetActionDetail(maa.MaaContextGetTasker(context), result,
+                        null, null, null, ok, null).toInt() != 0 && ok.value.toInt() != 0) { "批量动作失败" }
+                } finally { maa.MaaRectDestroy(box) }
+            }
+            1
+        } catch (e: Exception) {
+            issue(id, e.message ?: "批量操作失败")
+            0
+        } finally {
+            inBatch = false
+            runCatching { intervention.holdStage("batch-end") }
         }
     }
 
@@ -219,7 +277,11 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
         try {
             val input = JSONObject(params.getString(0, "UTF-8"))
             val selector = selectorFields.mapNotNull { key -> input.optString(key).takeIf { it.isNotEmpty() }?.let { key to it } }.toMap()
-            check(validWidgetSelector(selector)) { "请指定资源 ID、文本、内容描述或包名与类名组合" }
+            val textMode = input.optString("textMode")
+            val text = selector["text"]
+            val regex = if (textMode == "regex" && text != null) Regex(text) else null
+            val xpath = input.optString("xpath")
+            check(xpath.isNotBlank() || validWidgetSelector(selector)) { "请指定资源 ID、文本、内容描述或包名与类名组合" }
             val geometry = checkNotNull(local.widgetGeometry) { "无法取得当前任务截图的屏幕方向" }
             if (session.released) session = WidgetTreeSession()
             val tree = session.query(7, WidgetTreeSession::read)
@@ -227,9 +289,32 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
             val frame = CoordinateFrame(maa.MaaImageBufferWidth(image), maa.MaaImageBufferHeight(image))
             check(frame.width > 0 && frame.height > 0) { "任务截图尺寸无效" }
             val region = CoordinateBox(maa.MaaRectGetX(roi), maa.MaaRectGetY(roi), maa.MaaRectGetW(roi), maa.MaaRectGetH(roi))
-            val matches = matchingWidgetBoxes(tree.widgets, selector, geometry, frame, region)
+            fun candidates(snapshot: WidgetTree): List<WidgetTarget> {
+                check(snapshot.geometry == geometry && snapshot.window == tree.window) { "控件窗口或屏幕方向已变化" }
+                return selectByXPath(snapshot.widgets, xpath).mapNotNull { widget ->
+                    val value = widget.attributes["text"]
+                    if (text != null && (value == null || !when (textMode) {
+                        "contains" -> value.contains(text)
+                        "prefix" -> value.startsWith(text)
+                        "suffix" -> value.endsWith(text)
+                        "regex" -> regex!!.containsMatchIn(value)
+                        else -> value == text
+                    })) return@mapNotNull null
+                    val rect = matchingWidgetBoxes(listOf(widget), selector - "text", geometry, frame, region).singleOrNull()
+                    rect?.let { WidgetTarget(widget.attributes, it) }
+                }
+            }
+            val matches = candidates(tree)
             if (stopped()) return@CustomRecognition 0
-            val hit = matches.singleOrNull()
+            val strategy = input.optString("strategy")
+            val hit = selectTarget(matches, strategy, input.optInt("index"))?.box
+            if (strategy == "all" && id in plans && hit != null) {
+                batches[id] = WidgetBatch(id, matches, input.optString("batch", "static"),
+                    input.optInt("limit", 50), input.optInt("interval", 500), input.optInt("timeout", 60000)) {
+                    if (session.released) session = WidgetTreeSession()
+                    candidates(session.query(7, WidgetTreeSession::read))
+                }
+            }
             if (hit == null) {
                 issue(id, if (matches.isEmpty()) "未找到匹配控件" else "匹配到 ${matches.size} 个控件，请缩小识别范围")
                 0

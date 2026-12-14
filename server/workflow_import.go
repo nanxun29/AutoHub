@@ -43,7 +43,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
-		case file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker:
+		case file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
 			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)

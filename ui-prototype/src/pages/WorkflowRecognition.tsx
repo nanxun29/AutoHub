@@ -184,6 +184,26 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
     </>}
     {type === 'AndroidWidget' && <>
       {devices && <Field label="实机取件"><Button onClick={() => setPickingWidget(true)}>从实机预览取件</Button></Field>}
+      <Field label="控件文本条件"><Select value={spec.widgetSelector?.textMode ?? 'exact'}
+        options={Object.entries({ exact: '等于', contains: '包含', prefix: '开头是', suffix: '结尾是', regex: '正则表达式' }).map(([value, label]) => ({ value, label }))}
+        onChange={value => update({ widgetSelector: { ...spec.widgetSelector, textMode: value === 'exact' ? undefined : value } })} /></Field>
+      <Field label="匹配策略"><Select aria-label="匹配策略" value={spec.widgetSelector?.strategy ?? 'unique'}
+        options={Object.entries({ unique: '唯一匹配', first: '第一个', last: '最后一个', index: '指定序号', all: '全部匹配', exists: '仅判断存在' }).map(([value, label]) => ({ value, label }))}
+        onChange={strategy => update({ widgetSelector: { ...spec.widgetSelector, strategy: strategy === 'unique' ? undefined : strategy,
+          index: strategy === 'index' ? 1 : undefined, batch: strategy === 'all' ? 'static' : undefined } })} /></Field>
+      {spec.widgetSelector?.strategy === 'index' && <Field label="序号（从 1 开始）"><InputNumber min={1} max={1000} precision={0}
+        value={spec.widgetSelector.index} onChange={value => update({ widgetSelector: { ...spec.widgetSelector, index: value ?? 1 } })} /></Field>}
+      {spec.widgetSelector?.strategy === 'all' && <>
+        <Field label="批量模式"><Select value={spec.widgetSelector.batch ?? 'static'}
+          options={[{ value: 'static', label: '静态快照' }, { value: 'dynamic', label: '动态匹配' }, { value: 'locked', label: '锁定目标' }]}
+          onChange={batch => update({ widgetSelector: { ...spec.widgetSelector, batch } })} /></Field>
+        {([['limit', '最大次数', 50, 1000], ['interval', '间隔（毫秒）', 500, 60000], ['timeout', '超时（毫秒）', 60000, 600000]] as const).map(([key, label, fallback, max]) =>
+          <Field key={key} label={label}><InputNumber min={1} max={max} precision={0} value={spec.widgetSelector?.[key] || fallback}
+            onChange={value => update({ widgetSelector: { ...spec.widgetSelector, [key]: value ?? fallback } })} /></Field>)}
+        <Typography.Text type="secondary">使用识别位置点击或长按。静态快照不会跟随列表移动。</Typography.Text>
+      </>}
+      <Field label="XPath · Android V2"><Input.TextArea maxLength={1024} value={spec.widgetSelector?.xpath ?? ''}
+        placeholder="//node[@text='领取']" onChange={e => update({ widgetSelector: { ...spec.widgetSelector, xpath: e.target.value || undefined } })} /></Field>
       {Object.entries(widgetFields).map(([key, label]) => <Field label={label} key={key}>
         <Input aria-label={label} value={spec.widgetSelector?.[key as keyof WidgetSelector] ?? ''} maxLength={1024}
           onChange={(event) => update({ widgetSelector: { ...spec.widgetSelector, [key]: event.target.value || undefined } })} />

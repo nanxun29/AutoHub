@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,13 +40,15 @@ var workflowModelsSchema string
 var notificationSchema string
 
 type server struct {
-	db          *gorm.DB
-	key         ed25519.PrivateKey
-	admin       string
-	secure      bool
-	screens     screenshotStore
-	interactive interactiveStore
-	widgets     widgetSnapshotStore
+	uninstallPeers sync.Map
+	db             *gorm.DB
+	key            ed25519.PrivateKey
+	admin          string
+	secure         bool
+	screens        screenshotStore
+	interactive    interactiveStore
+	widgets        widgetSnapshotStore
+	debug          debugHub
 }
 
 func main() {
@@ -212,6 +215,9 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/interventions/:id/control", s.controlIntervention)
 	admin.POST("/pairing-codes", s.createPairingCode)
 	admin.PUT("/plugins/:id", s.savePlugin)
+	admin.DELETE("/plugins/:id", s.deletePlugin)
+	admin.GET("/devices/:device/plugins", s.inventory)
+	admin.DELETE("/devices/:device/plugins/:plugin", s.uninstall)
 	admin.POST("/plugins/inspect", s.inspectPlugin)
 	admin.POST("/plugins/import", s.importPlugin)
 	admin.POST("/plugins/:id/publish", s.publish)
@@ -228,6 +234,8 @@ func (s *server) routes(web string) *gin.Engine {
 	workflow.DELETE("/images", s.deleteWorkflowImage)
 	workflow.POST("/models", s.addWorkflowModel)
 	workflow.DELETE("/models", s.deleteWorkflowModel)
+	admin.PATCH("/devices/:device", s.renameDevice)
+	admin.DELETE("/devices/:device", s.removeDevice)
 	admin.POST("/devices/:device/install", s.install)
 	admin.POST("/devices/:device/widget-snapshots", s.startWidgetSnapshot)
 	admin.GET("/devices/:device/widget-snapshots/:snapshot", s.readWidgetSnapshot)
@@ -240,6 +248,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.DELETE("/tasks/:id", s.deleteTask)
 	admin.POST("/runs", s.startRun)
 	admin.POST("/runs/:id/stop", s.stopRun)
+	admin.GET("/runs/:id/debug", s.debugRun)
+	admin.POST("/runs/:id/debug", s.debugRun)
 	admin.GET("/runs/:id/events", s.runEvents)
 	admin.GET("/events", s.stream)
 	if web != "" {
@@ -297,7 +307,19 @@ func (s *server) requireAdmin(c *gin.Context) {
 func (s *server) requireDevice(c *gin.Context) {
 	token, found := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 	var device Device
-	if !found || token == "" || s.db.Where("token_hash = ? AND revoked = false", digest(token)).First(&device).Error != nil {
+	if !found || token == "" {
+		fail(c, 401, "设备凭证无效")
+		return
+	}
+	err := s.db.Where("token_hash = ?", digest(token)).First(&device).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		internal(c, err)
+		return
+	}
+	if device.Revoked {
+		c.Header("X-AutoHub-Pairing", "revoked")
+	}
+	if err != nil || device.Revoked {
 		fail(c, 401, "设备凭证无效")
 		return
 	}

@@ -9,6 +9,19 @@ import (
 
 func TestWidgetWorkflowRoundTrip(t *testing.T) {
 	selector := WidgetSelector{ResourceID: "com.example.app:id/sign_in", Text: " 登录 ", Package: "com.example.app"}
+	testWidgetRoundTrip(t, selector, widgetRecognition)
+}
+
+func TestBatchRoundTrip(t *testing.T) {
+	testWidgetRoundTrip(t, WidgetSelector{Text: "领取", Strategy: "all", Batch: "dynamic", Limit: 4, Interval: 500, Timeout: 60000}, widgetV2)
+}
+
+func TestXPathRoundTrip(t *testing.T) {
+	testWidgetRoundTrip(t, WidgetSelector{XPath: "//node[@text='签到']/../node[@clickable='true']"}, widgetV2)
+}
+
+func testWidgetRoundTrip(t *testing.T, selector WidgetSelector, expectedName string) {
+	t.Helper()
 	graph := Workflow{
 		Manifest: Manifest{ID: "widget-test", Name: "Android 控件", Version: "1.0.0", Tasks: []Action{{"main", "登录", "Login"}}},
 		Nodes: []WorkflowNode{{ID: "Login", Recognition: "And", Action: "Click", RecognitionOptions: RecognitionOptions{
@@ -22,12 +35,15 @@ func TestWidgetWorkflowRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	widget := compiled["Login"]["all_of"].([]any)[0].(map[string]any)
-	if widget["recognition"] != "Custom" || widget["custom_recognition"] != widgetRecognition || widget["custom_recognition_param"] != selector {
+	if widget["recognition"] != "Custom" || widget["custom_recognition"] != expectedName || widget["custom_recognition_param"] != selector {
 		t.Fatalf("incorrect widget pipeline: %#v", widget)
 	}
 	archive, err := packageWorkflow(graph, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if archiveHasMarker(archive, widgetV2Marker) != (expectedName == widgetV2) {
+		t.Fatal("wrong V2 marker")
 	}
 	if !archiveHasMarker(archive, widgetMarker) {
 		t.Fatal("archive lacks the nested widget's capability marker")

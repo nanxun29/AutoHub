@@ -254,6 +254,9 @@ func recognitionFields(n WorkflowNode, images, models map[string]bool, depth int
 		}
 		fields["recognition"] = "Custom"
 		fields["custom_recognition"] = widgetRecognition
+		if selector.XPath != "" || selector.Strategy != "" || selector.TextMode != "" {
+			fields["custom_recognition"] = widgetV2
+		}
 		fields["custom_recognition_param"] = selector
 	case "Custom":
 		if n.CustomRecognition != androidRecognition {

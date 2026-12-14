@@ -60,7 +60,7 @@ func (s *server) workspace(c *gin.Context) {
 		db   *gorm.DB
 	}{
 		{&devices, s.db.Where("revoked = false").Order("name")}, {&plugins, s.db.Order("updated_at DESC")},
-		{&versions, s.db.Omit("archive").Order("created_at DESC")}, {&tasks, s.db.Order("position")},
+		{&versions, s.db.Omit("archive").Order("created_at DESC")}, {&tasks, s.db.Where("device_id IN (?)", s.db.Model(&Device{}).Select("id").Where("revoked = false")).Order("position")},
 		{&runs, s.db.Order("created_at DESC").Limit(100)},
 	} {
 		if report(c, query.db.Find(query.into).Error) {
@@ -145,11 +145,15 @@ func (s *server) install(c *gin.Context) {
 	}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var device Device
-		if err := tx.First(&device, "id = ? AND revoked = false", c.Param("device")).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&device, "id = ? AND revoked = false", c.Param("device")).Error; err != nil {
 			return err
 		}
 		if !available(device) {
 			return badRequest("设备离线")
+		}
+		var owner Plugin
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&owner, "id = ?", input.ID).Error; err != nil {
+			return err
 		}
 		var version Version
 		if err := tx.Select("plugin_id", "version", "archive").First(&version, "plugin_id = ? AND version = ?", input.ID, input.Version).Error; err != nil {
@@ -163,6 +167,9 @@ func (s *server) install(c *gin.Context) {
 		}
 		if archiveHasMarker(version.Archive, interactiveMarker) && !s.interactive.supports(device.ID) {
 			return badRequest("该插件使用人工处理或二维码通知，请升级 Android AutoHub 并重新连接")
+		}
+		if archiveHasMarker(version.Archive, widgetV2Marker) && !s.widgets.advanced(device.ID) {
+			return badRequest("请升级到支持控件 V2 的 Android 客户端")
 		}
 		if archiveHasMarker(version.Archive, widgetMarker) && !s.widgets.supports(device.ID) {
 			return badRequest(widgetUpgradeMessage)
@@ -223,7 +230,7 @@ func (s *server) saveTask(c *gin.Context) {
 	task := Task{ID: id, DeviceID: input.DeviceID, Name: input.Name, PluginID: input.PluginID, ActionID: input.ActionID, Configuration: encoded(input.Configuration)}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var device Device
-		if err := tx.First(&device, "id = ? AND revoked = false", input.DeviceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&device, "id = ? AND revoked = false", input.DeviceID).Error; err != nil {
 			return err
 		}
 		if _, err := deviceItem(tx, device, task); err != nil {
@@ -261,8 +268,11 @@ func (s *server) deleteTask(c *gin.Context) {
 
 func (s *server) startRun(c *gin.Context) {
 	var request struct {
-		DeviceID string   `json:"deviceId"`
-		TaskIDs  []string `json:"taskIds"`
+		DeviceID    string              `json:"deviceId"`
+		TaskIDs     []string            `json:"taskIds"`
+		Debug       bool                `json:"debug"`
+		Node        string              `json:"node"`
+		Breakpoints map[string][]string `json:"breakpoints"`
 	}
 	if !bind(c, &request) {
 		return
@@ -271,10 +281,34 @@ func (s *server) startRun(c *gin.Context) {
 		fail(c, 400, "请选择 1 至 50 项任务")
 		return
 	}
+	if request.Node != "" && (!request.Debug || len(request.TaskIDs) != 1 || !debugNodeID(request.Node)) {
+		fail(c, 400, "单节点调试需要选择一个任务和有效节点")
+		return
+	}
+	if len(request.Breakpoints) > 100 {
+		fail(c, 400, "最多设置 100 个断点节点")
+		return
+	}
+	for node, phases := range request.Breakpoints {
+		if !debugNodeID(node) || len(phases) > 3 {
+			fail(c, 400, "断点配置无效")
+			return
+		}
+		for _, phase := range phases {
+			if phase != "识别前" && phase != "动作前" && phase != "动作后" {
+				fail(c, 400, "断点阶段无效")
+				return
+			}
+		}
+	}
+	if request.Debug && !s.debug.ready(request.DeviceID) {
+		fail(c, 409, "请连接支持调试的新版 Android 客户端")
+		return
+	}
 	run := Run{ID: randomID(), DeviceID: request.DeviceID, Source: "web", Status: "queued"}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var device Device
-		if err := tx.First(&device, "id = ? AND revoked = false", request.DeviceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&device, "id = ? AND revoked = false", request.DeviceID).Error; err != nil {
 			return err
 		}
 		if !available(device) {
@@ -288,7 +322,7 @@ func (s *server) startRun(c *gin.Context) {
 			return badRequest("选中的任务已变更，请刷新任务列表")
 		}
 		items := make([]Item, 0, len(tasks))
-		checkWidgets := !s.widgets.supports(device.ID)
+		checkWidgets := !s.widgets.advanced(device.ID)
 		checked := make(map[[2]string]bool)
 		for _, task := range tasks {
 			item, err := deviceItem(tx, device, task)
@@ -301,18 +335,31 @@ func (s *server) startRun(c *gin.Context) {
 				if err := tx.Select("archive").First(&version, "plugin_id = ? AND version = ?", item.PluginID, item.Version).Error; err != nil {
 					return err
 				}
-				if archiveHasMarker(version.Archive, widgetMarker) {
+				if archiveHasMarker(version.Archive, widgetV2Marker) || archiveHasMarker(version.Archive, widgetMarker) && !s.widgets.supports(device.ID) {
 					return badRequest(widgetUpgradeMessage)
 				}
 				checked[key] = true
 			}
 			items = append(items, item)
 		}
+		if request.Node != "" {
+			items[0].Configuration.Count = 1
+		}
 		run.Items = encoded(items)
 		if err := tx.Create(&run).Error; err != nil {
 			return err
 		}
-		return tx.Create(&Command{ID: run.ID, DeviceID: device.ID, Kind: "run", Payload: encoded(run)}).Error
+		kind := "run"
+		payload := encoded(run)
+		if request.Debug {
+			kind = "debugRun"
+			payload = encoded(struct {
+				Run
+				Node        string              `json:"node"`
+				Breakpoints map[string][]string `json:"breakpoints"`
+			}{run, request.Node, request.Breakpoints})
+		}
+		return tx.Create(&Command{ID: run.ID, DeviceID: device.ID, Kind: kind, Payload: payload}).Error
 	})
 	if !report(c, err) {
 		c.JSON(202, run)

@@ -152,7 +152,10 @@ class MainActivity : ComponentActivity() {
         var address by remember { mutableStateOf("") }
         var code by remember { mutableStateOf("") }
         var name by remember { mutableStateOf(android.os.Build.MODEL) }
-        var dark by remember { mutableStateOf(false) }
+        val preferences = remember { getSharedPreferences("display", MODE_PRIVATE) }
+        var dark by remember { mutableStateOf(preferences.getBoolean("dark", false)) }
+        LaunchedEffect(dark) { preferences.edit().putBoolean("dark", dark).apply() }
+        var search by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val latest = history.firstOrNull { it.optString("status") == "running" } ?: history.firstOrNull()
         val running = history.any { it.optString("status") == "running" }
@@ -167,22 +170,41 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(paired) { if (paired) repository.enableForegroundConnection() }
         LaunchedEffect(running) { if (running) showLogs = true }
 
-        MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFA9CDAE)) else lightColorScheme(primary = Color(0xFF44654D), background = Color(0xFFFAF9F6))) {
-            Scaffold(topBar = { TopAppBar(title = { Text(if (page == 0) "AutoHub" else tabs[page]) }) }, bottomBar = {
+        MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFA9CDAE)) else lightColorScheme(primary = Color(0xFF176953), background = Color(0xFFFAF9F6))) {
+            Scaffold(topBar = { TopAppBar(title = { Text(if (page == 0) "AutoHub" else tabs[page]) }, actions = {
+                Text(if (online) "在线" else if (paired) "离线" else "未绑定", Modifier.padding(end = 18.dp),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }) }, bottomBar = {
                 NavigationBar {
                     tabs.forEachIndexed { index, title -> NavigationBarItem(selected = page == index, onClick = { page = index }, icon = { Icon(icons[index], null) }, label = { Text(title) }) }
                 }
             }) { padding ->
                 when (page) {
                     0 -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        item { Section("设备概览") { Text(android.os.Build.MODEL); Text(if (online) "已连接" else if (paired) "云端离线" else "未绑定") } }
-                        item { Section("资源") { Text("${installed.size} 个已安装插件"); installed.forEach { Text("${it.getString("name")} ${it.getString("version")}") } } }
-                        item { ControllerSettings(repository, paired, running) }
-                        item { Button(onClick = { page = 1 }, Modifier.fillMaxWidth()) { Text("进入任务") } }
+                        item { Section(android.os.Build.MODEL) {
+                            Text(if (online) "已连接" else if (paired) "云端离线" else "未绑定")
+                            Text(if (running) "任务执行中" else "设备待命", style = MaterialTheme.typography.headlineSmall)
+                            latest?.let {
+                                Text("最近运行 · " + runStatus(it.optString("status")))
+                                if (running) LinearProgressIndicator(progress = { it.optInt("progress") / 100f }, modifier = Modifier.fillMaxWidth())
+                                it.optJSONArray("events")?.objects()?.lastOrNull()?.let { event ->
+                                    Text(event.optString("message"), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { showLogs = false; page = 1 }) { Text("任务列表") }
+                                OutlinedButton(onClick = { showLogs = true; page = 1 }) { Text("运行日志") }
+                            }
+                        } }
                         if (notice.isNotBlank()) item { Text(notice, color = MaterialTheme.colorScheme.error) }
+                        item { ControllerSettings(repository, paired, running) }
+                        item { Section("资源") { Text("${installed.size} 个已安装插件"); installed.forEach { Text("${it.getString("name")} ${it.getString("version")}") } } }
+
                     }
                     1 -> Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Card(Modifier.fillMaxWidth().height(104.dp)) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(if (running) "测试应用正在执行" else "设备待命") } }
+                        Text(if (running) "任务执行中" else "共 ${tasks.size} 项任务 · 已选 ${selected.size} 项", style = MaterialTheme.typography.titleMedium)
+                        if (!showLogs) OutlinedTextField(value = search, onValueChange = { search = it },
+                            label = { Text("搜索任务或插件") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(!showLogs, { showLogs = false }, { Text("任务列表") })
                             FilterChip(showLogs, { showLogs = true }, { Text("运行日志") })
@@ -220,7 +242,7 @@ class MainActivity : ComponentActivity() {
                             }
                         } else LazyColumn(Modifier.weight(1f)) {
                             if (tasks.isEmpty()) item { Text("暂无已安装的插件任务") }
-                            items(tasks, key = { key(it) }) { task ->
+                            items(tasks.filter { it.optString("name").contains(search, true) || it.optString("pluginId").contains(search, true) }, key = { key(it) }) { task ->
                                 val id = key(task)
                                 ListItem(headlineContent = { Text(task.getString("name")) }, supportingContent = { Text("${task.getString("pluginId")} · 执行 ${config[id] ?: 1} 次") },
                                     leadingContent = { Checkbox(id in checked, { checked = if (it) checked + id else checked - id }, enabled = !running) },
@@ -237,9 +259,13 @@ class MainActivity : ComponentActivity() {
                         }, modifier = Modifier.fillMaxWidth(), enabled = running || selected.isNotEmpty()) { Text(if (running) "停止执行" else "开始执行（${selected.size}）") }
                     }
                     2 -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { Button(enabled = selected.isNotEmpty(), onClick = { addPlan = true }) { Text("为所选任务新增计划") } }
+                        item { Section("每日计划") {
+                            Text("已启用 " + plans.count { it.optBoolean("enabled") } + " 项，共 " + plans.size + " 项")
+                            Button(onClick = { if (selected.isEmpty()) { showLogs = false; page = 1 } else addPlan = true },
+                                modifier = Modifier.fillMaxWidth()) { Text(if (selected.isEmpty()) "选择任务" else "为所选任务新增计划") }
+                        } }
                         if (selected.isEmpty()) item { Text("先在任务页勾选计划要执行的任务。") }
-                        items(plans, key = { it.getString("id") }) { plan ->
+                        items(plans.sortedBy { it.optString("time") }, key = { it.getString("id") }) { plan ->
                             ListItem(headlineContent = { TextButton(onClick = { editingPlan = plan }) { Text(plan.getString("time")) } }, supportingContent = { Text("每天 · ${plan.getJSONArray("tasks").length()} 项任务") }, trailingContent = {
                                 Switch(plan.getBoolean("enabled"), onCheckedChange = { enabled -> scope.launch {
                                     val updated = JSONObject(plan.toString()).put("enabled", enabled)
@@ -249,6 +275,19 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     else -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item { Section("调试控制") {
+                            val enabled by repository.debugBar.enabled.collectAsState()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("运行时显示悬浮控制栏", Modifier.weight(1f))
+                                Switch(checked = enabled, enabled = !running, onCheckedChange = { value ->
+                                    if (value && !android.provider.Settings.canDrawOverlays(this@MainActivity)) {
+                                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            android.net.Uri.parse("package:$packageName")))
+                                    } else repository.debugBar.enable(value)
+                                })
+                            }
+                            Text("授权后请返回开启。调试任务首阶段暂停，普通任务正常运行。悬浮栏可能遮挡识别区域。")
+                        } }
                         item { Section("连接与托管") {
                             Text(if (online) "已连接" else if (paired) "等待重连" else "未绑定")
                             if (paired && !online) OutlinedButton(onClick = { repository.enableForegroundConnection() }) {

@@ -83,7 +83,7 @@ func importRecognition(fields map[string]json.RawMessage, node *WorkflowNode, de
 		if err := read("custom_recognition", &name); err != nil {
 			return nil, err
 		}
-		if name == widgetRecognition {
+		if name == widgetRecognition || name == widgetV2 {
 			selector, err := decodeWidgetSelector(fields["custom_recognition_param"], incomplete)
 			if err != nil {
 				return nil, err

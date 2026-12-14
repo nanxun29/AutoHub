@@ -145,6 +145,14 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	if err != nil {
 		return invalid(err.Error())
 	}
+	if w := n.WidgetSelector; !incomplete && n.Recognition == "AndroidWidget" && w != nil {
+		if w.Strategy == "exists" && n.Action != "DoNothing" {
+			return invalid("仅判断存在时请选择空操作")
+		}
+		if w.Strategy == "all" && ((n.Action != "Click" && n.Action != "LongPress") || len(n.Target) > 0 || len(n.Coordinates) > 0) {
+			return invalid("批量控件操作需使用识别位置点击或长按")
+		}
+	}
 	if err := validateRelativePositions(n); err != nil {
 		return invalid(err.Error())
 	}
@@ -382,6 +390,14 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	}
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {
 		return nil, err
+	}
+	for _, node := range graph.Nodes {
+		if usesWidgetV2(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetV2(*node.Loop.Condition) {
+			if err := write(widgetV2Marker, []byte(`{"version":2}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	for _, node := range graph.Nodes {
 		if usesWidgetRecognition(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetRecognition(*node.Loop.Condition) {

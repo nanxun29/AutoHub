@@ -115,13 +115,31 @@ class MaaService : IMaaService.Stub() {
             val contextSink = MaaEventSink { context, event, details, _ ->
                 if (event != null && details != null) {
                     if (context != null && usesCoordinates) runCatching { adaptive.remember(context, event, details) }
+                    val stage = when (event) {
+                        "Node.Recognition.Starting" -> "识别前"
+                        "Node.Action.Starting" -> "动作前"
+                        "Node.Action.Succeeded" -> "动作后"
+                        else -> null
+                    }
+                    if (stage != null && widget?.inBatch != true) runCatching {
+                        val id = org.json.JSONObject(details).optString("name").take(128)
+                        if (id.startsWith("__autohub_")) return@runCatching
+                        if (stage == "动作前" && widget?.isBatch(id) == true) return@runCatching
+                        val label = "$stage · $id"
+                        while (!synchronized(handles) { stopped } && intervention.holdStage(label)) {
+                            android.os.SystemClock.sleep(120)
+                        }
+                    }.onFailure { stop() }
                     runCatching { diagnostics.native(event, details) { local.failure } }
                 }
             }
             try {
+                val isolated = intervention.isolatedNode().orEmpty()
+                val startNodes = if (isolated.isEmpty()) listOf(entry) else isolateNode(root, isolated)
                 usesCoordinates = adaptive.prepare(root)
                 if (usesCoordinates) adaptive.register(resource)
                 widget?.register(resource)
+                widget?.prepareBatches(root, resource, intervention)
                 if (loopScreen.prepare()) loopScreen.register(resource)
                 if (File(root, INTERACTIVE_MARKER).isFile) interactive.register(maa, resource)
                 check(maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0) {
@@ -140,13 +158,20 @@ class MaaService : IMaaService.Stub() {
                 check(maa.MaaTaskerBindResource(tasker, resource).toInt() != 0 && maa.MaaTaskerBindController(tasker, controller).toInt() != 0) { "无法绑定 Maa 资源或控制器" }
                 check(maa.MaaTaskerAddContextSink(tasker, contextSink, null) > 0L) { "无法订阅 Maa 执行事件" }
                 diagnostics.stage("正在启动 Pipeline")
-                val task = synchronized(handles) {
-                    check(!stopped) { "任务已停止" }
-                    active = maa to tasker
-                    maa.MaaTaskerPostTask(tasker, entry, "{}")
-                }
-                check(task != 0L && maa.MaaTaskerWait(tasker, task) == SUCCEEDED) {
-                    "Maa Pipeline 执行失败或已停止"
+                for (startNode in startNodes) {
+                    while (true) {
+                        val task = synchronized(handles) {
+                            check(!stopped) { "任务已停止" }
+                            active = maa to tasker
+                            maa.MaaTaskerPostTask(tasker, startNode, "{}")
+                        }
+                        if (task != 0L && maa.MaaTaskerWait(tasker, task) == SUCCEEDED) break
+                        check(isolated.isNotEmpty() && startNode != isolated) { "Maa Pipeline 执行失败或已停止" }
+                        diagnostics.stage("上游识别失败「$startNode」，请调整页面后重试或停止")
+                        while (!synchronized(handles) { stopped } && intervention.holdStage("重试识别 · $startNode")) {
+                            android.os.SystemClock.sleep(120)
+                        }
+                    }
                 }
             } finally {
                 synchronized(handles) { active = null }
