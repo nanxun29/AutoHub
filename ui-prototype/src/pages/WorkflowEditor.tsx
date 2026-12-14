@@ -1,11 +1,11 @@
-import { AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, MenuFoldOutlined, MenuUnfoldOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
 import { history } from '@umijs/max';
 import {
-  Background, Controls, Handle, Position, ReactFlow, useUpdateNodeInternals,
+  Background, MiniMap, Panel, useReactFlow, useViewport, Handle, Position, ReactFlow, useUpdateNodeInternals,
   type Connection, type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Alert, App, Button, Card, Empty, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Tabs, Tag, Typography, Upload, theme } from 'antd';
+import { Alert, App, Button, Card, Dropdown, Empty, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { api, json, type Action, type Device, type Manifest } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
@@ -194,9 +194,10 @@ function InterventionFields({ action, value, update }: { action: ActionType; val
   </>;
 }
 
-function NodeForm({ step, nodes, images, models, devices, disabled, update, remove }: {
+function NodeForm({ step, nodes, images, models, devices, disabled, uploadTemplate, update, remove }: {
   step: Step; nodes: Step[]; images: Resource[]; models: WorkflowModel[]; disabled: boolean;
   devices: Device[];
+  uploadTemplate: (file: File) => Promise<void>;
   update: (delta: Partial<Step>) => void; remove: () => void;
 }) {
   const terminal = step.action === 'StopTask';
@@ -275,7 +276,7 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
           { value: 'match', label: condition.recognition === 'OCR' ? '等于' : '匹配' },
           { value: 'miss', label: condition.recognition === 'OCR' ? '不等于' : '不匹配', disabled: condition.recognition === 'AndroidWidget' },
         ]} onChange={(compare) => updateLoop({ compare })} /></Field>
-        <RecognitionFields spec={condition} update={(change) => updateLoop({ condition: { ...condition, ...change },
+        <RecognitionFields uploadTemplate={uploadTemplate} spec={condition} update={(change) => updateLoop({ condition: { ...condition, ...change },
           ...(change.recognition === 'AndroidWidget' ? { compare: 'match' } : {}) })}
           nodes={related} models={models} images={images.map(({ name }) => ({ value: name, label: name }))}
           loopCondition devices={devices} captureRegion={<Button onClick={() => setLoopCapture('recognition')}>截图框选</Button>} />
@@ -305,11 +306,13 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
 
   return <Form layout="vertical" component="div" disabled={disabled}>
     <Field label="节点名称"><Input aria-label="节点名称" maxLength={80} value={step.label} onChange={(event) => update({ label: event.target.value })} /></Field>
-    <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
-    <RecognitionFields spec={step} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
+    <details open><summary>识别配置</summary>
+    <RecognitionFields uploadTemplate={uploadTemplate} spec={step} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
       models={models} nodes={related} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
       relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)}
       clearRelativeRegion={() => clearPosition('roi')} />
+    </details>
+    <details open><summary>动作配置</summary>
     <Field label="动作"><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
       onChange={(action) => update({ action, coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
         intervention: action === 'WaitForOperator' || action === 'NotifyQR' ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined,
@@ -360,6 +363,8 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
     {step.action === 'InputText' && <Field label="要输入的文本">
       <Input.TextArea aria-label="要输入的文本" rows={3} value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
     </Field>}
+    </details>
+    <details><summary>连线配置</summary>
     {terminal ? (step.next || step.onError) && <Field label="终止节点">
       <Button onClick={() => update({ next: undefined, onError: undefined })}>清除出口连线</Button>
     </Field> : <>
@@ -384,8 +389,12 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
           onChange={(returnTo) => update({ returnTo })} />
       </Field>}
       <Field label="异常"><Select aria-label="异常" placeholder="选择节点" allowClear options={destinations} value={step.onError} onChange={(onError) => update({ onError })} /></Field>
-      <Field label="后继识别超时（毫秒）"><InputNumber aria-label="后继识别超时" placeholder="默认 20000" min={0} max={120000} precision={0} value={step.timeout ?? null} onChange={(timeout) => update({ timeout: timeout ?? undefined })} /></Field>
     </>}
+    </details>
+    <details><summary>高级设置</summary>
+      <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
+      {!terminal && <Field label="后继识别超时（毫秒）"><InputNumber aria-label="后继识别超时" placeholder="默认 20000" min={0} max={120000} precision={0} value={step.timeout ?? null} onChange={(timeout) => update({ timeout: timeout ?? undefined })} /></Field>}
+    </details>
     <Popconfirm title="删除此节点？" description="相关连线和任务入口也会清除。" onConfirm={remove}>
       <Button danger icon={<DeleteOutlined />}>删除节点</Button>
     </Popconfirm>
@@ -395,47 +404,82 @@ function NodeForm({ step, nodes, images, models, devices, disabled, update, remo
   </Form>;
 }
 
+function ZoomBar() {
+  const { zoom } = useViewport();
+  const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
+  return <Panel position="bottom-left" className="workflow-floating workflow-zoom">
+    <Button type="text" aria-label="缩小" icon={<MinusOutlined />} onClick={() => void zoomOut()} />
+    <Button type="text" title="恢复原始比例" onClick={() => void zoomTo(1)}>{Math.round(zoom * 100)}%</Button>
+    <Button type="text" aria-label="放大" icon={<PlusOutlined />} onClick={() => void zoomIn()} />
+    <Button type="text" aria-label="适应画布" title="适应画布 (F)" icon={<AimOutlined />}
+      onClick={() => void fitView({ maxZoom: 1, padding: 0.18 })} />
+  </Panel>;
+}
+
+const sideTools = [
+  { key: 'settings', name: '插件信息', icon: <SettingOutlined /> },
+  { key: 'tasks', name: '任务', icon: <UnorderedListOutlined /> },
+  { key: 'resources', name: '资源', icon: <PictureOutlined /> },
+] as const;
+
+function clampWidth(width: number) {
+  return Math.max(280, Math.min(540, width));
+}
+
 export default function WorkflowEditor({ id, devices }: { id: string; devices: Device[] }) {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const [draft, setDraft] = useState<Draft | undefined>(() => id ? undefined : initialDraft());
-  const [selected, setSelected] = useState<string | undefined>(id ? undefined : 'Start');
+  const [selected, setSelected] = useState<string>();
   const [error, setError] = useState('');
-  const [tab, setTab] = useState('settings');
+  const [tab, setTab] = useState<typeof sideTools[number]['key']>();
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [jsonDirty, setJSONDirty] = useState(false);
   const [mode, setMode] = useState<'canvas' | 'json'>('canvas');
   const [jsonOpened, setJSONOpened] = useState(false);
   const [selectedEdge, setSelectedEdge] = useState<string>();
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      const value = JSON.parse(localStorage.getItem('autohub.workflow.panels') ?? '{}');
-      return { plugin: value?.plugin === true, node: value?.node === true };
-    } catch {
-      return { plugin: false, node: false };
-    }
+  const [focus, setFocus] = useState(false);
+  const [panelWidth, setPanelWidth] = useState(() => {
+    try { return clampWidth(Number(localStorage.getItem('autohub.workflow.width')) || 320); }
+    catch { return 320; }
   });
+  useEffect(() => {
+    try { localStorage.setItem('autohub.workflow.width', String(panelWidth)); } catch {}
+  }, [panelWidth]);
+  const [sizes, setSizes] = useState(() => new Map<string, CanvasNode['measured']>());
+  const undo = useRef<WorkflowGraph[]>([]);
+  const redo = useRef<WorkflowGraph[]>([]);
+  const [clipboard, setClipboard] = useState<Step>();
+  const [menuPoint, setMenuPoint] = useState<CanvasNode['position']>();
   const [dragPositions, setDragPositions] = useState<Map<string, CanvasNode['position']>>(() => new Map());
   const locked = busy || jsonDirty;
   const unsaved = dirty || jsonDirty;
   const canvas = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasLink> | null>(null);
   const fitInitially = useRef(true);
+  const dragging = useRef(false);
   const reconnect = useRef(updateLink);
   reconnect.current = updateLink;
 
-  function togglePanel(panel: keyof typeof collapsed) {
-    const next = { ...collapsed, [panel]: !collapsed[panel] };
-    setCollapsed(next);
-    try { localStorage.setItem('autohub.workflow.panels', JSON.stringify(next)); } catch {}
+  function openPanel(next: typeof tab) {
+    setMode('canvas');
+    setFocus(false);
+    setTab(next);
+    if (next && window.innerWidth < 900) setSelected(undefined);
+  }
+
+  function selectNode(nodeId: string) {
+    setSelected(nodeId);
+    setSelectedEdge(undefined);
+    if (window.innerWidth < 900) setTab(undefined);
   }
 
   useEffect(() => {
     if (!id) return;
     let active = true;
     api<Draft>(workflowPath(id)).then((value) => {
-      if (active) { setDraft(value); setSelected(value.nodes[0]?.id); }
+      if (active) setDraft(value);
     }).catch((err: Error) => { if (active) setError(err.message); });
     return () => { active = false; };
   }, [id]);
@@ -448,7 +492,10 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
   }, [unsaved]);
 
   function edit(update: (current: Draft) => Draft) {
-    if (locked) return;
+    if (locked || !draft) return;
+    undo.current.push({ manifest: draft.manifest, nodes: draft.nodes });
+    if (undo.current.length > 60) undo.current.shift();
+    redo.current = [];
     setDraft((current) => current ? update(current) : current);
     setDirty(true);
   }
@@ -459,8 +506,8 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
   const baseCanvasNodes = useMemo<CanvasNode[]>(() => (draft?.nodes ?? []).map((step) => ({
     id: step.id, type: 'workflowStep', data: { step, entry: !!draft?.manifest.tasks.some((task) => task.entry === step.id) },
     position: { x: step.x, y: step.y }, selected: selected === step.id,
-    ariaLabel: nodeName(step),
-  })), [draft?.nodes, draft?.manifest.tasks, selected]);
+    measured: sizes.get(step.id), ariaLabel: nodeName(step),
+  })), [draft?.nodes, draft?.manifest.tasks, selected, sizes]);
   const canvasNodes = useMemo(() => dragPositions.size ? baseCanvasNodes.map((node) => {
     const position = dragPositions.get(node.id);
     return position ? { ...node, position, dragging: true } : node;
@@ -489,6 +536,17 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
     ];
   }), [draft?.nodes, locked, selectedEdge]);
   const moveNodes: OnNodesChange<CanvasNode> = (changes) => {
+    // React Flow hides controlled nodes until they have measured dimensions.
+    const dimensions = changes.flatMap(c => c.type === 'dimensions' && c.dimensions ? [[c.id, c.dimensions] as const] : []);
+    if (dimensions.length) setSizes(previous => {
+      const next = new Map(previous);
+      for (const [id, size] of dimensions) {
+        const last = previous.get(id);
+        if (last?.width !== size.width || last?.height !== size.height) next.set(id, size);
+      }
+      if (dimensions.every(([id]) => next.get(id) === previous.get(id))) return previous;
+      return next;
+    });
     if (locked) return;
     const positions = changes.flatMap((change) => change.type === 'position' && change.position
       ? [{ id: change.id, position: change.position, dragging: change.dragging }] : []);
@@ -562,29 +620,35 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
       manifest: { ...current.manifest, tasks: current.manifest.tasks.map((task) => task.entry === stepId ? { ...task, entry: '' } : task) },
     }));
     setSelected(undefined);
+    setSelectedEdge(undefined);
   }
 
-  function addStep(loop = false) {
+  function addStep(loop = false, at?: CanvasNode['position'], copy?: Step) {
     if (!draft) return;
     const stepId = `step_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
     const viewport = flow.current?.getViewport() ?? { x: 0, y: 0, zoom: 1 };
-    const left = (24 - viewport.x) / viewport.zoom;
+    const inset = focus ? 24 : tab && window.innerWidth >= 900 ? 390 : 84;
+    const left = (inset - viewport.x) / viewport.zoom;
     const top = (24 - viewport.y) / viewport.zoom;
     const width = (canvas.current?.clientWidth ?? 420) / viewport.zoom;
-    const columns = Math.max(1, Math.floor((width - 48) / 246));
+    const columns = Math.max(1, Math.floor((width - (inset + (focus ? 24 : panelWidth + 24)) / viewport.zoom) / 246));
     let position = { x: left, y: top };
-    for (let slot = 0; ; slot += 1) {
+    for (let slot = 0; !at; slot += 1) {
       position = { x: left + (slot % columns) * 246, y: top + Math.floor(slot / columns) * 166 };
       if (!draft.nodes.some((node) => Math.abs(node.x - position.x) < 235 && Math.abs(node.y - position.y) < 154)) break;
     }
-    const belowCanvas = position.y * viewport.zoom + viewport.y + 148 * viewport.zoom > (canvas.current?.clientHeight ?? 440);
+    if (at) position = at;
+    const belowCanvas = !at && position.y * viewport.zoom + viewport.y + 148 * viewport.zoom > (canvas.current?.clientHeight ?? 440);
     const nextViewport = belowCanvas ? { ...viewport, y: 72 - position.y * viewport.zoom } : draft.viewport;
     edit((current) => ({ ...current, viewport: nextViewport, nodes: [...current.nodes,
+      copy ? { ...structuredClone(copy), id: stepId, label: nodeName(copy) + ' 副本', ...position,
+        next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined,
+        loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
       { id: stepId, label: loop ? '循环' : '新节点', recognition: 'DirectHit', action: 'DoNothing',
         ...(loop ? { loop: { mode: 'count' as const, limit: 3 } } : {}), ...position }],
     }));
     if (belowCanvas && nextViewport) void flow.current?.setViewport(nextViewport);
-    setSelected(stepId);
+    selectNode(stepId);
   }
 
   function updateTask(index: number, delta: Partial<Action>) {
@@ -597,10 +661,14 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
     const { manifest, nodes, revision } = draft;
     const viewport = flow.current?.getViewport() ?? draft.viewport;
     const pluginId = manifest.id.trim();
-    if (!pluginId) throw new Error('请填写插件标识');
+    if (!pluginId || !manifest.name.trim()) {
+      openPanel('settings');
+      throw new Error('请填写插件标识和名称');
+    }
     const saved = await api<Draft>(workflowPath(pluginId), json('PUT', {
       manifest: { ...manifest, id: pluginId, name: manifest.name.trim(), version: manifest.version.trim() }, nodes, revision, viewport,
     }));
+    if (!draft.revision) { undo.current = []; redo.current = []; }
     setDraft(saved);
     setDirty(false);
     // Keep the current canvas on the first save while making browser refresh reopen this draft.
@@ -617,26 +685,119 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
     finally { setBusy(false); }
   }
 
-  async function mutateResource(name: string, file?: File, kind?: ModelKind) {
-    if (locked) return;
-    await run(async () => {
-      const current = await save();
-      const endpoint = kind
-        ? `${workflowPath(current.manifest.id)}/models?kind=${kind}&name=${encodeURIComponent(name)}`
-        : imagePath(current.manifest.id, name);
-      const revised = await api<Draft>(`${endpoint}&revision=${current.revision}`, {
-        method: file ? 'POST' : 'DELETE', body: file,
-      });
-      setDraft(revised);
-      void message.success(file ? '资源已上传' : '资源已删除');
+  async function changeResource(name: string, file?: File, kind?: ModelKind) {
+    const current = await save();
+    const endpoint = kind
+      ? `${workflowPath(current.manifest.id)}/models?kind=${kind}&name=${encodeURIComponent(name)}`
+      : imagePath(current.manifest.id, name);
+    const revised = await api<Draft>(`${endpoint}&revision=${current.revision}`, {
+      method: file ? 'POST' : 'DELETE', body: file,
     });
+    undo.current = [];
+    redo.current = [];
+    setDraft(revised);
+    void message.success(file ? '资源已上传' : '资源已删除');
   }
 
-  if (!draft) return error ? <Alert type="error" showIcon title={error} /> : <Spin />;
+  function mutateResource(name: string, file?: File, kind?: ModelKind) {
+    if (!locked) return run(() => changeResource(name, file, kind));
+  }
+
+  async function uploadTemplate(file: File) {
+    if (locked) throw new Error('请等待当前操作完成');
+    setBusy(true);
+    try { await changeResource(file.name, file); }
+    finally { setBusy(false); }
+  }
+
+  const step = draft?.nodes.find(({ id }) => id === selected);
+  const edge = edges.find(item => item.id === selectedEdge);
+
+  // Keep the selected node clear of floating panels without moving the viewport during a drag.
+  useEffect(() => {
+    if (!selected || focus || mode !== 'canvas' || dragPositions.size || dragging.current) return;
+    const instance = flow.current;
+    if (!instance || !canvas.current) return;
+    const node = canvasNodes.find(item => item.id === selected);
+    if (!node) return;
+    const viewport = instance.getViewport();
+    const left = tab ? 388 : 76;
+    const right = canvas.current.clientWidth - panelWidth - 32;
+    const width = (node.measured?.width ?? 242) * viewport.zoom;
+    if (right - left < width) return;
+    const x = node.position.x * viewport.zoom + viewport.x;
+    const offset = Math.max(left, Math.min(right - width, x)) - x;
+    if (Math.abs(offset) > 1) void instance.setViewport({ ...viewport, x: viewport.x + offset });
+  }, [selected, tab, mode, focus, panelWidth]);
+
+  function restore(back: boolean) {
+    const graph = (back ? undo : redo).current.pop();
+    if (!draft || !graph) return;
+    (back ? redo : undo).current.push({ manifest: draft.manifest, nodes: draft.nodes });
+    setDraft({ ...draft, ...graph });
+    setSelectedEdge(undefined);
+    if (!graph.nodes.some(n => n.id === selected)) setSelected(undefined);
+    setDirty(true);
+  }
+
+  function command(key: string, at?: CanvasNode['position']) {
+    if (locked || !draft || mode !== 'canvas' || dragPositions.size) return;
+    switch (key) {
+      case 'save': void run(async () => { await save(); void message.success('草稿已保存'); }); break;
+      case 'undo': restore(true); break;
+      case 'redo': restore(false); break;
+      case 'node': addStep(false, at); break;
+      case 'loop': addStep(true, at); break;
+      case 'copy': if (step) setClipboard(step); break;
+      case 'paste': if (clipboard) addStep(false, at, clipboard); break;
+      case 'duplicate': if (step) addStep(false, undefined, step); break;
+      case 'delete': if (edge) disconnect(edge); else if (step) removeStep(step.id); break;
+      case 'fit': void flow.current?.fitView({ maxZoom: 1, padding: 0.18 }); break;
+      case 'clear': setTab(undefined); setSelected(undefined); setSelectedEdge(undefined); break;
+    }
+  }
+
+  useEffect(() => {
+    function keydown(event: KeyboardEvent) {
+      if (mode !== 'canvas' || locked || event.defaultPrevented || event.isComposing || event.altKey ||
+          document.querySelector('.ant-modal-wrap:not([style*="display: none"]), .ant-popover:not(.ant-popover-hidden)')) return;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],.ant-select,.cm-editor');
+      if (editing && !(mod && key === 's')) return;
+      if (key === 'tab' && !event.shiftKey && !mod && event.target instanceof Element &&
+          (event.target === document.body || event.target.closest('.workflow-canvas'))) {
+        event.preventDefault();
+        if (!event.repeat) setFocus(value => !value);
+        return;
+      }
+      const keys: Record<string, string> = mod
+        ? { s: 'save', z: event.shiftKey ? 'redo' : 'undo', y: 'redo', d: 'duplicate', c: 'copy', v: 'paste' }
+        : { delete: 'delete', backspace: 'delete', escape: 'clear', f: 'fit', n: 'node' };
+      if ((key === 'c' && !step) || (key === 'v' && !clipboard)) return;
+      if (!keys[key] || (mod && key === 'c' && window.getSelection()?.toString())) return;
+      event.preventDefault();
+      if (!event.repeat) command(keys[key]);
+    }
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  });
+
+  if (!draft) return <Flex vertical align="center" gap="middle" style={{ padding: 32 }}>
+    {error ? <Alert type="error" showIcon title={error} /> : <Spin />}
+    <Button onClick={() => history.push('/plugins')}>返回插件中心</Button>
+  </Flex>;
   const { manifest, images } = draft;
   const models = draft.models ?? [];
-  const step = draft.nodes.find(({ id: stepId }) => stepId === selected);
-  const edge = edges.find((item) => item.id === selectedEdge);
+  const menu = [
+    { key: 'node', label: '添加节点　N' }, { key: 'loop', label: '添加循环' },
+    ...(step ? [{ key: 'copy', label: '复制　Ctrl+C' }, { key: 'duplicate', label: '创建副本　Ctrl+D' }] : []),
+    { key: 'paste', label: '粘贴　Ctrl+V', disabled: !clipboard },
+    ...(edge || step ? [{ key: 'delete', label: (edge ? '断开连线' : '删除节点') + '　Del', danger: true }] : []),
+    { key: 'undo', label: '撤销　Ctrl+Z', disabled: !undo.current.length },
+    { key: 'redo', label: '重做　Ctrl+Shift+Z', disabled: !redo.current.length },
+    { key: 'fit', label: '适应画布　F' }, { key: 'save', label: '保存草稿　Ctrl+S' },
+  ];
   const lookupNode = (id: string) => draft.nodes.find((node) => node.id === id);
   const nodeOptions = draft.nodes.map((node) => ({ value: node.id, label: nodeName(node) }));
   const settings = <Form layout="vertical" component="div" disabled={locked}>
@@ -658,7 +819,7 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
   </Flex>;
   const resourceActions = (name: string, references: Step[], kind?: ModelKind) => references.length > 0
     ? <Typography.Paragraph type="secondary" className="workflow-resource-refs">
-      引用节点 {references.map((node) => <Button key={node.id} size="small" type="link" onClick={() => setSelected(node.id)}>{nodeName(node)}</Button>)}
+      引用节点 {references.map((node) => <Button key={node.id} size="small" type="link" onClick={() => { selectNode(node.id); }}>{nodeName(node)}</Button>)}
     </Typography.Paragraph> : <Popconfirm title={`删除 ${name}？`} onConfirm={() => mutateResource(name, undefined, kind)}>
       <Button size="small" danger type="link" disabled={locked}>删除</Button>
     </Popconfirm>;
@@ -692,25 +853,41 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
     })}
   </Flex>;
 
-  return <Flex vertical gap="middle" className="workflow-editor"
+  const showNode = mode === 'canvas' && !focus && !!step;
+  const showTools = mode === 'canvas' && !focus;
+  return <Flex vertical className="workflow-editor"
     data-theme={token.colorBgBase === '#000' ? 'dark' : 'light'}
     style={{
+      '--workflow-width': `${panelWidth}px`, '--workflow-text': token.colorText,
+      '--workflow-base': token.colorBgLayout,
       '--workflow-border': token.colorBorder, '--workflow-surface': token.colorBgContainer,
       '--workflow-primary': token.colorPrimary, '--workflow-error': token.colorError,
       '--workflow-muted': token.colorTextSecondary,
     } as React.CSSProperties}>
-    <Flex justify="space-between" align="center" gap="small" wrap>
-      <Space wrap><Button onClick={() => {
+    <header className="workflow-header">
+      <Button type="text" title="返回插件中心" aria-label="返回插件中心" icon={<ArrowLeftOutlined />} onClick={() => {
         if (!unsaved || window.confirm('离开编辑器？尚有未保存的更改。')) history.push('/plugins');
-      }}>返回插件中心</Button><Typography.Text strong>{manifest.name}</Typography.Text>{dirty && <Typography.Text type="secondary">未保存</Typography.Text>}</Space>
-      <Space wrap>
-        <Segmented<'canvas' | 'json'> value={mode} options={[
-          { value: 'canvas', label: <><span className="workflow-mode-wide">节点属性</span><span className="workflow-mode-narrow">画布</span></> },
-          { value: 'json', label: 'JSON' },
-        ]} onChange={(value) => {
+      }} />
+      <button className="workflow-name" title="编辑插件信息" onClick={() => {
+        openPanel('settings');
+      }}>{manifest.name || '未命名插件'}</button>
+      <Typography.Text type="secondary" className="workflow-version">{manifest.version}</Typography.Text>
+      {unsaved && <span className="workflow-unsaved" title="未保存"><span>未保存</span></span>}
+      <span style={{ flex: 1 }} />
+      {mode === 'canvas' && <>
+        <Button type="text" aria-label="撤销" title="撤销 (Ctrl+Z)" icon={<UndoOutlined />} disabled={locked || !undo.current.length} onClick={() => command('undo')} />
+        <Button type="text" aria-label="重做" title="重做 (Ctrl+Shift+Z)" icon={<RedoOutlined />} disabled={locked || !redo.current.length} onClick={() => command('redo')} />
+        <Button type="text" aria-label={focus ? '退出专注模式' : '专注模式'} title="专注模式 (Tab)"
+          icon={focus ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={() => {
+            setFocus(!focus); canvas.current?.focus();
+          }} />
+      </>}
+      <Segmented<'canvas' | 'json'> value={mode} options={[{ value: 'canvas', label: '画布' }, { value: 'json', label: 'JSON' }]}
+        onChange={(value) => {
           setMode(value);
           if (value === 'json') setJSONOpened(true);
         }} />
+      <Space size="small">
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
         <Button disabled={locked} onClick={() => void run(async () => {
           const current = await save();
@@ -723,45 +900,58 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
           void message.success(`版本 ${current.manifest.version} 已发布`);
         })}><Button type="primary" disabled={locked}>发布</Button></Popconfirm>
       </Space>
-    </Flex>
-    {error && <Alert type="error" showIcon title={error} />}
+    </header>
+    {error && <Alert type="error" showIcon title={error} closable onClose={() => setError('')} />}
     {jsonDirty && <Alert type="info" showIcon title="应用或放弃 JSON 改动后，可继续编辑画布、保存和发布。" />}
-    <Flex gap="small" wrap>
-      <Button size="small" icon={collapsed.plugin ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-        aria-expanded={!collapsed.plugin} aria-controls="workflow-plugin-panel" onClick={() => togglePanel('plugin')}>
-        {collapsed.plugin ? '展开插件信息' : '收起插件信息'}
-      </Button>
-      {mode === 'canvas' && <Button size="small" icon={collapsed.node ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-        aria-expanded={!collapsed.node} aria-controls="workflow-node-panel" onClick={() => togglePanel('node')}>
-        {collapsed.node ? '展开节点属性' : '收起节点属性'}
-      </Button>}
-    </Flex>
-    <div className={`workflow-grid${mode === 'json' ? ' workflow-grid-json' : ''}${collapsed.plugin ? ' workflow-plugin-collapsed' : ''}${collapsed.node && mode === 'canvas' ? ' workflow-node-collapsed' : ''}`} aria-busy={busy}>
-      <Card size="small" id="workflow-plugin-panel" className="workflow-sidebar" hidden={collapsed.plugin}>
-        <Tabs activeKey={tab} onChange={setTab} items={[
-          { key: 'settings', label: '插件信息', children: settings },
-          { key: 'tasks', label: '任务', children: tasks },
-          { key: 'resources', label: '资源', children: resources },
-        ]} />
-      </Card>
-      <Card size="small" title="流程画布" className="workflow-canvas-card"
-        extra={<Space wrap>
-          <Button size="small" icon={<PlusOutlined />} disabled={locked} onClick={() => addStep()}>添加节点</Button>
-          <Button size="small" icon={<ReloadOutlined />} disabled={locked} onClick={() => addStep(true)}>添加循环</Button>
-        </Space>}>
-        <Flex gap="small" align="center" wrap className="workflow-canvas-tools">
-          {edge ? <>
-            <Typography.Text type="secondary">拖动连线末端可改接</Typography.Text>
-            <Button size="small" disabled={locked} onClick={() => disconnect(edge)}>断开连线</Button>
-          </> : <Typography.Text type="secondary">从节点右侧圆点拖到目标节点左侧</Typography.Text>}
-        </Flex>
-        <div className="workflow-canvas" ref={canvas}>
+    <div className="workflow-stage" aria-busy={busy}>
+      {showTools && <nav className="workflow-floating workflow-rail" aria-label="画布工具">
+        {sideTools.map(tool => <Tooltip key={tool.key} title={tab === tool.key ? null : tool.name} placement="right">
+          <Button type={tab === tool.key ? 'primary' : 'text'} aria-label={tool.name} aria-expanded={tab === tool.key}
+            icon={tool.icon} onClick={() => {
+              openPanel(tab === tool.key ? undefined : tool.key);
+            }} />
+        </Tooltip>)}
+        <hr />
+        <Tooltip title="添加节点 (N)" placement="right"><Button type="text" icon={<PlusOutlined />} aria-label="添加节点" disabled={locked} onClick={() => addStep()} /></Tooltip>
+        <Tooltip title="添加循环" placement="right"><Button type="text" icon={<ReloadOutlined />} aria-label="添加循环" disabled={locked} onClick={() => addStep(true)} /></Tooltip>
+        <hr />
+        <Popover trigger="click" placement="right" title="画布操作" content={<Flex vertical gap={6}>
+          <span>双击空白添加节点，拖动圆点连线</span>
+          <span>右键打开菜单，空格 + 拖动平移</span>
+          <span>Tab 专注模式 · F 适应画布 · Esc 取消选择</span>
+          <span>Ctrl + C / V 复制粘贴 · Ctrl + D 创建副本</span>
+          <span>Ctrl + Z 撤销 · Ctrl + Shift + Z 重做</span>
+          <span>Delete 删除 · Ctrl + S 保存</span>
+        </Flex>}><Button type="text" icon={<QuestionCircleOutlined />} aria-label="快捷键帮助" /></Popover>
+      </nav>}
+      {showTools && tab && <Card size="small" id="workflow-plugin-panel" className="workflow-sidebar"
+        title={sideTools.find(tool => tool.key === tab)?.name}
+        extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起插件信息" onClick={() => setTab(undefined)} />}>
+        {({ settings, tasks, resources })[tab]}
+      </Card>}
+      {showTools && edge && <div className="workflow-floating workflow-edge-actions">
+        <Button danger type="text" size="small" disabled={locked} onClick={() => disconnect(edge)}>断开连线</Button>
+      </div>}
+        <Dropdown trigger={['contextMenu']} disabled={locked} menu={{ items: menu, onClick: ({ key }) => command(key, menuPoint) }}>
+        <div className="workflow-canvas" ref={canvas} tabIndex={-1} hidden={mode !== 'canvas'}
+          onDoubleClick={event => {
+            if (!locked && event.target instanceof Element && event.target.classList.contains('react-flow__pane')) {
+              addStep(false, flow.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+            }
+          }} onContextMenuCapture={event => {
+          setMenuPoint(flow.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+        }}>
           <ReactFlow<CanvasNode, CanvasLink>
             nodes={canvasNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={workflowEdgeTypes}
             onNodesChange={moveNodes} onInit={(instance) => { flow.current = instance; fitInitially.current = false; }}
-            onNodeClick={(_, node) => { setSelected(node.id); setSelectedEdge(undefined); }}
-            onPaneClick={() => { setSelected(undefined); setSelectedEdge(undefined); }}
-            onEdgeClick={(_, selectedLink) => setSelectedEdge(selectedLink.id)}
+            onNodeContextMenu={(_, node) => { selectNode(node.id); }}
+            onEdgeContextMenu={(_, link) => { setSelected(undefined); setSelectedEdge(link.id); }}
+            onPaneContextMenu={() => { setSelected(undefined); setSelectedEdge(undefined); }}
+            onNodeDragStart={(_, node) => { dragging.current = true; selectNode(node.id); }}
+            onNodeDragStop={() => { dragging.current = false; }}
+            onNodeClick={(_, node) => selectNode(node.id)}
+            onPaneClick={() => { setSelected(undefined); setSelectedEdge(undefined); setTab(undefined); canvas.current?.focus(); }}
+            onEdgeClick={(_, link) => { setSelected(undefined); setSelectedEdge(link.id); }}
             onEdgesChange={(changes) => {
               const selection = changes.find((change) => change.type === 'select' && change.selected);
               if (selection?.type === 'select') setSelectedEdge(selection.id);
@@ -774,21 +964,38 @@ export default function WorkflowEditor({ id, devices }: { id: string; devices: D
             }}
             fitView={fitInitially.current && !draft.viewport} defaultViewport={draft.viewport} minZoom={0.1} maxZoom={2}
             fitViewOptions={{ maxZoom: 1, padding: 0.18 }} nodesDraggable={!locked} nodesConnectable={!locked}
-            deleteKeyCode={null} edgesReconnectable={false} proOptions={{ hideAttribution: true }}>
-            <Background />
-            <Controls showInteractive={false} />
+            zoomOnDoubleClick={false} panActivationKeyCode="Space" deleteKeyCode={null} edgesReconnectable={false} proOptions={{ hideAttribution: true }}>
+            <Background gap={20} size={1.2} color={token.colorBorder} />
+            {showTools && <ZoomBar />}
+            {showTools && !showNode && draft.nodes.length > 1 && <MiniMap pannable zoomable nodeColor={token.colorPrimary}
+              maskColor={token.colorFillSecondary} style={{ width: 152, height: 96, background: token.colorBgContainer }} />}
           </ReactFlow>
         </div>
-      </Card>
-      <Card size="small" id="workflow-node-panel" title="节点属性" className="workflow-sidebar workflow-node-sidebar" hidden={mode !== 'canvas' || collapsed.node}>
-        {step ? <fieldset disabled={locked} className="workflow-fields">
-          <NodeForm key={step.id} step={step} images={images} models={models} nodes={draft.nodes} devices={devices} disabled={locked}
+        </Dropdown>
+      {showNode && step && <Card key={step.id} size="small" id="workflow-node-panel" title={step.loop ? '循环属性' : '节点属性'}
+        extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => setSelected(undefined)} />}
+        className="workflow-sidebar workflow-node-sidebar">
+        <div role="separator" aria-label="调整属性面板宽度" aria-orientation="vertical" aria-valuemin={280} aria-valuemax={540}
+          aria-valuenow={panelWidth} tabIndex={0} className="workflow-resizer"
+          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={e => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) setPanelWidth(clampWidth(window.innerWidth - e.clientX - 16));
+          }}
+          onKeyDown={e => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault();
+              setPanelWidth(clampWidth(panelWidth + (e.key === 'ArrowLeft' ? 16 : -16)));
+            }
+          }} />
+        <fieldset disabled={locked} className="workflow-fields">
+          <NodeForm uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={draft.nodes} devices={devices} disabled={locked}
             update={(delta) => updateStep(step.id, delta)} remove={() => removeStep(step.id)} />
-        </fieldset> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择画布节点" />}
-      </Card>
-      {jsonOpened && jsonGraph && jsonExportKey && <Card size="small" title="JSON" className="workflow-json-card" hidden={mode !== 'json'}>
+        </fieldset>
+      </Card>}
+      {jsonOpened && jsonGraph && jsonExportKey && <Card size="small" className="workflow-json-card" hidden={mode !== 'json'}>
         <WorkflowJSON graph={jsonGraph} exportKey={jsonExportKey} visible={mode === 'json'} locked={draft.revision > 0} dirty={jsonDirty} disabled={busy}
           onDirty={setJSONDirty} onApply={(updated) => {
+            undo.current = []; redo.current = [];
             setDraft((current) => current && ({ ...current, ...updated }));
             setSelected((current) => updated.nodes.some((node) => node.id === current) ? current : updated.nodes[0]?.id);
             setSelectedEdge(undefined);

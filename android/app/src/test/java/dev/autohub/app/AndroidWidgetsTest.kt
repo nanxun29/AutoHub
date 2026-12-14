@@ -5,6 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AndroidWidgetsTest {
+    @Test fun containerRequiresBothPackageAndClass() {
+        check(!validWidgetSelector(mapOf("className" to "View")))
+        check(!validWidgetSelector(mapOf("packageName" to "dev.example")))
+        check(validWidgetSelector(mapOf("className" to "View", "packageName" to "dev.example")))
+        check(validWidgetSelector(mapOf("text" to "登录")))
+    }
+
     @Test fun identicalResourceIdsRequireExactTextOrRegion() {
         val display = ScreenGeometry(1080, 2400, 0)
         val image = CoordinateFrame(720, 1600)

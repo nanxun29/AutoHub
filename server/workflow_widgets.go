@@ -22,7 +22,8 @@ type WidgetSelector struct {
 }
 
 func (w WidgetSelector) identifiesWidget() bool {
-	return strings.TrimSpace(w.ResourceID) != "" || strings.TrimSpace(w.Text) != "" || strings.TrimSpace(w.Description) != ""
+	return strings.TrimSpace(w.ResourceID) != "" || strings.TrimSpace(w.Text) != "" || strings.TrimSpace(w.Description) != "" ||
+		(strings.TrimSpace(w.Class) != "" && strings.TrimSpace(w.Package) != "")
 }
 
 func (w WidgetSelector) validate(incomplete bool) error {
@@ -32,7 +33,7 @@ func (w WidgetSelector) validate(incomplete bool) error {
 		}
 	}
 	if !incomplete && !w.identifiesWidget() {
-		return fmt.Errorf("请填写控件的资源 ID、文本或内容描述")
+		return fmt.Errorf("请填写控件的资源 ID、文本、内容描述或包名与类名组合")
 	}
 	return nil
 }

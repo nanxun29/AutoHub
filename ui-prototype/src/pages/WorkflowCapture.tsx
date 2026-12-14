@@ -33,8 +33,9 @@ export function describeCoordinates(point: RelativePosition, anchors: Choice[]) 
   return `${base} · ${point.values.map((value) => `${Number((value * 100).toFixed(1))}%`).join(' / ')}`;
 }
 
-export function WorkflowCapture({ kind, devices, anchors, close, apply, fixedMode }: {
-  kind: CaptureKind; devices: Device[]; anchors: Choice[]; close: () => void; apply: (selections: CoordinateSelection[]) => void;
+export function WorkflowCapture({ kind, devices, anchors, close, apply, fixedMode, uploadTemplate }: {
+  kind: CaptureKind; devices: Device[]; anchors: Choice[]; close: () => void; apply?: (selections: CoordinateSelection[]) => void;
+  uploadTemplate?: (file: File) => Promise<void>;
   fixedMode?: 'pixel' | 'screen';
 }) {
   const [mode, setMode] = useState<Mode>(fixedMode ?? 'pixel');
@@ -144,14 +145,43 @@ export function WorkflowCapture({ kind, devices, anchors, close, apply, fixedMod
   const clue = drawingReference ? '在截图上框出参照节点预期命中的范围' :
     kind === 'point' ? '单击截图取点' : kind === 'swipe' ? '从起点拖到终点' : '拖出识别区域';
   const preview = gesture ?? mark;
-  return <Modal title="截图取点" open width={850} style={{ top: 24 }} onCancel={close} okText="回填坐标" cancelText="取消"
-    okButtonProps={{ disabled: !chosen || busy }} onOk={() => { if (chosen) apply(chosen); }}>
+  async function confirm() {
+    if (!chosen || !frame || busy) return;
+    if (!uploadTemplate) return apply?.(chosen);
+    if (!Array.isArray(chosen[0])) return;
+    setBusy(true);
+    setError('');
+    try {
+      const [x, y, width, height] = chosen[0];
+      const image = new Image();
+      image.src = frame.url;
+      await image.decode();
+      // Use the same short-side 720 coordinate frame as the recognition pipeline.
+      const scale = Math.min(frame.width, frame.height) / 720;
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('浏览器无法裁剪图片');
+      ctx.drawImage(image, x * scale, y * scale, width * scale, height * scale, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('生成 PNG 失败');
+      await uploadTemplate(new File([blob], `capture-${Date.now()}.png`, { type: 'image/png' }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally { setBusy(false); }
+  }
+  return <Modal title={uploadTemplate ? '截取模板图片' : '截图取点'} open width={850} style={{ top: 24 }}
+    onCancel={() => { if (!busy || !uploadTemplate) close(); }} okText={uploadTemplate ? '保存并使用模板' : '回填坐标'} cancelText="取消"
+    okButtonProps={{ disabled: !chosen || busy }} cancelButtonProps={{ disabled: !!uploadTemplate && busy }} onOk={confirm}>
     <Flex vertical gap="middle">
       <Space wrap>
-        <Select aria-label="截图设备" placeholder="选择设备" value={device} style={{ minWidth: 160 }} onChange={setDevice}
-          options={devices.map((item) => ({ value: item.id, label: online(item) ? item.name : `${item.name}（离线）` }))} />
+        <Select aria-label="截图设备" placeholder="选择设备" value={device} style={{ minWidth: 160 }} disabled={busy} onChange={id => {
+          setDevice(id); setFrame(undefined); setMark(undefined); setAnchorBox(undefined); setDrawingAnchor(true);
+        }}
+          options={devices.map((item) => ({ value: item.id, disabled: !online(item), label: online(item) ? item.name : `${item.name}（离线）` }))} />
         <Button onClick={capture} loading={busy} disabled={!device}>获取设备截图</Button>
-        <Upload accept="image/png,image/jpeg,image/webp" showUploadList={false} beforeUpload={(file) => {
+        <Upload disabled={busy} accept="image/png,image/jpeg,image/webp" showUploadList={false} beforeUpload={(file) => {
           void load(async () => {
             if (file.size > 16 * 1024 * 1024) throw new Error('上传截图须小于 16 MiB');
             return file;
@@ -171,7 +201,7 @@ export function WorkflowCapture({ kind, devices, anchors, close, apply, fixedMod
       </Space>}
       {frame ? <>
         <Flex justify="space-between" align="center" gap="small" wrap>
-          <Typography.Text type="secondary">{clue} · {frame.width} × {frame.height}</Typography.Text>
+          <Typography.Text type="secondary">{uploadTemplate ? '拖动框选模板，按短边 720 像素保存 PNG' : clue} · {frame.width} × {frame.height}</Typography.Text>
           <Button size="small" onClick={() => setZoomed(!zoomed)}>{zoomed ? '适应窗口' : '放大截图'}</Button>
         </Flex>
         <div className={`workflow-capture-scroll${zoomed ? ' workflow-capture-zoomed' : ''}`}>

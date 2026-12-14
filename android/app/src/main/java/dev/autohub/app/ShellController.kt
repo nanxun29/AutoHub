@@ -14,7 +14,7 @@ import com.sun.jna.Structure
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/** Exposes the MaaFramework v5.15 custom controller ABI from the Shizuku process. */
+/** Exposes the MaaFramework v5.15 custom controller ABI from the controller process. */
 @Structure.FieldOrder("connect", "connected", "uuid", "features", "startApp", "stopApp", "screencap",
     "click", "swipe", "touchDown", "touchMove", "touchUp", "clickKey", "inputText", "keyDown", "keyUp",
     "scroll", "relativeMove", "shell", "inactive", "info")
@@ -69,7 +69,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
 
     val callbacks = ShellControllerCallbacks().apply {
         connect = ShellControllerCallbacks.Check { perform("初始化 Android 控制器") {
-            check(Process.myUid() == 2000 || Process.myUid() == 0) { "Shizuku 执行进程未以 shell 或 root 身份运行" }
+            check(Process.myUid() == 2000 || Process.myUid() == 0) { "执行进程未以 shell 或 root 身份运行" }
             injectEvent = inputInjector()
         } }
         connected = ShellControllerCallbacks.Check { if (injectEvent != null) 1 else 0 }
@@ -148,7 +148,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     }
 
     private fun inputInjector(): (InputEvent) -> Boolean {
-        // Input injection is a system API available to the authorized Shizuku shell process.
+        // Input injection is a system API available to the authorized controller process.
         val type = try { Class.forName("android.hardware.input.InputManagerGlobal") }
         catch (_: ClassNotFoundException) { Class.forName("android.hardware.input.InputManager") }
         val manager = type.getDeclaredMethod("getInstance").invoke(null)

@@ -276,12 +276,12 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     return <Empty />;
   }
 
+  if (editingWorkflow) return <WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} />;
+
   return <ProLayout {...defaultSettings} title="AutoHub" logo={<AppstoreOutlined />} locale="zh-CN" navTheme={dark ? 'realDark' : 'light'} location={{ pathname: page.path }} route={{ path: '/', routes }}
     menuItemRender={(item, children) => item.path ? <Link aria-label={item.name} to={item.path}>{children}</Link> : children}
     actionsRender={() => [<Button type="text" key="theme" aria-label="切换主题" icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={changeTheme} />, <Button type="text" key="logout" onClick={() => void action(() => api('/session', { method: 'DELETE' }))}>退出</Button>]}>
-    {editingWorkflow ? <PageContainer title="插件节点编辑器" breadcrumbRender={false}>
-      <WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} />
-    </PageContainer> : <PageContainer title={page.name} breadcrumbRender={false} extra={page.path === '/tasks' ? [taskButtons] : page.path === '/devices' ? [<Button key="pair" type="primary" onClick={() => void action(async () => {
+    <PageContainer title={page.name} breadcrumbRender={false} extra={page.path === '/tasks' ? [taskButtons] : page.path === '/devices' ? [<Button key="pair" type="primary" onClick={() => void action(async () => {
       setPair(await api('/pairing-codes', { method: 'POST' })); setDetail({ kind: 'pair' });
     })}>配对设备</Button>] : page.path === '/plugins' ? [
       <Button key="upload" onClick={() => setDetail({ kind: 'publish' })}>上传插件 ZIP</Button>,
@@ -327,7 +327,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
       </Flex>
       {preview && <DevicePreview key={preview.id} device={preview.id} name={preview.name} close={() => setPreview(undefined)} />}
       <Drawer open={!!detail} title={heading} size={520} destroyOnHidden onClose={() => setDetail(undefined)}>{drawer()}</Drawer>
-    </PageContainer>}
+    </PageContainer>
   </ProLayout>;
 }
 

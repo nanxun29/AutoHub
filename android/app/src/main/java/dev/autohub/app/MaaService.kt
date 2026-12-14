@@ -12,7 +12,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
-/** Called through a Shizuku UserService so the native controller runs with the granted shell identity. */
+/** Shared by the Shizuku and Root execution services. */
 class MaaService : IMaaService.Stub() {
     private val running = AtomicBoolean(false)
     private val handles = Any()

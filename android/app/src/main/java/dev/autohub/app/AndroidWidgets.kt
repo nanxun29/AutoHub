@@ -30,6 +30,10 @@ private val widgetWorker = ScheduledThreadPoolExecutor(1) { task ->
     Thread(task, "autohub-widget-query").apply { isDaemon = true }
 }.apply { removeOnCancelPolicy = true }
 
+internal fun validWidgetSelector(fields: Map<String, String>) =
+    selectorFields.take(3).any { !fields[it].isNullOrBlank() } ||
+        (!fields["className"].isNullOrBlank() && !fields["packageName"].isNullOrBlank())
+
 internal data class AndroidWidget(val attributes: Map<String, String>, val bounds: CoordinateBox, val depth: Int) {
     fun json(): JSONObject = JSONObject(attributes).put("depth", depth).put("bounds", JSONArray(listOf(
         bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height,
@@ -58,7 +62,7 @@ internal fun matchingWidgetBoxes(widgets: List<AndroidWidget>, selector: Map<Str
 internal data class WidgetTree(val window: Int, val geometry: ScreenGeometry, val widgets: List<AndroidWidget>)
 
 internal class WidgetTreeSession : Closeable {
-    // Binder operations and disposal share one worker across the Shizuku process.
+    // Binder operations and disposal share one worker across the controller process.
     private var automation: UiAutomation? = null
     private var callbacks: HandlerThread? = null
     @Volatile private var closed = false
@@ -88,7 +92,7 @@ internal class WidgetTreeSession : Closeable {
 
     private fun connect(): UiAutomation {
         automation?.let { return it }
-        check(Process.myUid() == 2000 || Process.myUid() == 0) { "请启动并授权 Shizuku" }
+        check(Process.myUid() == 2000 || Process.myUid() == 0) { "请授权 Root 或 Shizuku" }
         val thread = HandlerThread("autohub-widget-events").apply { start() }
         callbacks = thread
         try {
@@ -99,12 +103,13 @@ internal class WidgetTreeSession : Closeable {
             UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType)
                 .invoke(service, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
             val info = service.serviceInfo
-            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
+                AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             service.serviceInfo = info
             return service
         } catch (error: Exception) {
             release()
-            throw IllegalStateException("Shizuku 无法打开 Android 控件树", error)
+            throw IllegalStateException("执行服务无法打开 Android 控件树", error)
         }
     }
 
@@ -128,27 +133,29 @@ internal class WidgetTreeSession : Closeable {
             } finally { windows.forEach { it.recycle() } }
             val widgets = ArrayList<AndroidWidget>()
             var visited = 0
-            fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            fun visit(node: AccessibilityNodeInfo, depth: Int, visibleDepth: Int) {
                 check(!closed && !Thread.currentThread().isInterrupted) { "控件树采集已取消" }
                 check(++visited <= 4000 && depth <= 80) { "当前窗口的控件树超出读取限制" }
                 if (node.isPassword) return
+                var childDepth = visibleDepth
                 if (node.isVisibleToUser) {
                     val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
                     val attributes = selectorFields.zip(listOf(node.viewIdResourceName, node.text, node.contentDescription,
                         node.packageName, node.className)).mapNotNull { (key, value) ->
                         value?.toString()?.takeIf { it.isNotBlank() && it.toByteArray(Charsets.UTF_8).size <= 1024 }?.let { key to it }
                     }.toMap()
-                    if (selectorFields.take(3).any(attributes::containsKey) && bounds.intersect(0, 0, geometry.width, geometry.height)) {
-                        widgets.add(AndroidWidget(attributes, CoordinateBox(bounds.left, bounds.top, bounds.width(), bounds.height()), depth))
+                    if (validWidgetSelector(attributes) && bounds.intersect(0, 0, geometry.width, geometry.height)) {
+                        widgets.add(AndroidWidget(attributes, CoordinateBox(bounds.left, bounds.top, bounds.width(), bounds.height()), visibleDepth))
+                        childDepth++
                         check(widgets.size <= 1000) { "当前窗口的可见控件数量超限" }
                     }
                 }
                 for (index in 0 until node.childCount) {
                     val child = node.getChild(index) ?: continue
-                    try { visit(child, depth + 1) } finally { child.recycle() }
+                    try { visit(child, depth + 1, childDepth) } finally { child.recycle() }
                 }
             }
-            visit(root, 0)
+            visit(root, 0, 0)
             check(currentDisplay() == geometry) { "设备屏幕方向或尺寸已变化" }
             return WidgetTree(root.windowId, geometry, widgets)
         } finally { root.recycle() }
@@ -212,7 +219,7 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
         try {
             val input = JSONObject(params.getString(0, "UTF-8"))
             val selector = selectorFields.mapNotNull { key -> input.optString(key).takeIf { it.isNotEmpty() }?.let { key to it } }.toMap()
-            check(selectorFields.take(3).any { !selector[it].isNullOrBlank() }) { "控件选择器缺少资源 ID、文本或内容描述" }
+            check(validWidgetSelector(selector)) { "请指定资源 ID、文本、内容描述或包名与类名组合" }
             val geometry = checkNotNull(local.widgetGeometry) { "无法取得当前任务截图的屏幕方向" }
             if (session.released) session = WidgetTreeSession()
             val tree = session.query(7, WidgetTreeSession::read)

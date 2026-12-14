@@ -1,6 +1,11 @@
 package dev.autohub.app
 
 import android.content.ComponentName
+import android.content.Intent
+import com.topjohnwu.superuser.Shell
+import com.topjohnwu.superuser.ipc.RootService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
@@ -24,38 +29,133 @@ class MaaConnection(private val context: Context) {
     private val args = Shizuku.UserServiceArgs(ComponentName(context, MaaService::class.java))
         .processNameSuffix("maa").daemon(false).version(BuildConfig.VERSION_CODE)
 
-    fun authorized(): Boolean = runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
+    private val prefs = context.controllerPrefs
+    val root = MutableStateFlow(prefs.getBoolean("root", false))
+    val boot = MutableStateFlow(context.bootEnabled)
+    val status = MutableStateFlow(if (root.value) ControllerStatus.DISCONNECTED else shizukuStatus())
+    private val binding = Mutex()
+    private var connection: ServiceConnection? = null
+    private val name get() = if (root.value) "Root" else "Shizuku"
 
-    fun requestPermission() {
-        check(Shizuku.pingBinder()) { "请先启动 Shizuku" }
-        if (!authorized()) Shizuku.requestPermission(100)
+    init {
+        // One MaaConnection per application, not per activity.
+        Shizuku.addBinderReceivedListener { refreshStatus() }
+        Shizuku.addBinderDeadListener { refreshStatus() }
+        Shizuku.addRequestPermissionResultListener { code, result ->
+            if (!root.value && code == 100) {
+                status.value = if (result == PackageManager.PERMISSION_GRANTED) ControllerStatus.GRANTED else ControllerStatus.DENIED
+            }
+        }
     }
 
-    private val binding = Mutex()
+    private fun shizukuStatus() = runCatching {
+        shizukuPermission(Shizuku.pingBinder()) {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }
+    }.getOrDefault(ControllerStatus.DISCONNECTED)
 
-    private suspend fun connect(): IMaaService = binding.withLock {
-        service?.takeIf { it.asBinder().isBinderAlive }?.let { return@withLock it }
-        check(authorized()) { "Shizuku 未连接或未授权" }
-        val ready = CompletableDeferred<IMaaService>()
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                val connected = IMaaService.Stub.asInterface(binder)
-                service = connected
-                ready.complete(connected)
+    fun refreshStatus() {
+        if (!root.value) status.value = shizukuStatus()
+    }
+
+    fun setBoot(enabled: Boolean) {
+        boot.value = enabled && root.value && status.value == ControllerStatus.GRANTED
+        prefs.edit().putBoolean("boot", boot.value).apply()
+    }
+
+    // All binding changes and callbacks run on the main thread.
+    fun selectRoot(enabled: Boolean) {
+        if (root.value == enabled) return
+        check(!binding.isLocked) { "正在连接执行服务" }
+        disconnect()
+        root.value = enabled
+        prefs.edit().putBoolean("root", enabled).remove("approved").apply()
+        if (!enabled) setBoot(false)
+        status.value = if (enabled) ControllerStatus.UNAUTHORIZED else shizukuStatus()
+    }
+
+    suspend fun requestPermission() {
+        if (root.value) {
+            connect(userRequest = true)
+        } else {
+            refreshStatus()
+            check(Shizuku.pingBinder()) { "请先启动 Shizuku" }
+            if (status.value != ControllerStatus.GRANTED) Shizuku.requestPermission(100)
+        }
+    }
+
+    private fun disconnect() {
+        val old = connection ?: return
+        connection = null
+        service = null
+        runCatching {
+            if (root.value) RootService.unbind(old)
+            else Shizuku.unbindUserService(args, old, true)
+        }
+    }
+
+    suspend fun requireAuthorization() {
+        if (root.value) connect()
+        else check(shizukuStatus() == ControllerStatus.GRANTED) { "Shizuku 未连接或未授权" }
+    }
+
+    suspend fun restoreRoot() {
+        if (root.value && prefs.getBoolean("approved", false)) connect()
+    }
+
+    private suspend fun connect(userRequest: Boolean = false): IMaaService = withContext(Dispatchers.Main.immediate) {
+        binding.withLock {
+            if (!root.value) check(shizukuStatus() == ControllerStatus.GRANTED) { "Shizuku 未连接或未授权" }
+            service?.takeIf { it.asBinder().isBinderAlive }?.let { return@withLock it }
+            disconnect()
+            val ready = CompletableDeferred<IMaaService>()
+            val client = object : ServiceConnection {
+                override fun onServiceConnected(component: ComponentName, binder: IBinder) {
+                    if (connection !== this) return
+                    val connected = IMaaService.Stub.asInterface(binder)
+                    service = connected
+                    status.value = ControllerStatus.GRANTED
+                    ready.complete(connected)
+                }
+                override fun onServiceDisconnected(component: ComponentName) {
+                    if (connection !== this) return
+                    service = null
+                    status.value = ControllerStatus.DISCONNECTED
+                    ready.completeExceptionally(IllegalStateException("$name 服务已断开"))
+                }
             }
-            override fun onServiceDisconnected(name: ComponentName) { service = null }
+            try {
+                withTimeout(30000) {
+                    if (root.value) {
+                        check(userRequest || prefs.getBoolean("approved", false)) { "请先在首页申请 Root 授权" }
+                        status.value = ControllerStatus.WAITING
+                        val granted = withContext(Dispatchers.IO) {
+                            val shell = Shell.getShell()
+                            shell.isRoot.also { if (!it) shell.close() }
+                        }
+                        check(granted) { "Root 未授权或设备不支持 Root" }
+                    }
+                    connection = client
+                    if (root.value) RootService.bind(Intent(context, RootController::class.java), client)
+                    else Shizuku.bindUserService(args, client)
+                    ready.await().also {
+                        if (root.value) prefs.edit().putBoolean("approved", true).apply()
+                    }
+                }
+            } catch (e: Exception) {
+                disconnect()
+                if (root.value) {
+                    prefs.edit().remove("approved").apply()
+                    status.value = if (e is TimeoutCancellationException) ControllerStatus.TIMEOUT else ControllerStatus.FAILED
+                }
+                if (e is TimeoutCancellationException) error("连接 $name 执行服务超时")
+                throw e
+            }
         }
-        Shizuku.bindUserService(args, connection)
-        try { withTimeout(12000) { ready.await() } }
-        catch (failure: TimeoutCancellationException) {
-            runCatching { Shizuku.unbindUserService(args, connection, true) }
-            error("连接 Shizuku 执行服务超时")
-        }
-        catch (failure: Exception) { runCatching { Shizuku.unbindUserService(args, connection, true) }; throw failure }
     }
 
     suspend fun run(archive: File, entry: String, stopped: () -> Boolean, intervention: IMaaIntervention, onProgress: (String) -> Unit) {
-        onProgress("正在连接 Shizuku 执行服务")
+        onProgress("正在连接 $name 执行服务")
         val runner = connect()
         check(!stopped()) { "任务已停止" }
         val comment = runCatching { ZipFile(archive).use { it.comment.orEmpty() } }.getOrDefault("")
@@ -70,7 +170,7 @@ class MaaConnection(private val context: Context) {
                     runner.execute(file, ocr, entry, context.applicationInfo.nativeLibraryDir, labels, progress, intervention)
                 } catch (_: DeadObjectException) {
                     if (service === runner) service = null
-                    error("Shizuku 执行服务已断开")
+                    error("$name 执行服务已断开")
                 }
                 check(error.isEmpty()) { error }
             }

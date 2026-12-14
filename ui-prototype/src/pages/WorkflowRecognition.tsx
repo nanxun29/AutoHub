@@ -2,6 +2,7 @@ import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from
 import { Button, Card, Flex, Form, Input, InputNumber, Select, Space, Switch, Typography } from 'antd';
 import { useState, type ReactNode } from 'react';
 import type { Device } from '../api';
+import { WorkflowCapture } from './WorkflowCapture';
 import WidgetPicker, { widgetFields, type WidgetSelector } from './WidgetPicker';
 
 export const recognitionLabels = {
@@ -125,9 +126,11 @@ type Props = {
   clearRelativeRegion?: () => void;
   loopCondition?: boolean;
   devices?: Device[];
+  uploadTemplate?: (file: File) => Promise<void>;
 };
 
-export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition, devices }: Props) {
+export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition, devices, uploadTemplate }: Props) {
+  const [cropping, setCropping] = useState(false);
   const [pickingWidget, setPickingWidget] = useState(false);
   const type = spec.recognition;
   const kind = modelKind(type);
@@ -185,7 +188,7 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
         <Input aria-label={label} value={spec.widgetSelector?.[key as keyof WidgetSelector] ?? ''} maxLength={1024}
           onChange={(event) => update({ widgetSelector: { ...spec.widgetSelector, [key]: event.target.value || undefined } })} />
       </Field>)}
-      {pickingWidget && devices && <WidgetPicker devices={devices} close={() => setPickingWidget(false)}
+      {pickingWidget && devices && <WidgetPicker initial={spec.widgetSelector} devices={devices} close={() => setPickingWidget(false)}
         apply={(widgetSelector) => { update({ widgetSelector }); setPickingWidget(false); }} />}
     </>}
     {type !== 'AndroidWidget' && type !== 'DirectHit' && type !== 'OCR' && !loopCondition && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
@@ -197,6 +200,15 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
     </>}
     {(type === 'TemplateMatch' || type === 'FeatureMatch') && <Field label="模板 PNG"><Select aria-label="模板 PNG" mode="multiple" placeholder="选择已上传的 PNG"
       options={images} value={templatesFor(spec)} onChange={(templates) => update({ templates, template: undefined })} /></Field>}
+    {(type === 'TemplateMatch' || type === 'FeatureMatch') && devices && uploadTemplate && <>
+      <Button onClick={() => setCropping(true)}>从实机截取模板</Button>
+      {cropping && <WorkflowCapture kind="roi" fixedMode="pixel" devices={devices} anchors={[]} close={() => setCropping(false)}
+        uploadTemplate={async file => {
+          await uploadTemplate(file);
+          update({ templates: [...templatesFor(spec), file.name], template: undefined });
+          setCropping(false);
+        }} />}
+    </>}
     {type === 'TemplateMatch' && confidence('匹配阈值', '默认 0.7', spec.threshold, (threshold) => update({ threshold }))}
     {type === 'FeatureMatch' && <>
       <Field label="特征检测器"><Select aria-label="特征检测器" placeholder="默认 SIFT" allowClear value={spec.detector}
@@ -244,7 +256,7 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
           <Field label="条件别名"><Input aria-label={`条件 ${index + 1} 别名`} value={condition.alias ?? ''}
             onChange={(event) => updateCondition(index, { ...condition, alias: event.target.value || undefined })} /></Field>
           <RecognitionFields spec={condition.inline} update={(patch) => updateCondition(index, { ...condition, inline: { ...condition.inline!, ...patch } })}
-            images={images} models={models} nodes={nodes} depth={depth + 1} devices={devices} />
+            images={images} models={models} nodes={nodes} depth={depth + 1} devices={devices} uploadTemplate={uploadTemplate} />
         </> : <Field label="引用节点"><Select aria-label={`条件 ${index + 1} 引用节点`} placeholder="选择节点"
           value={condition.node || undefined} options={nodes} onChange={(node) => updateCondition(index, { node })} /></Field>}
       </Card>)}

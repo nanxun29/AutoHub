@@ -1,6 +1,9 @@
 package dev.autohub.app
 
 import android.Manifest
+import android.app.PendingIntent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
@@ -45,12 +48,26 @@ class ConnectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "dev.autohub.STOP" || (intent == null && !bootEnabled)) {
+            repository.maa.setBoot(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("autohub", "设备连接", NotificationManager.IMPORTANCE_LOW))
-        startForeground(35, Notification.Builder(this, "autohub").setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("AutoHub").setContentText("正在维护设备连接").setOngoing(true).build())
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 0, Intent(this, ConnectionService::class.java)
+            .setAction("dev.autohub.STOP"), PendingIntent.FLAG_IMMUTABLE)
+        val notification = Notification.Builder(this, "autohub").setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("AutoHub").setContentText(if (bootEnabled) "Root 模式 · 开机自启已开启" else "正在维护设备连接")
+            .setContentIntent(open).setOngoing(true)
+            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
+                if (bootEnabled) "断开并关闭自启" else "断开连接", stop).build()).build()
+        val type = if (bootEnabled && Build.VERSION.SDK_INT >= 34)
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        startForeground(35, notification, type)
         repository.startConnection()
-        return START_NOT_STICKY
+        return if (bootEnabled) START_STICKY else START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
@@ -58,10 +75,61 @@ class ConnectionService : Service() {
 }
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        (application as AutoHubApplication).repository.maa.refreshStatus()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repository = (application as AutoHubApplication).repository
         setContent { AutoHub(repository) }
+    }
+
+    @Composable
+    private fun ControllerSettings(repository: Repository, paired: Boolean, running: Boolean) {
+        val maa = repository.maa
+        val root by maa.root.collectAsState()
+        val boot by maa.boot.collectAsState()
+        val status by maa.status.collectAsState()
+        val scope = rememberCoroutineScope()
+        var busy by remember { mutableStateOf(false) }
+        Section("控制器与权限") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (mode in listOf(false, true)) {
+                    FilterChip(selected = root == mode, enabled = !busy && !running, onClick = {
+                        scope.launch {
+                            runCatching {
+                                repository.selectRoot(mode)
+                                repository.notice.value = ""
+                                if (paired) repository.enableForegroundConnection()
+                            }.onFailure { repository.notice.value = it.message.orEmpty() }
+                        }
+                    }, label = { Text(if (mode) "Root" else "Shizuku") })
+                }
+            }
+            Text("权限状态 · ${status.label}", color = if (status == ControllerStatus.GRANTED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            if (root) Text("仅执行服务使用 Root。请在设备的 Root 管理器中授权。")
+            OutlinedButton(enabled = !busy && !running, onClick = {
+                busy = true
+                scope.launch {
+                    repository.notice.value = ""
+                    runCatching { maa.requestPermission() }.onFailure { repository.notice.value = it.message.orEmpty() }
+                    busy = false
+                }
+            }) { Text(if (status == ControllerStatus.GRANTED) "检查权限" else if (root) "申请 Root 授权" else "申请 Shizuku 授权") }
+            if (root) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("开机自启与连接保活", Modifier.weight(1f))
+                    Switch(boot, enabled = boot || status.canEnableBoot(root, paired), onCheckedChange = {
+                        maa.setBoot(it)
+                        repository.enableForegroundConnection()
+                    })
+                }
+                Text(if (!paired) "请先绑定设备" else if (!boot && status != ControllerStatus.GRANTED) "授权后可开启自启"
+                     else "重启解锁后恢复连接，系统回收后尝试重连。可从通知栏断开。")
+            }
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -93,6 +161,9 @@ class MainActivity : ComponentActivity() {
         val selected = tasks.filter { key(it) in checked }
         val tabs = listOf("首页", "任务", "计划", "设置")
         val icons = listOf(Icons.Default.Home, Icons.Default.List, Icons.Default.DateRange, Icons.Default.Settings)
+        LaunchedEffect(Unit) {
+            if (!bootEnabled) runCatching { repository.maa.restoreRoot() }.onFailure { repository.notice.value = it.message.orEmpty() }
+        }
         LaunchedEffect(paired) { if (paired) repository.enableForegroundConnection() }
         LaunchedEffect(running) { if (running) showLogs = true }
 
@@ -106,9 +177,7 @@ class MainActivity : ComponentActivity() {
                     0 -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         item { Section("设备概览") { Text(android.os.Build.MODEL); Text(if (online) "已连接" else if (paired) "云端离线" else "未绑定") } }
                         item { Section("资源") { Text("${installed.size} 个已安装插件"); installed.forEach { Text("${it.getString("name")} ${it.getString("version")}") } } }
-                        item { Section("控制器与权限") { Text("Android 本机 · Shizuku"); OutlinedButton(onClick = {
-                            runCatching { repository.maa.requestPermission() }.onFailure { repository.notice.value = it.message.orEmpty() }
-                        }) { Text("检查或授予权限") } } }
+                        item { ControllerSettings(repository, paired, running) }
                         item { Button(onClick = { page = 1 }, Modifier.fillMaxWidth()) { Text("进入任务") } }
                         if (notice.isNotBlank()) item { Text(notice, color = MaterialTheme.colorScheme.error) }
                     }
@@ -182,6 +251,9 @@ class MainActivity : ComponentActivity() {
                     else -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         item { Section("连接与托管") {
                             Text(if (online) "已连接" else if (paired) "等待重连" else "未绑定")
+                            if (paired && !online) OutlinedButton(onClick = { repository.enableForegroundConnection() }) {
+                                Text("重新连接")
+                            }
                             OutlinedTextField(address, { address = it }, label = { Text("服务地址") }, placeholder = { Text("192.168.1.10:8080") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(code, { code = it.filter { digit -> digit in '0'..'9' }.take(6) }, label = { Text("6 位配对码") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())

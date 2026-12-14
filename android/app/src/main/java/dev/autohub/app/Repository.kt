@@ -110,9 +110,18 @@ class Repository(private val context: Context) {
         startConnection()
     }
 
+    suspend fun selectRoot(enabled: Boolean) = runLock.withLock {
+        check(activeRun == null) { "请先停止当前任务" }
+        maa.selectRoot(enabled)
+    }
+
     fun startConnection() {
         synchronized(connection) { enabled = true }
-        scope.launch { ready.withLock { }; reconnect() }
+        scope.launch {
+            ready.withLock { }
+            if (context.bootEnabled) runCatching { maa.restoreRoot() }.onFailure { notice.value = it.message.orEmpty() }
+            reconnect()
+        }
     }
 
     fun closeConnection() {
@@ -335,7 +344,12 @@ class Repository(private val context: Context) {
     private suspend fun start(input: JSONObject, denied: String? = null): Boolean = runLock.withLock {
         val id = input.getString("id")
         if (store.get("run:$id") != null) return false
-        val blocked = denied ?: if (activeRun != null) "本机已有任务执行中" else if (!maa.authorized()) "Shizuku 未连接或未授权" else null
+        val blocked = denied ?: if (activeRun != null) "本机已有任务执行中" else try {
+            maa.requireAuthorization()
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) { e.message ?: "执行服务未授权" }
         val run = JSONObject(input.toString()).put("events", JSONArray()).put("status", "queued").put("synced", 0)
         store.put(Record("run:$id", run.toString()))
         if (blocked != null) { record(id, "failed", 0, 0, blocked); return false }

@@ -79,8 +79,14 @@ func TestWidgetWorkflowRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWidgetContainerSelector(t *testing.T) {
+	if _, err := decodeWidgetSelector([]byte(`{"packageName":"dev.example","className":"android.view.View"}`), false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInvalidWidgetSelectors(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"packageName":"com.example.app"}`, `{"text":" "}`, `{"text":null}`,
+	for _, raw := range []string{`{}`, `{"packageName":"com.example.app"}`, `{"className":"View"}`, `{"text":" "}`, `{"text":null}`,
 		`{"text":42}`, `{"text":"OK","match":"regex"}`, `{"text":"OK","text":"Cancel"}`} {
 		if _, err := decodeWidgetSelector([]byte(raw), false); err == nil {
 			t.Errorf("accepted invalid selector %s", raw)
