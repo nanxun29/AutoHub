@@ -6,10 +6,11 @@ import {
   PauseCircleOutlined, PoweroffOutlined, QrcodeOutlined, ScanOutlined, SelectOutlined,
   SearchOutlined, SwapOutlined, ZoomInOutlined,
 } from '@ant-design/icons';
+import { arrange, box, vacant, type Point } from './workflowLayout';
 import LauncherPicker from './LauncherPicker';
 import { history } from '@umijs/max';
 import {
-  Background, MiniMap, Panel, useReactFlow, useViewport, Handle, Position, ReactFlow, useUpdateNodeInternals,
+  Background, ViewportPortal, MarkerType, MiniMap, Panel, useReactFlow, useViewport, Handle, Position, ReactFlow, useUpdateNodeInternals,
   type Connection, type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -67,6 +68,7 @@ type Step = RecognitionSpec & {
 type Resource = { name: string; width: number; height: number };
 type Draft = { manifest: Manifest; nodes: Step[]; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport };
 type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes'>;
+type HistoryEntry = WorkflowGraph & { viewport?: Viewport };
 type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: boolean }, 'workflowStep'>;
 
 const actionLabels: Record<ActionType, string> = {
@@ -121,6 +123,53 @@ const isLinkType = (value?: string | null): value is LinkType => value === 'next
 const nextNodes = (step: Step) => step.next ? [step.next, ...(step.nextBranches ?? [])] : [];
 const assignNext = ([next, ...rest]: string[]): Partial<Step> => ({ next, nextBranches: rest.length ? rest : undefined });
 const linkId = (source: string, port: string, target: string, input?: string | null) => JSON.stringify([source, port, target, input ?? null]);
+
+function loopOwners(nodes: Step[]) {
+  const owners = new Map<string, string>();
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  for (const n of nodes) {
+    if (!n.loop?.body) continue;
+    for (const id of downstream(byId, n.loop.body)) owners.set(id, n.id);
+  }
+  return owners;
+}
+
+// A removed body connection also detaches returns that depended on that connection.
+function detachReturns(previous: Step[], nodes: Step[]) {
+  if (!nodes.some(n => n.returnTo)) return nodes;
+  const before = loopOwners(previous);
+  const after = loopOwners(nodes);
+  return nodes.map(n => n.returnTo && before.get(n.id) === n.returnTo && !after.has(n.id)
+    ? { ...n, returnTo: undefined } : n);
+}
+
+// Incomplete loops are allowed in drafts. Reject connections that contradict known ownership.
+function loopConflict(nodes: Step[]) {
+  const owners = new Map<string, string>();
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  for (const n of nodes) {
+    if (!n.loop?.body) continue;
+    for (const id of downstream(byId, n.loop.body)) {
+      const member = byId.get(id);
+      if (member?.loop) return '循环体不能嵌套循环';
+      if (owners.has(id)) return '两个循环不能共用同一个节点';
+      if (member?.action === 'StopTask') return '循环体内不能停止任务，请连接本轮结束';
+      owners.set(id, n.id);
+    }
+  }
+  for (const n of nodes) {
+    if (n.returnTo && owners.get(n.id) !== n.returnTo) return '请先连接循环体，再返回所属循环';
+    for (const target of [...nextNodes(n), n.onError]) {
+      if (target && owners.has(target) && owners.get(target) !== owners.get(n.id)) return '外部节点必须通过循环入口进入循环体';
+    }
+  }
+}
+
+function optionFor(node: Step, index: number) {
+  const Icon = presetIcon(node);
+  const kind = node.loop ? '循环' : node.action !== 'DoNothing' ? actionLabels[node.action] : recognitionLabels[node.recognition];
+  return { value: node.id, label: <Space size={5}><Icon />{nodeName(node)}<Typography.Text type="secondary">{kind} #{index+1}</Typography.Text></Space> };
+}
 
 function canLink(nodes: Step[], source: string, target: string) {
   const from = nodes.find(({ id }) => id === source);
@@ -252,7 +301,9 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
   update: (delta: Partial<Step>) => void; remove: () => void;
 }) {
   const terminal = step.action === 'StopTask';
-  const related = nodes.filter(({ id }) => id !== step.id).map((node) => ({ value: node.id, label: nodeName(node) }));
+  const related = nodes.map(optionFor).filter(option => option.value !== step.id);
+  const references = nodes.flatMap((n,i) => n.id === step.id ? [] : [{ value: n.id, label: nodeName(n) + ' #' + (i+1) }]);
+  const owner = loopOwners(nodes).get(step.id);
   const destinations = related.map((option) => ({ ...option, disabled: !canLink(nodes, step.id, option.value) }));
   const tracks = step.swipes ?? [];
   const interactiveAction = step.action === 'WaitForOperator' || step.action === 'NotifyQR';
@@ -329,7 +380,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         ]} onChange={(compare) => updateLoop({ compare })} /></Field>
         <RecognitionFields uploadTemplate={uploadTemplate} spec={condition} update={(change) => updateLoop({ condition: { ...condition, ...change },
           ...(change.recognition === 'AndroidWidget' ? { compare: 'match' } : {}) })}
-          nodes={related} models={models} images={images.map(({ name }) => ({ value: name, label: name }))}
+          nodes={references} models={models} images={images.map(({ name }) => ({ value: name, label: name }))}
           loopCondition devices={devices} captureRegion={<Button onClick={() => setLoopCapture('recognition')}>截图框选</Button>} />
       </>}
       {loop.mode === 'screen' && <>
@@ -359,7 +410,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     <Field label="节点名称"><Input aria-label="节点名称" maxLength={80} value={step.label} onChange={(event) => update({ label: event.target.value })} /></Field>
     <details open><summary>识别配置</summary>
     <RecognitionFields uploadTemplate={uploadTemplate} spec={step} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
-      models={models} nodes={related} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
+      models={models} nodes={references} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
       relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)}
       clearRelativeRegion={() => clearPosition('roi')} />
     </details>
@@ -445,8 +496,9 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         </Flex>
       </Field>
       {nodes.some((node) => node.loop) && <Field label="本轮结束">
-        <Select aria-label="本轮结束" placeholder="选择所属循环" allowClear value={step.returnTo}
-          options={nodes.filter((node) => node.loop).map((node) => ({ value: node.id, label: nodeName(node) }))}
+        <Select aria-label="本轮结束" placeholder={owner ? '选择所属循环' : '请先连接循环体'} allowClear value={step.returnTo}
+          disabled={!owner && !step.returnTo} options={related.filter(option => option.value === owner)}
+          notFoundContent="请先连接循环体"
           onChange={(returnTo) => update({ returnTo })} />
       </Field>}
       <Field label="异常"><Select aria-label="异常" placeholder="选择节点" allowClear options={destinations} value={step.onError} onChange={(onError) => update({ onError })} /></Field>
@@ -526,6 +578,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [mode, setMode] = useState<'canvas' | 'json'>('canvas');
   const [jsonOpened, setJSONOpened] = useState(false);
   const [selectedEdge, setSelectedEdge] = useState<string>();
+  const [group, setGroup] = useState<string[]>([]);
+  const [snap, setSnap] = useState(false);
   const [focus, setFocus] = useState(false);
   const [panelWidth, setPanelWidth] = useState(() => {
     try { return clampWidth(Number(localStorage.getItem('autohub.workflow.width')) || 320); }
@@ -535,8 +589,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     try { localStorage.setItem('autohub.workflow.width', String(panelWidth)); } catch {}
   }, [panelWidth]);
   const [sizes, setSizes] = useState(() => new Map<string, CanvasNode['measured']>());
-  const undo = useRef<WorkflowGraph[]>([]);
-  const redo = useRef<WorkflowGraph[]>([]);
+  const undo = useRef<HistoryEntry[]>([]);
+  const redo = useRef<HistoryEntry[]>([]);
   const [clipboard, setClipboard] = useState<Step>();
   const [menuPoint, setMenuPoint] = useState<CanvasNode['position']>();
   const [dragPositions, setDragPositions] = useState<Map<string, CanvasNode['position']>>(() => new Map());
@@ -557,6 +611,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   }
 
   function selectNode(nodeId: string) {
+    setGroup([]);
     setSelected(nodeId);
     setSelectedEdge(undefined);
     if (window.innerWidth < 900) setTab(undefined);
@@ -578,23 +633,35 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     return () => window.removeEventListener('beforeunload', warn);
   }, [unsaved]);
 
-  function edit(update: (current: Draft) => Draft) {
+  function edit(update: (current: Draft) => Draft, includeView = false) {
     if (locked || !draft) return;
-    undo.current.push({ manifest: draft.manifest, nodes: draft.nodes });
+    undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, ...(includeView && { viewport: flow.current?.getViewport() }) });
     if (undo.current.length > 60) undo.current.shift();
     redo.current = [];
     setDraft((current) => current ? update(current) : current);
     setDirty(true);
   }
   const updateManifest = (delta: Partial<Manifest>) => edit((current) => ({ ...current, manifest: { ...current.manifest, ...delta } }));
-  const updateStep = (stepId: string, delta: Partial<Step>) =>
-    edit((current) => ({ ...current, nodes: current.nodes.map((step) => step.id === stepId ? { ...step, ...delta } : step) }));
+  const updateStep = (stepId: string, delta: Partial<Step>) => {
+    if (!draft || locked) return false;
+    const linksChanged = ['next','nextBranches','onError','loop','returnTo','action'].some(key => key in delta);
+    const change = (nodes: Step[]) => nodes.map(n => n.id === stepId ? { ...n, ...delta } : n);
+    if (linksChanged) {
+      const nodes = detachReturns(draft.nodes, change(draft.nodes));
+      const conflict = loopConflict(nodes);
+      if (conflict) { void message.warning(conflict); return false; }
+      edit(current => ({ ...current, nodes }));
+    } else {
+      edit(current => ({ ...current, nodes: change(current.nodes) }));
+    }
+    return true;
+  };
 
   const baseCanvasNodes = useMemo<CanvasNode[]>(() => (draft?.nodes ?? []).map((step) => ({
     id: step.id, type: 'workflowStep', data: { step, breaks: breakpoints[step.id] ?? [], current: !ended && debugStage.split(' · ')[1] === step.id, entry: !!draft?.manifest.tasks.some((task) => task.entry === step.id) },
-    position: { x: step.x, y: step.y }, selected: selected === step.id,
+    position: { x: step.x, y: step.y }, selected: group.length ? group.includes(step.id) : selected === step.id,
     measured: sizes.get(step.id), ariaLabel: nodeName(step),
-  })), [draft?.nodes, draft?.manifest.tasks, selected, sizes, breakpoints, debugStage, ended]);
+  })), [draft?.nodes, draft?.manifest.tasks, selected, group, sizes, breakpoints, debugStage, ended]);
   const canvasNodes = useMemo(() => dragPositions.size ? baseCanvasNodes.map((node) => {
     const position = dragPositions.get(node.id);
     return position ? { ...node, position, dragging: true } : node;
@@ -606,12 +673,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     manifest: jsonGraph.manifest,
     nodes: jsonGraph.nodes.map(({ x, y, label, ...node }) => node),
   }), [jsonGraph]);
-  const edges = useMemo<CanvasLink[]>(() => (draft?.nodes ?? []).flatMap((step) => {
+  const boxes = useMemo(() => canvasNodes.map(n => box({ ...n.data.step, ...n.position }, sizes)), [canvasNodes, sizes]);
+  const edges = useMemo<CanvasLink[]>(() => (draft?.nodes ?? []).flatMap((step, index) => {
     const branches = nextNodes(step);
     const make = (port: LinkType, target: string, label: string, targetHandle?: string, order?: number): CanvasLink => {
       const id = linkId(step.id, port, target, targetHandle);
       return { id, type: 'workflowLink', source: step.id, sourceHandle: port, target, targetHandle,
-        selected: selectedEdge === id, data: { editable: !locked, order, reconnect: (connection) => reconnect.current(connection, target, targetHandle) },
+        selected: selectedEdge === id, markerEnd: { type: MarkerType.ArrowClosed, color: port === 'onError' ? token.colorError : token.colorPrimary, width: 15, height: 15, markerUnits: 'userSpaceOnUse' },
+        data: { editable: !locked, boxes, lane: ((order ?? 1)-1 + index + (port === 'onError' ? 1 : 0)) % 4, order, reconnect: (connection) => reconnect.current(connection, target, targetHandle) },
         interactionWidth: 24, ariaLabel: `${nodeName(step)} · ${label}`,
         className: port === 'onError' ? 'workflow-edge-error' : 'workflow-edge-next' };
     };
@@ -621,7 +690,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       ...(step.returnTo ? [make('next', step.returnTo, '本轮结束', 'return')] : []),
       ...(step.onError ? [make('onError', step.onError, '异常')] : []),
     ];
-  }), [draft?.nodes, locked, selectedEdge]);
+  }), [draft?.nodes, locked, selectedEdge, boxes, token.colorError, token.colorPrimary]);
   const moveNodes: OnNodesChange<CanvasNode> = (changes) => {
     // React Flow hides controlled nodes until they have measured dimensions.
     const dimensions = changes.flatMap(c => c.type === 'dimensions' && c.dimensions ? [[c.id, c.dimensions] as const] : []);
@@ -635,6 +704,15 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       return next;
     });
     if (locked) return;
+    const selection = changes.filter(c => c.type === 'select');
+    if (selection.length) setGroup(previous => {
+      const ids = new Set(previous);
+      for (const c of selection) {
+        if (c.selected) ids.add(c.id);
+        else ids.delete(c.id);
+      }
+      return [...ids];
+    });
     const positions = changes.flatMap((change) => change.type === 'position' && change.position
       ? [{ id: change.id, position: change.position, dragging: change.dragging }] : []);
     if (!positions.length) return;
@@ -657,7 +735,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const from = nodes.find((step) => step.id === source);
     if (locked || !from || !isLinkType(sourceHandle)) return false;
     if (targetHandle === 'return') {
-      return sourceHandle === 'next' && !from.loop && from.action !== 'StopTask' && nodes.some((step) => step.id === target && step.loop);
+      return sourceHandle === 'next' && !from.loop && from.action !== 'StopTask' && loopOwners(nodes).get(source) === target;
     }
     return (sourceHandle !== 'body' || !!from.loop) && canLink(nodes, source, target);
   }
@@ -667,9 +745,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     if (!isLinkType(sourceHandle) || !validConnection(connection)) return;
     const step = draft?.nodes.find((item) => item.id === source);
     if (!step) return;
-    if (sourceHandle === 'body' && step.loop) updateStep(source, { loop: { ...step.loop, body: target } });
-    else if (sourceHandle === 'onError') updateStep(source, { onError: target });
-    else if (step.loop) updateStep(source, { next: target });
+    let patch: Partial<Step>;
+    if (sourceHandle === 'body' && step.loop) patch = { loop: { ...step.loop, body: target } };
+    else if (sourceHandle === 'onError') patch = { onError: target };
+    else if (step.loop) patch = { next: target };
     else {
       const order = nextNodes(step);
       const index = previousInput !== 'return' && previousTarget ? order.indexOf(previousTarget) : -1;
@@ -678,8 +757,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         if (targetHandle === 'return') order.splice(index, 1);
         else order[index] = target;
       } else if (targetHandle !== 'return') order.push(target);
-      updateStep(source, { ...assignNext(order), returnTo: targetHandle === 'return' ? target : previousInput === 'return' ? undefined : step.returnTo });
+      patch = { ...assignNext(order), returnTo: targetHandle === 'return' ? target : previousInput === 'return' ? undefined : step.returnTo };
     }
+    if (!updateStep(source, patch)) return;
     setSelectedEdge(linkId(source, sourceHandle, target, targetHandle));
   }
 
@@ -697,13 +777,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   function removeStep(stepId: string) {
     edit((current) => ({
       ...current,
-      nodes: current.nodes.filter(({ id }) => id !== stepId).map((step) => ({
+      nodes: detachReturns(current.nodes, current.nodes.filter(({ id }) => id !== stepId).map((step) => ({
         ...step, ...assignNext(nextNodes(step).filter((id) => id !== stepId)),
         onError: step.onError === stepId ? undefined : step.onError,
         returnTo: step.returnTo === stepId ? undefined : step.returnTo,
         loop: step.loop && { ...step.loop, body: step.loop.body === stepId ? undefined : step.loop.body,
           swipe: step.loop.swipe === stepId ? undefined : step.loop.swipe },
-      })),
+      }))),
       manifest: { ...current.manifest, tasks: current.manifest.tasks.map((task) => task.entry === stepId ? { ...task, entry: '' } : task) },
     }));
     setSelected(undefined);
@@ -719,21 +799,20 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const inset = focus ? 24 : tab && window.innerWidth >= 900 ? 390 : 84;
     const left = (inset - viewport.x) / viewport.zoom;
     const top = (24 - viewport.y) / viewport.zoom;
-    const width = (canvas.current?.clientWidth ?? 420) / viewport.zoom;
-    const columns = Math.max(1, Math.floor((width - (inset + (focus ? 24 : panelWidth + 24)) / viewport.zoom) / 246));
-    let position = { x: left, y: top };
-    for (let slot = 0; !at; slot += 1) {
-      position = { x: left + (slot % columns) * 246, y: top + Math.floor(slot / columns) * 166 };
-      if (!draft.nodes.some((node) => Math.abs(node.x - position.x) < 235 && Math.abs(node.y - position.y) < 154)) break;
-    }
-    if (at) position = at;
-    const belowCanvas = !at && position.y * viewport.zoom + viewport.y + 148 * viewport.zoom > (canvas.current?.clientHeight ?? 440);
+    const right = ((canvas.current?.clientWidth ?? 420) - (focus ? 24 : panelWidth + 24) - viewport.x) / viewport.zoom;
+    const height = loop || copy?.loop || preset?.loop ? 177 : 141;
+    const position = at ?? vacant(boxes, { x: left, y: top }, 242, height, right);
+    const base = copy ? nodeName(copy) + ' 副本' : loop ? '循环' : preset?.label ?? '新节点';
+    const names = new Set(draft.nodes.map(nodeName));
+    let label = base;
+    for (let i = 2; names.has(label); i++) label = base + ' ' + i;
+    const belowCanvas = !at && position.y * viewport.zoom + viewport.y + height * viewport.zoom > (canvas.current?.clientHeight ?? 440);
     const nextViewport = belowCanvas ? { ...viewport, y: 72 - position.y * viewport.zoom } : draft.viewport;
     edit((current) => ({ ...current, viewport: nextViewport, nodes: [...current.nodes,
-      copy ? { ...structuredClone(copy), id: stepId, label: nodeName(copy) + ' 副本', ...position,
+      copy ? { ...structuredClone(copy), id: stepId, label, ...position,
         next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined,
         loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
-      { id: stepId, label: loop ? '循环' : '新节点', recognition: 'DirectHit', action: 'DoNothing', ...preset,
+      { id: stepId, recognition: 'DirectHit', action: 'DoNothing', ...preset, label,
         ...(loop ? { loop: { mode: 'count' as const, limit: 3 } } : {}), ...position }],
     }));
     if (belowCanvas && nextViewport) void flow.current?.setViewport(nextViewport);
@@ -817,12 +896,54 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const x = node.position.x * viewport.zoom + viewport.x;
     const offset = Math.max(left, Math.min(right - width, x)) - x;
     if (Math.abs(offset) > 1) void instance.setViewport({ ...viewport, x: viewport.x + offset });
-  }, [selected, tab, mode, focus, panelWidth]);
+  }, [selected, tab, mode, focus, panelWidth, dragPositions.size]);
+
+  function positionNodes(positions: Map<string, Point>, includeView = false) {
+    edit(current => ({ ...current, nodes: current.nodes.map(n => positions.has(n.id) ? { ...n, ...positions.get(n.id) } : n) }), includeView);
+  }
+
+  function tidy() {
+    if (!draft || locked) return;
+    positionNodes(arrange(boxes, draft.manifest.tasks.map(t => t.entry), edges), true);
+    setTab(undefined);
+    setSelected(undefined);
+    setSelectedEdge(undefined);
+    setGroup([]);
+    requestAnimationFrame(() => void flow.current?.fitView({ maxZoom: 1, padding: 0.2 }));
+  }
+
+  function align(axis: 'x' | 'y', distribute: boolean) {
+    const items = boxes.filter(b => group.includes(b.id)).sort((a,b) => a[axis] - b[axis]);
+    if (items.length < 2) return;
+    const dimension = axis === 'x' ? 'width' : 'height';
+    const last = items[items.length-1];
+    let cursor = items[0][axis];
+    const gap = Math.max(axis === 'x' ? 116 : 70, (last[axis]+last[dimension]-cursor-items.reduce((sum,b) => sum+b[dimension],0))/(items.length-1));
+    const positions = new Map<string, Point>();
+    for (const b of items) {
+      positions.set(b.id, { x:b.x, y:b.y, [axis]:cursor });
+      if (distribute) cursor += gap+b[dimension];
+    }
+    if (!distribute) {
+      const cross = axis === 'x' ? 'y' : 'x';
+      const size = cross === 'x' ? 'width' : 'height';
+      let min = -Infinity;
+      for (const b of items.sort((a,b) => a[cross] - b[cross])) {
+        const pos = positions.get(b.id)!;
+        pos[cross] = Math.max(pos[cross], min);
+        min = pos[cross] + b[size] + (cross === 'x' ? 116 : 70);
+      }
+    }
+    positionNodes(positions);
+  }
 
   function restore(back: boolean) {
     const graph = (back ? undo : redo).current.pop();
     if (!draft || !graph) return;
-    (back ? redo : undo).current.push({ manifest: draft.manifest, nodes: draft.nodes });
+    (back ? redo : undo).current.push({ manifest: draft.manifest, nodes: draft.nodes,
+      ...(graph.viewport && { viewport: flow.current?.getViewport() }) });
+    if (graph.viewport) void flow.current?.setViewport(graph.viewport);
+    setGroup([]);
     setDraft({ ...draft, ...graph });
     setSelectedEdge(undefined);
     if (!graph.nodes.some(n => n.id === selected)) setSelected(undefined);
@@ -840,9 +961,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       case 'copy': if (step) setClipboard(step); break;
       case 'paste': if (clipboard) addStep(false, at, clipboard); break;
       case 'duplicate': if (step) addStep(false, undefined, step); break;
-      case 'delete': if (edge) disconnect(edge); else if (step) removeStep(step.id); break;
+      case 'delete': if (group.length > 1) break; if (edge) disconnect(edge); else if (step) removeStep(step.id); break;
       case 'fit': void flow.current?.fitView({ maxZoom: 1, padding: 0.18 }); break;
-      case 'clear': setTab(undefined); setSelected(undefined); setSelectedEdge(undefined); break;
+      case 'clear': setGroup([]); setTab(undefined); setSelected(undefined); setSelectedEdge(undefined); break;
     }
   }
 
@@ -948,6 +1069,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     [item.label, item.recognition, item.action, group, item.recognition === 'AndroidWidget' ? '控件识别' : '',
       item.recognition === 'TemplateMatch' ? '图片匹配' : '', item.action === 'StopTask' ? '结束' : '']
       .some(text => text?.toLowerCase().includes(term))) })).filter(group => group.items.length);
+  const moving = boxes.find(b => dragPositions.has(b.id));
+  const fixed = boxes.filter(b => !dragPositions.has(b.id));
+  const guideX = moving && fixed.some(b => Math.abs(b.x-moving.x)<2);
+  const guideY = moving && fixed.some(b => Math.abs(b.y-moving.y)<2);
   const showTools = mode === 'canvas' && !focus;
   return <Flex vertical className="workflow-editor"
     data-theme={token.colorBgBase === '#000' ? 'dark' : 'light'}
@@ -1027,8 +1152,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         <Tooltip title="添加节点 (N)" placement="right"><Button type="text" icon={<PlusOutlined />} aria-label="添加节点" disabled={locked} onClick={() => addStep()} /></Tooltip>
         <Tooltip title="添加循环" placement="right"><Button type="text" icon={<ReloadOutlined />} aria-label="添加循环" disabled={locked} onClick={() => addStep(true)} /></Tooltip>
         <hr />
+        <Tooltip title="自动整理（可撤销）" placement="right"><Button type="text" aria-label="自动整理" disabled={locked} icon={<DeploymentUnitOutlined />} onClick={tidy} /></Tooltip>
+        <Tooltip title="网格吸附" placement="right"><Button type={snap ? 'primary' : 'text'} aria-label="网格吸附" aria-pressed={snap} icon={<BlockOutlined />} onClick={() => setSnap(!snap)} /></Tooltip>
         <Popover trigger="click" placement="right" title="画布操作" content={<Flex vertical gap={6}>
           <span>双击空白添加节点，拖动圆点连线</span>
+          <span>Shift + 拖动空白框选，拖动选区批量移动</span>
           <span>右键打开菜单，空格 + 拖动平移</span>
           <span>Tab 专注模式 · F 适应画布 · Esc 取消选择</span>
           <span>Ctrl + C / V 复制粘贴 · Ctrl + D 创建副本</span>
@@ -1041,7 +1169,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起插件信息" onClick={() => setTab(undefined)} />}>
         {({ settings, tasks, resources })[tab]}
       </Card>}
-      {showTools && edge && <div className="workflow-floating workflow-edge-actions">
+      {showTools && group.length > 1 && <Space className="workflow-floating workflow-edge-actions" size={2}>
+        <Tag>已选 {group.length}</Tag>
+        <Button size="small" type="text" disabled={locked} onClick={() => align('x',false)}>左对齐</Button>
+        <Button size="small" type="text" disabled={locked} onClick={() => align('y',false)}>顶对齐</Button>
+        <Button size="small" type="text" disabled={locked || group.length<3} onClick={() => align('x',true)}>水平分布</Button>
+        <Button size="small" type="text" disabled={locked || group.length<3} onClick={() => align('y',true)}>垂直分布</Button>
+      </Space>}
+      {showTools && group.length < 2 && edge && <div className="workflow-floating workflow-edge-actions">
         <Button danger type="text" size="small" disabled={locked} onClick={() => disconnect(edge)}>断开连线</Button>
       </div>}
         <Dropdown trigger={['contextMenu']} disabled={locked} menu={{ items: menu, onClick: ({ key }) => command(key, menuPoint) }}>
@@ -1066,14 +1201,20 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             onNodeContextMenu={(_, node) => { selectNode(node.id); }}
             onEdgeContextMenu={(_, link) => { setSelected(undefined); setSelectedEdge(link.id); }}
             onPaneContextMenu={() => { setSelected(undefined); setSelectedEdge(undefined); }}
-            onNodeDragStart={(_, node) => { dragging.current = true; selectNode(node.id); }}
+            snapToGrid={snap} snapGrid={[20,20]} selectionKeyCode="Shift"
+            onSelectionStart={() => { setSelected(undefined); setSelectedEdge(undefined); setGroup([]); }}
+            onNodeDragStart={(_, node) => { dragging.current = true; if (!group.includes(node.id) || group.length < 2) selectNode(node.id); }}
             onNodeDragStop={() => { dragging.current = false; }}
             onNodeClick={(_, node) => selectNode(node.id)}
-            onPaneClick={() => { setSelected(undefined); setSelectedEdge(undefined); setTab(undefined); canvas.current?.focus(); }}
-            onEdgeClick={(_, link) => { setSelected(undefined); setSelectedEdge(link.id); }}
+            onPaneClick={() => { setGroup([]); setSelected(undefined); setSelectedEdge(undefined); setTab(undefined); canvas.current?.focus(); }}
+            onEdgeClick={(_, link) => { setGroup([]); setSelected(undefined); setSelectedEdge(link.id); }}
             onEdgesChange={(changes) => {
               const selection = changes.find((change) => change.type === 'select' && change.selected);
               if (selection?.type === 'select') setSelectedEdge(selection.id);
+            }}
+            onConnectEnd={(_, state) => {
+              if (state.isValid === false && state.toHandle) void message.warning(state.toHandle.id === 'return'
+                ? '只能从循环体内的下一步连接到所属循环的本轮结束' : '连接无效，请检查是否自连或形成闭环');
             }}
             onConnect={(connection) => updateLink(connection)} isValidConnection={validConnection} connectionRadius={26}
             onMoveEnd={(event, viewport) => {
@@ -1084,6 +1225,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             fitView={fitInitially.current && !draft.viewport} defaultViewport={draft.viewport} minZoom={0.1} maxZoom={2}
             fitViewOptions={{ maxZoom: 1, padding: 0.18 }} nodesDraggable={!locked} nodesConnectable={!locked}
             zoomOnDoubleClick={false} panActivationKeyCode="Space" deleteKeyCode={null} edgesReconnectable={false} proOptions={{ hideAttribution: true }}>
+            {moving && (guideX || guideY) && <ViewportPortal>
+              {guideX && <div className="workflow-guide" style={{ left: moving.x, top: moving.y - 10000, height: 20000, borderLeftWidth: 1 }} />}
+              {guideY && <div className="workflow-guide" style={{ top: moving.y, left: moving.x - 10000, width: 20000, borderTopWidth: 1 }} />}
+            </ViewportPortal>}
             <Background gap={20} size={1.2} color={token.colorBorder} />
             {showTools && <ZoomBar />}
             {showTools && !showNode && draft.nodes.length > 1 && <MiniMap pannable zoomable nodeColor={token.colorPrimary}
@@ -1115,7 +1260,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
                 options={['识别前', '动作前', '动作后'].map(value => ({ value, label: value }))}
                 onChange={values => setBreakpoints(prev => ({ ...prev, [step.id]: values }))} />
               <Select placeholder="设备上的已安装任务" aria-label="调试任务" value={chosen?.id}
-                onChange={setDebugTask} options={debugTasks.map(t => {
+                onChange={id => { setDebugTask(id); setAppDevice(undefined); }} options={debugTasks.map(t => {
                   const device = devices.find(d => d.id === t.deviceId)!;
                   return { value: t.id, label: device.name + ' · ' + t.name + ' · ' + device.installed[id] };
                 })} />

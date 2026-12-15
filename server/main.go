@@ -203,6 +203,7 @@ func (s *server) routes(web string) *gin.Engine {
 	device.GET("/interventions/:id", s.pollIntervention)
 	device.PUT("/interventions/:id", s.finishIntervention)
 	admin := api.Group("", s.requireAdmin)
+	admin.POST("/session/refresh", s.renewSession)
 	admin.DELETE("/session", func(c *gin.Context) { s.cookie(c, "", -1); c.Status(204) })
 	admin.GET("/workspace", s.workspace)
 	admin.GET("/notifications", s.listReceivers)
@@ -294,6 +295,12 @@ func (s *server) login(c *gin.Context) {
 		fail(c, 401, "管理员令牌无效")
 		return
 	}
+	s.renewSession(c)
+}
+
+// Called only after successful login or through requireAdmin on explicit activity.
+// Passive workspace polling and event streams must not extend an idle session.
+func (s *server) renewSession(c *gin.Context) {
 	s.cookie(c, s.sessionToken(), 8*60*60)
 	c.Status(204)
 }

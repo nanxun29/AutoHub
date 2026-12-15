@@ -47,14 +47,59 @@ function ConvertPlugin({ id, versions }: { id: string; versions: string[] }) {
   </Form>;
 }
 
-function Login({ success }: { success: () => void }) {
-  const { message } = App.useApp();
-  return <Flex justify="center" align="center" style={{ minHeight: '100vh' }}><Card title="登录 AutoHub" style={{ width: 'min(360px, 100% - 24px)' }}>
+function Login({ success, expired = false }: { success: () => void; expired?: boolean }) {
+  const [failure, setFailure] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = dialog.current;
+    el?.showModal();
+    return () => el?.close();
+  }, []);
+  const form = <Card title={expired ? '登录已过期' : '登录 AutoHub'} style={{ width: 'min(360px, 100vw - 32px)' }}>
+    {expired && <Typography.Paragraph>当前页面已保留。重新登录后可继续操作，未完成的保存或发布需要重试。请勿刷新页面。</Typography.Paragraph>}
+    {failure && <Alert type="error" showIcon title={failure} style={{ marginBottom: 16 }} />}
     <ProForm<{ token: string }> submitter={{ resetButtonProps: false, searchConfig: { submitText: '登录' } }} onFinish={async ({ token }) => {
+      setFailure('');
       try { await api('/session', json('POST', { token })); success(); }
-      catch (error) { void message.error((error as Error).message); }
+      catch (error) { setFailure((error as Error).message); }
     }}><Form.Item name="token" label="管理员令牌" rules={[{ required: true }]}><Input.Password autoComplete="current-password" /></Form.Item></ProForm>
-  </Card></Flex>;
+  </Card>;
+  // The native modal also blocks existing drawers and popovers without unmounting the page.
+  return expired ? <dialog ref={dialog} className="hub-reauth" aria-label="重新登录"
+    onCancel={event => event.preventDefault()} onKeyDown={event => event.stopPropagation()}>{form}</dialog>
+    : <Flex justify="center" align="center" style={{ minHeight: '100vh' }}>{form}</Flex>;
+}
+
+function useActiveSession(enabled: boolean, check: () => Promise<void>) {
+  const pending = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    if (!enabled) return;
+    let next = 0;
+    const renew = (event: Event) => {
+      if (!event.isTrusted || document.visibilityState !== 'visible' || Date.now() < next || pending.current) return;
+      const request = new AbortController();
+      pending.current = request;
+      next = Date.now() + 5 * 60_000;
+      void api('/session/refresh', { method: 'POST', signal: request.signal }).catch(error => {
+        if (request.signal.aborted) return;
+        next = Date.now() + 30_000;
+        if (error instanceof APIError && error.status === 401) void check();
+      }).finally(() => {
+        if (pending.current === request) pending.current = undefined;
+      });
+    };
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input'];
+    for (const name of events) window.addEventListener(name, renew, { capture: true, passive: true });
+    const verify = () => { void check(); };
+    window.addEventListener('autohub:unauthorized', verify);
+    return () => {
+      for (const name of events) window.removeEventListener(name, renew, true);
+      window.removeEventListener('autohub:unauthorized', verify);
+      pending.current?.abort();
+      pending.current = undefined;
+    };
+  }, [enabled, check]);
+  return pending;
 }
 
 function PluginEditor({ draft, save }: { draft: Manifest; save: (value: Manifest) => Promise<void> }) {
@@ -196,26 +241,38 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     try { const next = await api<WorkspaceData>('/workspace'); if (ticket === revision.current) { setData(next); setError(''); setLogin(false); } }
     catch (failure) {
       if (ticket !== revision.current) return;
-      if (failure instanceof APIError && failure.status === 401) { setLogin(true); setData(undefined); }
+      if (failure instanceof APIError && failure.status === 401) { setLogin(true); setError(''); }
       else setError((failure as Error).message);
     }
   }, []);
 
+  const renewal = useActiveSession(!!data && !login, refresh);
+  const logout = async () => {
+    renewal.current?.abort();
+    try {
+      await api('/session', { method: 'DELETE' });
+      ++revision.current;
+      setData(undefined);
+      setDetail(undefined);
+      setPreview(undefined);
+      setLogin(true);
+    } catch (failure) { void message.error((failure as Error).message); }
+  };
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { setDetail(undefined); setPreview(undefined); }, [pathname]);
-  useEffect(() => { if (pathname === '/plugins') void refresh(); }, [pathname, refresh]);
+  useEffect(() => { if (pathname === '/plugins' && !login) void refresh(); }, [pathname, refresh, login]);
   useEffect(() => {
-    if (!data) return;
+    if (!data || login) return;
     const stream = new EventSource('/api/v1/events');
     const timer = window.setInterval(() => void refresh(), 5000);
     stream.onmessage = () => void refresh();
     return () => { stream.close(); clearInterval(timer); };
-  }, [!!data, refresh]);
+  }, [!!data, refresh, login]);
   useEffect(() => {
     let cancelled = false;
     let request = 0;
     setEvents([]);
-    if (!runID) return;
+    if (!runID || login) return;
     const reload = () => {
       const ticket = ++request;
       return api<RunEvent[]>(`/runs/${runID}/events`).then((list) => {
@@ -227,14 +284,15 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     stream.onmessage = (event) => { if (JSON.parse(event.data).runId === runID) void reload(); };
     const timer = window.setInterval(reload, 3500);
     return () => { cancelled = true; stream.close(); clearInterval(timer); };
-  }, [runID]);
+  }, [runID, login]);
 
   const action = async (work: () => Promise<void>) => {
     try { await work(); await refresh(); }
     catch (failure) { void message.error((failure as Error).message); }
   };
 
-  if (login) return <Login success={() => void refresh()} />;
+  const signIn = login && <Login expired={!!data} success={() => { setLogin(false); void refresh(); }} />;
+  if (login && !data) return signIn;
   if (!data) return <Flex vertical align="center" gap="middle" style={{ padding: 32 }}>
     <Typography.Text>{error || '正在连接 AutoHub…'}</Typography.Text>{error && <Button onClick={() => void refresh()}>重试</Button>}
   </Flex>;
@@ -330,11 +388,11 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     return <Empty />;
   }
 
-  if (editingWorkflow) return <WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />;
+  if (editingWorkflow) return <>{signIn}<WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} /></>;
 
-  return <ProLayout {...defaultSettings} className="hub-workspace" layout="side" fixedHeader siderWidth={208} title="AutoHub" logo={<AppstoreOutlined />} locale="zh-CN" navTheme={dark ? 'realDark' : 'light'} location={{ pathname: page.path }} route={{ path: '/', routes }}
+  return <>{signIn}<ProLayout {...defaultSettings} className="hub-workspace" layout="side" fixedHeader siderWidth={208} title="AutoHub" logo={<AppstoreOutlined />} locale="zh-CN" navTheme={dark ? 'realDark' : 'light'} location={{ pathname: page.path }} route={{ path: '/', routes }}
     menuItemRender={(item, children) => item.path ? <Link aria-label={item.name} to={item.path}>{children}</Link> : children}
-    actionsRender={() => [<Badge key="online" status={data.devices.some(online) ? 'success' : 'default'} text={data.devices.filter(online).length + ' 台在线'} />, <Button type="text" key="theme" aria-label="切换主题" icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={changeTheme} />, <Button type="text" key="logout" onClick={() => void action(() => api('/session', { method: 'DELETE' }))}>退出</Button>]}>
+    actionsRender={() => [<Badge key="online" status={data.devices.some(online) ? 'success' : 'default'} text={data.devices.filter(online).length + ' 台在线'} />, <Button type="text" key="theme" aria-label="切换主题" icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={changeTheme} />, <Button type="text" key="logout" onClick={() => void logout()}>退出</Button>]}>
     <PageContainer title={page.name} breadcrumbRender={false} extra={page.path === '/devices' ? [<Button key="pair" type="primary" onClick={() => void action(async () => {
       setPair(await api('/pairing-codes', { method: 'POST' })); setDetail({ kind: 'pair' });
     })}>配对设备</Button>] : page.path === '/plugins' ? [
@@ -404,7 +462,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
       {preview && <DevicePreview key={preview.id} device={preview.id} name={preview.name} close={() => setPreview(undefined)} />}
       <Drawer open={!!detail} title={heading} size={520} destroyOnHidden onClose={() => setDetail(undefined)}>{drawer()}</Drawer>
     </PageContainer>
-  </ProLayout>;
+  </ProLayout></>;
 }
 
 export default function Workspace() {

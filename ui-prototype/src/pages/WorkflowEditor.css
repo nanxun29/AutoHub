@@ -157,7 +157,7 @@
 .workflow-step-return .react-flow__handle-left { left: -14px; right: auto; }
 .workflow-step .react-flow__handle {
   --port-color: var(--workflow-primary);
-  width: 26px;
+  width: 12px;
   height: 26px;
   border: 0;
   display: grid;
@@ -165,7 +165,14 @@
   background: transparent;
   touch-action: none;
 }
+/* React Flow anchors paths to the handle box. Enlarge only the hit area. */
+.workflow-step .react-flow__handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 -7px;
+}
 .workflow-step .react-flow__handle::after {
+  box-sizing: border-box;
   content: "";
   width: 12px;
   height: 12px;
@@ -244,3 +251,4 @@
 .workflow-app-list .ant-btn > span:last-child { white-space: normal; overflow-wrap: anywhere; }
 .workflow-app-list .ant-btn[aria-pressed=true] { background: #1677ff14; color: #1677ff; }
 .workflow-app-list .ant-avatar { flex-shrink: 0; }
+.workflow-guide { position: absolute; pointer-events: none; border: 0 dashed var(--workflow-primary); }

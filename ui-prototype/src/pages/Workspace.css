@@ -18,3 +18,5 @@
   .hub-workspace .ant-pro-page-container-children-container { padding-inline: 12px; }
   .hub-workspace .ant-card-body { padding: 14px; }
 }
+.hub-reauth { padding: 0; border: 0; border-radius: 10px; background: transparent; }
+.hub-reauth::backdrop { background: #101828; }

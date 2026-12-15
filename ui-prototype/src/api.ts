@@ -20,6 +20,10 @@ export class APIError extends Error {
 export async function api<T = void>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/v1${path}`, { ...options, credentials: 'same-origin' });
   if (!response.ok) {
+    // Verify session loss promptly on failed edits without replaying any writes.
+    if (response.status === 401 && path !== '/workspace' && !path.startsWith('/session')) {
+      window.dispatchEvent(new Event('autohub:unauthorized'));
+    }
     const body = await response.json().catch(() => undefined) as ({ error?: string } & APIError['details']);
     throw new APIError(response.status, body?.error ?? `请求失败（${response.status}）`, body);
   }
