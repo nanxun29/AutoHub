@@ -73,7 +73,7 @@ internal fun TestAppSettings(apps: TestApps, running: Boolean) {
             }
         }
     }
-    Text("仅授权测试用的第三方应用。安装需要导入单个 APK，撤销授权会移除本地安装包，不会卸载应用。")
+    Text("仅授权测试用的第三方应用。授权同签名安装时可用已安装应用或单个 APK 作为签名依据，撤销授权会移除本地安装包，不会卸载应用。")
     OutlinedButton(enabled = enabled, onClick = { picker.launch(arrayOf("*/*")) }) {
         Text(if (busy) "正在读取…" else "导入测试 APK")
     }
@@ -83,17 +83,23 @@ internal fun TestAppSettings(apps: TestApps, running: Boolean) {
     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
     entries.forEach { (name, hasApk) ->
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(name + if (hasApk) " · 含 APK" else "", Modifier.weight(1f))
+            Text(name + (if (apps.external(name)) " · 同签名安装" else "") + if (hasApk) " · 含 APK" else "", Modifier.weight(1f))
             TextButton(enabled = enabled, onClick = {
                 runCatching { apps.remove(name) }.onSuccess { entries = apps.list() }.onFailure { error = it.message.orEmpty() }
             }) { Text("撤销") }
         }
     }
     candidate?.let { item ->
+        var external by remember(item) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = ::cancel, title = { Text("授权应用测试？") },
-            text = { Text("${item.pkg}  ${item.version}\n授权后，此设备的自动化任务可卸载该应用、清除全部数据，或安装已导入的 APK。数据不可恢复，请只使用可信的测试应用。") },
+            text = { Column { Text("${item.pkg}  ${item.version}\n授权后，此设备的自动化任务可卸载该应用、清除全部数据，或安装已导入的 APK。数据不可恢复，请只使用可信的测试应用。")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = external, onCheckedChange = { external = it })
+                    Text("允许任务通过网址或插件安装同包名、同签名的 APK")
+                }
+            } },
             confirmButton = { TextButton(enabled = enabled, onClick = {
-                runCatching { apps.approve(item) }.onSuccess {
+                runCatching { apps.approve(item, external) }.onSuccess {
                     entries = apps.list()
                     pkg = ""
                     candidate = null

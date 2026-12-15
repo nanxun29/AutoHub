@@ -12,7 +12,7 @@ export const recognitionLabels = {
 };
 
 export type Recognition = keyof typeof recognitionLabels;
-export type ModelKind = 'classify' | 'detect';
+export type ModelKind = 'classify' | 'detect' | 'apk';
 export type WorkflowModel = { kind: ModelKind; name: string; size: number };
 export type RecognitionSpec = {
   recognition: Recognition;

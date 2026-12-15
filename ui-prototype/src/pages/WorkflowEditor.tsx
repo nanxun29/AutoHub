@@ -57,7 +57,12 @@ type LoopSpec = {
   region?: RelativePosition;
 };
 
+type InstallSource = {
+  source: 'url' | 'asset'; url?: string; asset?: string; sha256?: string;
+  headers?: Record<string,string>; retries?: number; timeoutSeconds?: number;
+};
 type Step = RecognitionSpec & {
+  install?: InstallSource;
   id: string;
   label: string;
   x: number;
@@ -117,7 +122,7 @@ const appTestHints: Partial<Record<ActionType, string>> = {
 const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
-  return { action, intervention: action === 'WaitForOperator' || action === 'NotifyQR'
+  return { action, install: undefined, intervention: action === 'WaitForOperator' || action === 'NotifyQR'
     ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined };
 }
 
@@ -344,6 +349,48 @@ function InterventionFields({ action, value, update }: { action: ActionType; val
   </>;
 }
 
+function InstallFields({value, models, onChange}: {
+  value?: InstallSource; models: WorkflowModel[]; onChange: (value?: InstallSource)=>void;
+}) {
+  const patch = (change: Partial<InstallSource>) => value && onChange({...value,...change});
+  const headers = Object.entries(value?.headers ?? {});
+  const replaceHeaders = (rows: string[][]) => patch({headers:Object.fromEntries(rows)});
+  return <>
+    <Field label="安装来源"><Select aria-label="安装来源" value={value?.source ?? 'local'}
+      options={[{value:'local',label:'设备本地 APK'},{value:'url',label:'远程 URL'},{value:'asset',label:'插件资源'}]}
+      onChange={source=>onChange(source==='local' ? undefined : source==='url' ? {source,timeoutSeconds:120,retries:2} : {source:'asset'})}/></Field>
+    {value?.source==='url' && <>
+      <Field label="APK 下载直链"><Input aria-label="APK 下载直链" placeholder="https://example.com/app.apk" value={value.url}
+        onChange={e=>patch({url:e.target.value.trim()})}/></Field>
+      <Typography.Paragraph type="secondary">不跟随重定向。HTTP 需 SHA256 且不支持请求头。地址和请求头将写入草稿及插件包，请勿填写长期密钥。</Typography.Paragraph>
+      <Flex gap={8}>
+        <Field label="超时（秒）"><InputNumber aria-label="超时秒数" min={1} max={600} precision={0} value={value.timeoutSeconds ?? 120}
+          onChange={n=>patch({timeoutSeconds:n ?? 120})}/></Field>
+        <Field label="重试次数"><InputNumber aria-label="重试次数" min={0} max={5} precision={0} value={value.retries ?? 0}
+          onChange={n=>patch({retries:n ?? 0})}/></Field>
+      </Flex>
+      <Field label="自定义请求头">
+        {headers.map(([name,v],i)=><Space.Compact key={i} block style={{marginBottom:6}}>
+          <Input aria-label="请求头名称" placeholder="名称" value={name} onChange={e=>{
+            const key=e.target.value;
+            if (!headers.some(([k],j)=>i!==j && k.toLowerCase()===key.toLowerCase())) {
+              headers[i]=[key,v]; replaceHeaders(headers);
+            }
+          }}/>
+          <Input aria-label="请求头值" placeholder="值" value={v} onChange={e=>{headers[i]=[name,e.target.value];replaceHeaders(headers)}}/>
+          <Button icon={<DeleteOutlined/>} aria-label="移除请求头" onClick={()=>replaceHeaders(headers.filter((_,j)=>i!==j))}/>
+        </Space.Compact>)}
+        <Button size="small" disabled={headers.length>=16 || headers.some(([key])=>!key)} onClick={()=>replaceHeaders([...headers,['','']])}>添加请求头</Button>
+      </Field>
+    </>}
+    {value?.source==='asset' && <Field label="插件 APK"><Select aria-label="插件 APK" placeholder="在资源面板上传 APK（≤48 MiB）"
+      value={value.asset} options={models.filter(m=>m.kind==='apk').map(m=>({value:m.name,label:m.name}))}
+      onChange={asset=>patch({asset})}/></Field>}
+    {value && <Field label="SHA256"><Input aria-label="SHA256" placeholder={value.url?.startsWith('http:')?'必填，64 位十六进制':'可选，64 位十六进制'}
+      value={value.sha256} onChange={e=>patch({sha256:e.target.value.trim()})}/></Field>}
+  </>;
+}
+
 function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDevice, disabled, uploadTemplate, update, remove }: {
   step: Step; nodes: Step[]; images: Resource[]; models: WorkflowModel[]; disabled: boolean;
   devices: Device[]; appDevice?: string; rememberDevice: (id: string) => void;
@@ -534,15 +581,16 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         ...(appTestHints[action] ? { package: undefined } : {}), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
         ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined } : {}) })} /></Field>
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
+    {step.action === 'InstallApp' && <InstallFields value={step.install} models={models} onChange={install=>update({install})}/>}
     {usesPackage(step.action) && <Field label="Android 应用包名">
       <Input aria-label="Android 应用包名" placeholder="com.example.app" value={step.package ?? ''}
         onChange={(event) => update({ package: event.target.value.trim() })} />
-      <LauncherPicker mode={step.action === 'InstallApp' ? 'apk' : appTestHints[step.action] ? 'test' : 'launcher'} devices={devices} preferred={appDevice} value={step.package}
+      <LauncherPicker mode={step.action === 'InstallApp' && !step.install ? 'apk' : appTestHints[step.action] ? 'test' : 'launcher'} devices={devices} preferred={appDevice} value={step.package}
         choose={(pkg, device) => { rememberDevice(device); update({ package: pkg }); }} />
     </Field>}
     {appTestHints[step.action] && <Alert showIcon style={{ marginBottom: 12 }}
       type={step.action === 'UninstallApp' || step.action === 'ClearAppData' ? 'warning' : 'info'}
-      title={appTestHints[step.action]} description="仅限在设备端授权的第三方测试应用。每台执行设备都需要单独授权。" />}
+      title={step.install ? "在设备端「设置 → 测试应用」重新授权并勾选同签名安装。已安装时保留数据覆盖安装。" : appTestHints[step.action]} description="仅限在设备端授权的第三方测试应用。每台执行设备都需要单独授权。" />}
     {(step.action === 'Click' || step.action === 'LongPress') && <Field label="动作坐标（留空则使用识别位置）">
       {anchors.some(a => a.value !== step.id) && <Select
         aria-label="引用上游识别框中心" placeholder="引用上游识别框中心" style={{ width: '100%' }}
@@ -1178,16 +1226,20 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         {resourceActions(image.name, references)}
       </Card>;
     })}
-    <Typography.Text strong>ONNX 模型</Typography.Text>
+    <Typography.Text strong>应用与模型</Typography.Text>
+    <Upload accept=".apk" showUploadList={false} disabled={locked}
+      beforeUpload={file=>{void mutateResource(file.name,file,'apk');return Upload.LIST_IGNORE}}>
+      <Button icon={<UploadOutlined/>} disabled={locked}>上传 APK（≤48 MiB）</Button>
+    </Upload>
     {(['classify', 'detect'] as const).map((kind) => <Upload key={kind} accept=".onnx" showUploadList={false} disabled={locked}
       beforeUpload={(file) => { void mutateResource(file.name, file, kind); return Upload.LIST_IGNORE; }}>
       <Button icon={<UploadOutlined />} disabled={locked}>上传{kind === 'classify' ? '分类' : '检测'}模型</Button>
     </Upload>)}
     {models.map(({ name, kind, size }) => {
-      const references = draft.nodes.filter((node) => usesRecognition(node, (value) => modelKind(value.recognition) === kind && value.model === name, lookupNode));
+      const references = draft.nodes.filter((node) => kind === 'apk' ? node.install?.asset===name : usesRecognition(node, (value) => modelKind(value.recognition) === kind && value.model === name, lookupNode));
       return <Card key={`${kind}/${name}`} size="small">
         <Typography.Text className="workflow-resource-name">{name}</Typography.Text><br />
-        <Typography.Text type="secondary">{kind === 'classify' ? '分类' : '检测'} · {size >= 1048576 ? `${(size / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(size / 1024))} KiB`}</Typography.Text>
+        <Typography.Text type="secondary">{kind === 'apk' ? 'APK' : kind === 'classify' ? '分类' : '检测'} · {size >= 1048576 ? `${(size / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(size / 1024))} KiB`}</Typography.Text>
         {resourceActions(name, references, kind)}
       </Card>;
     })}

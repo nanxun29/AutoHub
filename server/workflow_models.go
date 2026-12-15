@@ -27,6 +27,9 @@ type workflowAssets struct {
 }
 
 func validModel(kind, name string) bool {
+	if kind == "apk" {
+		return len(name) <= 180 && apkFilename.MatchString(name)
+	}
 	return (kind == "classify" || kind == "detect") && len(name) <= 180 && path.Clean(name) == name &&
 		!strings.HasPrefix(name, "/") && !strings.HasPrefix(name, "../") && !strings.ContainsAny(name, "\\:\x00\r\n") && path.Ext(name) == ".onnx"
 }
@@ -152,19 +155,19 @@ func (s *server) mutateWorkflowModel(c *gin.Context, upload bool) {
 	id, kind, name := c.Param("id"), c.Query("kind"), c.Query("name")
 	revision, err := strconv.ParseInt(c.Query("revision"), 10, 64)
 	if err != nil || revision < 1 || !validModel(kind, name) {
-		fail(c, 400, "请选择分类或检测，并使用有效的 .onnx 文件名")
+		fail(c, 400, "请检查资源类型和文件名")
 		return
 	}
 	model := WorkflowModel{PluginID: id, Kind: kind, Name: name}
 	if upload {
 		model.Content, err = io.ReadAll(httpMax(c, maxModel))
 		if err != nil {
-			fail(c, 413, "模型超过 48 MiB 或无法读取")
+			fail(c, 413, "资源超过 48 MiB 或无法读取")
 			return
 		}
 		model.Size = int64(len(model.Content))
-		if !validONNX(model.Content) {
-			fail(c, 400, "请上传有效的自包含 ONNX 模型")
+		if !validResource(kind, model.Content) {
+			fail(c, 400, "请上传有效的单个 APK 或自包含 ONNX 模型")
 			return
 		}
 	}
@@ -184,21 +187,23 @@ func (s *server) mutateWorkflowModel(c *gin.Context, upload bool) {
 				return err
 			}
 			if stats.Matches != 0 {
-				return workflowConflict("该类型下已存在同名 ONNX 模型")
+				return workflowConflict("该类型下已存在同名资源")
 			}
 			if stats.Size+model.Size > maxExpanded {
-				return badRequest("模型资源总大小超限")
+				return badRequest("资源总大小超限")
 			}
 			if err := tx.Create(&model).Error; err != nil {
 				return err
 			}
 		} else {
-			refs, err := workflowResourceReferences(draft.Graph, func(n WorkflowNode) bool { return modelKind(n.Recognition) == kind && n.Model == name })
+			refs, err := workflowResourceReferences(draft.Graph, func(n WorkflowNode) bool {
+				return kind == "apk" && n.Install != nil && n.Install.Asset == name || modelKind(n.Recognition) == kind && n.Model == name
+			})
 			if err != nil {
 				return err
 			}
 			if len(refs) > 0 {
-				return workflowConflict("模型仍被以下节点引用：" + strings.Join(refs, "、"))
+				return workflowConflict("资源仍被以下节点引用：" + strings.Join(refs, "、"))
 			}
 			result := tx.Delete(&model)
 			if result.Error != nil {

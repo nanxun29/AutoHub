@@ -171,6 +171,12 @@ func (s *server) install(c *gin.Context) {
 				return badRequest("该插件使用识别策略，请升级 Android AutoHub 并重新连接")
 			}
 		}
+		if archiveHasMarker(version.Archive, installMarker) {
+			peer, online := s.launchers.Load(device.ID)
+			if !online || !peer.(*launcherPeer).installV2 {
+				return badRequest("请升级支持远程及插件 APK 安装的 Android 客户端并重新连接")
+			}
+		}
 		if archiveHasMarker(version.Archive, appTestMarker) {
 			peer, online := s.launchers.Load(device.ID)
 			if !online || !peer.(*launcherPeer).appTests {

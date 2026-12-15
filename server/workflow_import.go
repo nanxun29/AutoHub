@@ -43,7 +43,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
-		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
+		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
 			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
@@ -77,8 +77,8 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			assets.Images = append(assets.Images, image)
 		case strings.HasPrefix(file.Name, "model/"):
 			kind, name, ok := modelArchivePath(file.Name)
-			if !ok || !validONNX(data) {
-				return graph, assets, badRequest(file.Name + "：ONNX 模型路径或内容无效")
+			if !ok || !validResource(kind, data) {
+				return graph, assets, badRequest(file.Name + "：资源路径或内容无效")
 			}
 			assets.Models = append(assets.Models, WorkflowModel{Kind: kind, Name: name, Content: data, Size: int64(len(data))})
 		case strings.HasPrefix(file.Name, "pipeline/") && strings.HasSuffix(file.Name, ".json"):
@@ -296,16 +296,20 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || name != interactiveActionName && name != appTestAction {
+		if err := read("custom_action", &name); err != nil || name != interactiveActionName && name != appTestAction && name != installAction {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
-		if name == appTestAction {
+		if name == appTestAction || name == installAction {
 			var params appTestParams
 			obj, err := workflowObject(fields["custom_action_param"])
-			if err != nil || workflowFields(obj, "operation", "package") != nil || read("custom_action_param", &params) != nil || !params.valid(incomplete) {
+			if err != nil || workflowFields(obj, "operation", "package", "install") != nil || read("custom_action_param", &params) != nil || !params.valid(incomplete) {
 				return node, fmt.Errorf("应用测试动作或包名无效")
 			}
+			if (params.Install != nil) != (name == installAction) || params.Install != nil && (params.Operation != "InstallApp" || params.Install.validate(incomplete) != nil) {
+				return node, fmt.Errorf("安装来源无效")
+			}
+			node.Install = params.Install
 			node.Action, node.Package = params.Operation, params.Package
 			break
 		}

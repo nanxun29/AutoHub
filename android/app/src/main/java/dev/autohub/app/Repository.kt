@@ -1,5 +1,6 @@
 package dev.autohub.app
 
+import android.os.ParcelFileDescriptor
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
@@ -142,7 +143,7 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -239,6 +240,13 @@ class Repository(private val context: Context) {
         override fun testUser() = android.os.Process.myUid() / 100000
         override fun openTestApp(pkg: String) = if (binding != null && credentials === binding && !stopRequested.get())
             TestApps(context, binding.getString("deviceId")).open(pkg) else null
+        override fun prepareInstall(pkg: String, config: String, asset: ParcelFileDescriptor?): ParcelFileDescriptor? {
+            return asset.use {
+                check(binding != null && credentials === binding && !stopRequested.get()) { "任务已停止" }
+                val apps = TestApps(context, binding.getString("deviceId"))
+                apps.prepareInstall(pkg, JSONObject(config), asset) { credentials !== binding || stopRequested.get() }
+            }
+        }
         override fun isolatedNode(): String = node
         override fun holdStage(stage: String): Boolean = !stopRequested.get() && debugBar.hold(stage)
         override fun open(id: String, configuration: String, image: ByteArray): String {
@@ -548,7 +556,7 @@ class Repository(private val context: Context) {
         val secret = checkNotNull(credentials)
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
-            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
+            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
     }
 
     private fun body(response: Response): String {

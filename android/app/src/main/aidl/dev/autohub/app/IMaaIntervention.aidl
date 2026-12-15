@@ -10,4 +10,5 @@ interface IMaaIntervention {
     boolean finish(String id, String actionId, boolean ok, boolean cancel);
     int testUser();
     @nullable ParcelFileDescriptor openTestApp(String pkg);
+    @nullable ParcelFileDescriptor prepareInstall(String pkg, String config, in @nullable ParcelFileDescriptor asset);
 }

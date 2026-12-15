@@ -93,7 +93,7 @@ func (s *server) socket(c *gin.Context) {
 	var appRequests chan string
 	if c.GetHeader(launcherHeader) == "1" {
 		appRequests = make(chan string)
-		peer := &launcherPeer{policies: c.GetHeader(policyHeader) == "1", appTests: c.GetHeader(appTestHeader) == "1", send: appRequests, done: make(chan struct{})}
+		peer := &launcherPeer{installV2: c.GetHeader(installHeader) == "2", policies: c.GetHeader(policyHeader) == "1", appTests: c.GetHeader(appTestHeader) == "1", send: appRequests, done: make(chan struct{})}
 		s.launchers.Store(id, peer)
 		defer close(peer.done)
 		defer s.launchers.CompareAndDelete(id, peer)

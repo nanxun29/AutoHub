@@ -31,7 +31,7 @@ internal class AppTestAction(private val work: File, private val bridge: IMaaInt
     private val callback = CustomAction { _, _, _, _, params, _, _, _ ->
         try {
             val data = JSONObject(params.getString(0, "UTF-8"))
-            run(data.getString("operation"), data.getString("package"))
+            run(data.getString("operation"), data.getString("package"), data.optJSONObject("install"))
             1
         } catch (e: Exception) {
             report("应用测试失败：${e.message.orEmpty().take(300)}")
@@ -41,12 +41,22 @@ internal class AppTestAction(private val work: File, private val bridge: IMaaInt
 
     fun register(maa: Maa, resource: Pointer) {
         check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubAppTestV1", callback, null).toInt() != 0)
+        check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubInstallV2", callback, null).toInt() != 0)
     }
 
-    private fun run(op: String, pkg: String) {
+    private fun run(op: String, pkg: String, install: JSONObject?) {
         require(validTestPackage(pkg)) { "无效测试包名" }
         val user = bridge.testUser()
-        val fd = checkNotNull(bridge.openTestApp(pkg)) { "请在此设备的 AutoHub 设置中授权测试应用 $pkg" }
+        val fd = checkNotNull(if (install == null) bridge.openTestApp(pkg) else {
+            require(op == "InstallApp")
+            val asset = if (install.getString("source") == "asset") {
+                val name = install.getString("asset")
+                require(name == File(name).name && name.endsWith(".apk"))
+                ParcelFileDescriptor.open(File(work, "model/apk/$name"), ParcelFileDescriptor.MODE_READ_ONLY)
+            } else null
+            report("准备并校验 APK · $pkg")
+            asset.use { bridge.prepareInstall(pkg, install.toString(), it) }
+        }) { "请在此设备的 AutoHub 设置中授权测试应用 $pkg" }
         fd.use {
             val args = testArguments(op, pkg, user, fd.statSize)
             report("应用测试 · $op · $pkg")

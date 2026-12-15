@@ -64,6 +64,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	adaptiveNodes := map[string]WorkflowNode{}
 	hasCoordinateMarker := false
 	var total uint64
+	var hasInstall, usesInstall bool
 	var hasAppTests, usesAppTests, hasPolicy, usesPolicy bool
 	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget, hasV2, needsV2 bool
 	for _, file := range archive.File {
@@ -80,9 +81,9 @@ func validateArchive(data []byte) (Manifest, error) {
 		}
 		total += file.UncompressedSize64
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
-		_, _, isModel := modelArchivePath(name)
+		kind, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
-		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != coordinateMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
+		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != installMarker && name != coordinateMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -94,8 +95,11 @@ func validateArchive(data []byte) (Manifest, error) {
 		if readErr != nil || uint64(len(body)) != file.UncompressedSize64 {
 			return manifest, errors.New("插件文件校验失败")
 		}
-		if isModel && !validONNX(body) {
-			return manifest, fmt.Errorf("%s：需要有效的自包含 ONNX 模型", name)
+		if isModel && kind == "apk" {
+			usesInstall = true
+		}
+		if isModel && !validResource(kind, body) {
+			return manifest, fmt.Errorf("%s：模型或 APK 资源无效", name)
 		}
 		if isModel || image {
 			resources[name] = true
@@ -125,6 +129,11 @@ func validateArchive(data []byte) (Manifest, error) {
 				return manifest, errors.New("识别策略版本标记无效")
 			}
 			hasPolicy = true
+		} else if name == installMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":2}`)) {
+				return manifest, errors.New("APK 安装版本标记无效")
+			}
+			hasInstall = true
 		} else if name == appTestMarker {
 			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
 				return manifest, errors.New("应用测试版本标记无效")
@@ -194,6 +203,7 @@ func validateArchive(data []byte) (Manifest, error) {
 					}
 					if isAppTest(authored.Action) {
 						usesAppTests = true
+						usesInstall = usesInstall || authored.Install != nil
 					} else if authored.Intervention != nil {
 						usesInteractive = true
 					} else {
@@ -227,6 +237,9 @@ func validateArchive(data []byte) (Manifest, error) {
 	}
 	if hasPolicy != usesPolicy {
 		return manifest, errors.New("识别策略版本标记与 Pipeline 不一致")
+	}
+	if hasInstall != usesInstall {
+		return manifest, errors.New("APK 安装来源版本不匹配")
 	}
 	if hasAppTests != usesAppTests {
 		return manifest, errors.New("应用测试版本标记与 Pipeline 不一致")
@@ -448,6 +461,10 @@ func (s *server) download(c *gin.Context) {
 	}
 	if archiveHasMarker(version.Archive, policyMarker) && c.GetHeader(policyHeader) != "1" {
 		fail(c, 409, "请升级到支持识别策略的 Android 客户端")
+		return
+	}
+	if archiveHasMarker(version.Archive, installMarker) && c.GetHeader(installHeader) != "2" {
+		fail(c, 409, "请升级支持远程及插件 APK 安装的 Android 客户端")
 		return
 	}
 	if archiveHasMarker(version.Archive, appTestMarker) && c.GetHeader(appTestHeader) != "1" {

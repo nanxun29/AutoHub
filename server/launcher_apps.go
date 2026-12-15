@@ -34,11 +34,12 @@ type launcherRequest struct {
 
 // One transient request per connected phone. Never persist inventories or icons.
 type launcherPeer struct {
-	policies bool
-	appTests bool
-	send     chan string
-	done     chan struct{}
-	pending  atomic.Pointer[launcherRequest]
+	policies  bool
+	appTests  bool
+	installV2 bool
+	send      chan string
+	done      chan struct{}
+	pending   atomic.Pointer[launcherRequest]
 }
 
 func (s *server) listLauncherApps(c *gin.Context) {

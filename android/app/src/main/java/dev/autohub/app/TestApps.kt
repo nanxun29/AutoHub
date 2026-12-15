@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import java.io.File
+import java.security.MessageDigest
+import org.json.JSONObject
 
 private val testPackage = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 internal fun validTestPackage(pkg: String) = pkg.length <= 255 && pkg != "dev.autohub.app" && testPackage.matches(pkg)
@@ -36,6 +38,7 @@ internal class TestApps(private val context: Context, binding: String) {
 
     // Only private copies for this binding. Never touch the original document or installed packages.
     fun revokeAll() {
+        File(dir, ".signers").deleteRecursively()
         dir.listFiles().orEmpty().forEach { if (it.isFile && validTestPackage(it.name)) it.delete() }
         dir.delete()
     }
@@ -73,16 +76,57 @@ internal class TestApps(private val context: Context, binding: String) {
         }
     }
 
-    fun approve(candidate: TestCandidate) {
+    private fun pin(pkg: String) = File(File(dir, ".signers"), pkg)
+
+    private fun signer(pkg: String, file: File?): String {
+        val signing = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val info = if (file == null) pm.getPackageInfo(pkg, signing) else pm.getPackageArchiveInfo(file.path, signing)
+        check(info != null && info.packageName == pkg) { "APK 包名不匹配或安装包无效" }
+        val certs = info.signingInfo?.apkContentsSigners
+        check(!certs.isNullOrEmpty()) { "无法验证 APK 签名" }
+        return certs.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).digestHex() }.sorted().joinToString(",")
+    }
+
+    fun external(pkg: String) = validTestPackage(pkg) && pin(pkg).isFile
+
+    fun prepareInstall(pkg: String, config: JSONObject, asset: ParcelFileDescriptor?, stopped: () -> Boolean): ParcelFileDescriptor {
+        check(external(pkg) && File(dir, pkg).isFile) { "请在设置 → 测试应用中授权同签名安装" }
+        val trusted = pin(pkg).readText()
+        val tmp = File.createTempFile("install-", ".apk", context.cacheDir)
+        try {
+            when (config.getString("source")) {
+                "url" -> downloadInstall(config, tmp, stopped)
+                "asset" -> ParcelFileDescriptor.AutoCloseInputStream(checkNotNull(asset)).use {
+                    copyInstall(it, tmp, config.optString("sha256"), stopped)
+                }
+                else -> error("安装来源无效")
+            }
+            check(signer(pkg, tmp) == trusted) { "APK 签名与设备授权不符" }
+            check(!stopped() && external(pkg) && pin(pkg).readText() == trusted) { "任务已停止或授权已撤销" }
+            return ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    fun approve(candidate: TestCandidate, allowExternal: Boolean) {
         require(validTestPackage(candidate.pkg))
+        val trusted = if (allowExternal) signer(candidate.pkg, candidate.file) else null
+        val pin = pin(candidate.pkg)
+        check(!pin.exists() || pin.delete()) { "更新签名授权失败" }
         dir.mkdirs()
         val target = File(dir, candidate.pkg)
         if (candidate.file != null) android.system.Os.rename(candidate.file.path, target.path)
         else if (!target.exists()) check(target.createNewFile())
+        if (trusted != null) {
+            pin.parentFile!!.mkdirs()
+            pin.writeText(trusted)
+        }
     }
 
     fun remove(pkg: String) {
         require(validTestPackage(pkg))
+        pin(pkg).delete()
         check(File(dir, pkg).delete()) { "移除授权失败" }
     }
 

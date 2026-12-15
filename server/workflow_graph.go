@@ -50,6 +50,7 @@ type WorkflowNode struct {
 	Duration     *int                        `json:"duration,omitempty"`
 	Timeout      *int                        `json:"timeout,omitempty"`
 	Package      string                      `json:"package,omitempty"`
+	Install      *InstallSource              `json:"install,omitempty"`
 	KeyCodes     []int                       `json:"keyCodes,omitempty"`
 	InputText    string                      `json:"inputText,omitempty"`
 	Swipes       []WorkflowSwipe             `json:"swipes,omitempty"`
@@ -181,6 +182,17 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		_, relative := n.Coordinates[key]
 		return coordinate(point) || relative
 	}
+	if n.Install != nil {
+		if n.Action != "InstallApp" {
+			return invalid("只有安装应用支持安装来源")
+		}
+		if err := n.Install.validate(incomplete); err != nil {
+			return invalid(err.Error())
+		}
+		if !incomplete && n.Install.Source == "asset" && !models["apk/"+n.Install.Asset] {
+			return invalid("找不到 APK 资源")
+		}
+	}
 	fields["action"] = n.Action
 	switch n.Action {
 	case "DoNothing":
@@ -214,12 +226,15 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			fields["duration"] = *n.Duration
 		}
 	case "InstallApp", "UninstallApp", "ClearAppData", "CheckAppInstalled":
-		params := appTestParams{n.Action, n.Package}
+		params := appTestParams{Operation: n.Action, Package: n.Package, Install: n.Install}
 		if !params.valid(incomplete) {
 			return invalid("请填写有效的测试应用包名，不能操作 AutoHub 自身")
 		}
 		fields["action"] = "Custom"
 		fields["custom_action"] = appTestAction
+		if n.Install != nil {
+			fields["custom_action"] = installAction
+		}
 		fields["custom_action_param"] = params
 	case "StartApp", "StopApp":
 		if !incomplete && !validAndroidPackage(n.Package) {
@@ -424,6 +439,18 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	}
 	if err := write("plugin.json", encoded(graph.Manifest)); err != nil {
 		return nil, err
+	}
+	needsInstall := false
+	for _, m := range models {
+		needsInstall = needsInstall || m.Kind == "apk"
+	}
+	for _, node := range graph.Nodes {
+		needsInstall = needsInstall || node.Install != nil
+	}
+	if needsInstall {
+		if err := write(installMarker, []byte(`{"version":2}`)); err != nil {
+			return nil, err
+		}
 	}
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {
 		return nil, err

@@ -5,8 +5,9 @@ const appTestHeader = "X-AutoHub-App-Tests"
 const appTestAction = "AutoHubAppTestV1"
 
 type appTestParams struct {
-	Operation string `json:"operation"`
-	Package   string `json:"package"`
+	Operation string         `json:"operation"`
+	Install   *InstallSource `json:"install,omitempty"`
+	Package   string         `json:"package"`
 }
 
 func isAppTest(operation string) bool {
