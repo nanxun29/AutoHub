@@ -90,6 +90,16 @@ func (s *server) socket(c *gin.Context) {
 	defer s.interactive.disconnect(id, connection)
 	s.widgets.connect(id, connection, c.GetHeader(widgetCapabilityHeader) == "1", c.GetHeader("X-AutoHub-Widget-V2") == "1")
 	defer s.widgets.disconnect(id, connection)
+	var appRequests chan string
+	if c.GetHeader(launcherHeader) == "1" {
+		appRequests = make(chan string)
+		peer := &launcherPeer{send: appRequests, done: make(chan struct{})}
+		s.launchers.Store(id, peer)
+		defer close(peer.done)
+		defer s.launchers.CompareAndDelete(id, peer)
+	} else {
+		s.launchers.Delete(id)
+	}
 	lastPreview := ""
 	for {
 		select {
@@ -99,6 +109,11 @@ func (s *server) socket(c *gin.Context) {
 			return
 		case <-heartbeat.C:
 			if !refresh() || connection.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
+				return
+			}
+		case request := <-appRequests:
+			_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			if connection.WriteJSON(gin.H{"kind": "launcherApps", "id": request}) != nil {
 				return
 			}
 		case <-commands.C:

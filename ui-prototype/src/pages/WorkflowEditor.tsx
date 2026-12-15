@@ -1,4 +1,12 @@
 import { AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
+import {
+  AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
+  CodeOutlined, DeploymentUnitOutlined, DragOutlined, FieldTimeOutlined,
+  FontSizeOutlined, HighlightOutlined, InteractionOutlined, KeyOutlined, NodeIndexOutlined,
+  PauseCircleOutlined, PoweroffOutlined, QrcodeOutlined, ScanOutlined, SelectOutlined,
+  SearchOutlined, SwapOutlined, ZoomInOutlined,
+} from '@ant-design/icons';
+import LauncherPicker from './LauncherPicker';
 import { history } from '@umijs/max';
 import {
   Background, MiniMap, Panel, useReactFlow, useViewport, Handle, Position, ReactFlow, useUpdateNodeInternals,
@@ -68,6 +76,46 @@ const actionLabels: Record<ActionType, string> = {
 const keyPresets = [{ value: 4, label: '返回' }, { value: 3, label: '主页' }, { value: 66, label: '回车' }];
 const optionsFor = <T extends string>(labels: Record<T, string>) =>
   (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
+const actionIcons: Record<ActionType, typeof AimOutlined> = {
+  DoNothing: MinusOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
+  LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
+  InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined,
+};
+const recognitionIcons: Record<RecognitionSpec['recognition'], typeof AimOutlined> = {
+  DirectHit: CheckCircleOutlined, ColorMatch: HighlightOutlined, TemplateMatch: PictureOutlined, OCR: ScanOutlined,
+  FeatureMatch: ZoomInOutlined, NeuralNetworkClassify: DeploymentUnitOutlined, NeuralNetworkDetect: SelectOutlined,
+  AndroidWidget: BlockOutlined, And: NodeIndexOutlined, Or: BranchesOutlined, Custom: CodeOutlined,
+};
+
+function actionDefaults(action: ActionType): Partial<Step> {
+  return { action, intervention: action === 'WaitForOperator' || action === 'NotifyQR'
+    ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined };
+}
+
+type Preset = Partial<Step> & { label: string };
+const actions = optionsFor(actionLabels).map(({ value, label }): Preset => ({ ...actionDefaults(value), label }));
+const recognition = optionsFor(recognitionLabels).map(({ value, label }): Preset => ({
+  recognition: value, label, ...(value === 'Custom' ? { customRecognition: 'CheckIsAndroid' } : {}),
+}));
+const palette: { group: string; items: Preset[] }[] = [
+  { group: '动作', items: actions },
+  { group: '识别', items: recognition },
+  { group: '组合', items: [
+    { label: '识字并点击', recognition: 'OCR', action: 'Click' },
+    { label: '查找控件并点击', recognition: 'AndroidWidget', action: 'Click' },
+  ] },
+  { group: '流程', items: [{ label: '循环', loop: { mode: 'count', limit: 3 } }] },
+];
+
+function presetIcon(item: Partial<Step>) {
+  if (item.loop) return ReloadOutlined;
+  if (item.recognition && item.recognition !== 'DirectHit') {
+    if (item.action === 'Click') return InteractionOutlined;
+    return recognitionIcons[item.recognition];
+  }
+  return item.action ? actionIcons[item.action] : recognitionIcons.DirectHit;
+}
+
 const nodeName = (step: Step) => step.label.trim() || step.id;
 const isLinkType = (value?: string | null): value is LinkType => value === 'next' || value === 'onError' || value === 'body';
 const nextNodes = (step: Step) => step.next ? [step.next, ...(step.nextBranches ?? [])] : [];
@@ -118,7 +166,7 @@ const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, curre
   const app = step.action === 'StartApp' || step.action === 'StopApp';
   const vision = step.recognition !== 'DirectHit';
   const kind = app ? 'app' : terminal || step.action === 'DoNothing' && !vision ? 'flow' : step.action === 'DoNothing' ? 'vision' : 'input';
-  const Icon = step.loop ? ReloadOutlined : terminal ? StopOutlined : { app: AppstoreOutlined, input: ThunderboltOutlined, vision: EyeOutlined, flow: ApartmentOutlined }[kind];
+  const Icon = presetIcon(step);
   const showNext = !terminal || !!step.next;
   const showError = !terminal || !!step.onError;
   const updateInternals = useUpdateNodeInternals();
@@ -197,9 +245,9 @@ function InterventionFields({ action, value, update }: { action: ActionType; val
   </>;
 }
 
-function NodeForm({ step, nodes, images, models, devices, disabled, uploadTemplate, update, remove }: {
+function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDevice, disabled, uploadTemplate, update, remove }: {
   step: Step; nodes: Step[]; images: Resource[]; models: WorkflowModel[]; disabled: boolean;
-  devices: Device[];
+  devices: Device[]; appDevice?: string; rememberDevice: (id: string) => void;
   uploadTemplate: (file: File) => Promise<void>;
   update: (delta: Partial<Step>) => void; remove: () => void;
 }) {
@@ -317,13 +365,14 @@ function NodeForm({ step, nodes, images, models, devices, disabled, uploadTempla
     </details>
     <details open><summary>动作配置</summary>
     <Field label="动作"><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
-      onChange={(action) => update({ action, coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
-        intervention: action === 'WaitForOperator' || action === 'NotifyQR' ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined,
+      onChange={(action) => update({ ...actionDefaults(action), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
         ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined } : {}) })} /></Field>
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {(step.action === 'StartApp' || step.action === 'StopApp') && <Field label="Android 应用包名">
       <Input aria-label="Android 应用包名" placeholder="com.example.app" value={step.package ?? ''}
         onChange={(event) => update({ package: event.target.value.trim() })} />
+      <LauncherPicker devices={devices} preferred={appDevice} value={step.package}
+        choose={(pkg, device) => { rememberDevice(device); update({ package: pkg }); }} />
     </Field>}
     {(step.action === 'Click' || step.action === 'LongPress') && <Field label="动作坐标（留空则使用识别位置）">
       {anchors.some(a => a.value !== step.id) && <Select
@@ -439,6 +488,8 @@ function clampWidth(width: number) {
 }
 
 export default function WorkflowEditor({ id, devices, tasks: installedTasks = [] }: { id: string; devices: Device[]; tasks?: Task[] }) {
+  const [appDevice, setAppDevice] = useState<string>();
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const nodeDrag = useRef<Partial<Step> | undefined>(undefined);
   const [viewDevice, setViewDevice] = useState<Device>();
@@ -661,6 +712,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
 
   function addStep(loop = false, at?: CanvasNode['position'], copy?: Step, preset?: Partial<Step>) {
     if (!draft) return;
+    setPaletteOpen(false);
+    setPaletteQuery('');
     const stepId = `step_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
     const viewport = flow.current?.getViewport() ?? { x: 0, y: 0, zoom: 1 };
     const inset = focus ? 24 : tab && window.innerWidth >= 900 ? 390 : 84;
@@ -890,6 +943,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   </Flex>;
 
   const showNode = mode === 'canvas' && !focus && !!step;
+  const term = paletteQuery.trim().toLowerCase();
+  const groups = palette.map(({ group, items }) => ({ group, items: items.filter(item =>
+    [item.label, item.recognition, item.action, group, item.recognition === 'AndroidWidget' ? '控件识别' : '',
+      item.recognition === 'TemplateMatch' ? '图片匹配' : '', item.action === 'StopTask' ? '结束' : '']
+      .some(text => text?.toLowerCase().includes(term))) })).filter(group => group.items.length);
   const showTools = mode === 'canvas' && !focus;
   return <Flex vertical className="workflow-editor"
     data-theme={token.colorBgBase === '#000' ? 'dark' : 'light'}
@@ -948,22 +1006,24 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             }} />
         </Tooltip>)}
         <hr />
-        <Popover trigger="click" placement="right" title="节点库" content={<Flex vertical gap={6} style={{ maxHeight: '70vh', overflow: 'auto', width: 205 }}>
-          <Input allowClear placeholder="搜索节点" value={paletteQuery} onChange={e => setPaletteQuery(e.target.value)} />
-          {([
-            ['识别', [{ label: '文字识别', recognition: 'OCR' }, { label: '控件识别', recognition: 'AndroidWidget' }, { label: '图片匹配', recognition: 'TemplateMatch' }]],
-            ['动作', [{ label: '点击', action: 'Click' }, { label: '滑动', action: 'Swipe' }, { label: '输入文本', action: 'InputText' }]],
-            ['组合', [{ label: '识字并点击', recognition: 'OCR', action: 'Click' }, { label: '查找控件并点击', recognition: 'AndroidWidget', action: 'Click' }]],
-            ['逻辑', [{ label: '全部满足', recognition: 'And' }, { label: '任一满足', recognition: 'Or' }]],
-            ['流程', [{ label: '等待人工处理', action: 'WaitForOperator' }, { label: '结束', action: 'StopTask' }]],
-          ] as [string, Partial<Step>[]][]).map(([group, items]) => <Flex vertical key={group}>
-            <Typography.Text type="secondary">{group}</Typography.Text>
-            {items.filter(item => item.label?.includes(paletteQuery.trim())).map(item => <Button type="text" key={item.label} disabled={locked}
-              draggable={!locked} onDragStart={e => { nodeDrag.current = item; e.dataTransfer.setData('text/plain', item.label!); }}
-              onDragEnd={() => { nodeDrag.current = undefined; }}
-              onClick={() => addStep(false, undefined, undefined, item)}>{item.label}</Button>)}
-          </Flex>)}
-        </Flex>}><Button type="text" aria-label="节点库" icon={<AppstoreOutlined />} disabled={locked} /></Popover>
+        <Popover trigger="click" placement="right" title="节点库" open={paletteOpen}
+          onOpenChange={open => { setPaletteOpen(open); if (!open) setPaletteQuery(''); }}
+          content={<Flex vertical gap="small" style={{ width: 'min(325px, 72vw)' }}>
+            <Input prefix={<SearchOutlined />} allowClear placeholder="搜索节点或类型" value={paletteQuery} onChange={e => setPaletteQuery(e.target.value)} />
+            <div className="workflow-palette">
+              {!groups.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的节点" />}
+              {groups.map(({ group, items }) => <section key={group}>
+                <Typography.Text type="secondary">{group}</Typography.Text>
+                <div>{items.map(item => {
+                  const Icon = presetIcon(item);
+                  return <Button type="text" key={item.label} disabled={locked} icon={<Icon />} title={item.label}
+                    draggable={!locked} onDragStart={e => { nodeDrag.current = item; e.dataTransfer.setData('text/plain', item.label); }}
+                    onDragEnd={() => { nodeDrag.current = undefined; }}
+                    onClick={() => addStep(false, undefined, undefined, item)}>{item.label}</Button>;
+                })}</div>
+              </section>)}
+            </div>
+          </Flex>}><Button type="text" aria-label="节点库" icon={<AppstoreOutlined />} disabled={locked} /></Popover>
         <Tooltip title="添加节点 (N)" placement="right"><Button type="text" icon={<PlusOutlined />} aria-label="添加节点" disabled={locked} onClick={() => addStep()} /></Tooltip>
         <Tooltip title="添加循环" placement="right"><Button type="text" icon={<ReloadOutlined />} aria-label="添加循环" disabled={locked} onClick={() => addStep(true)} /></Tooltip>
         <hr />
@@ -1071,7 +1131,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               </Space>
             </Flex>
           </details>
-          <NodeForm uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={draft.nodes} devices={devices} disabled={locked}
+          <NodeForm appDevice={appDevice ?? chosen?.deviceId} rememberDevice={setAppDevice} uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={draft.nodes} devices={devices} disabled={locked}
             update={(delta) => updateStep(step.id, delta)} remove={() => removeStep(step.id)} />
         </fieldset>
       </Card>}

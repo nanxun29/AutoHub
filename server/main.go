@@ -41,6 +41,7 @@ var notificationSchema string
 
 type server struct {
 	uninstallPeers sync.Map
+	launchers      sync.Map // device ID -> *launcherPeer
 	db             *gorm.DB
 	key            ed25519.PrivateKey
 	admin          string
@@ -192,6 +193,7 @@ func (s *server) routes(web string) *gin.Engine {
 	api.POST("/interventions/:id/resolve", s.resolveIntervention)
 	device := api.Group("/device", s.requireDevice)
 	device.GET("/socket", s.socket)
+	device.PUT("/launcher-apps/:request", s.finishLauncherApps)
 	device.GET("/plugins/:id/:version", s.download)
 	device.POST("/events", s.receiveEvents)
 	device.PUT("/screenshots/:capture", s.finishScreenshot)
@@ -240,6 +242,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/devices/:device/widget-snapshots", s.startWidgetSnapshot)
 	admin.GET("/devices/:device/widget-snapshots/:snapshot", s.readWidgetSnapshot)
 	admin.DELETE("/devices/:device/widget-snapshots/:snapshot", s.deleteWidgetSnapshot)
+	admin.POST("/devices/:device/launcher-apps", s.listLauncherApps)
 	admin.POST("/devices/:device/screenshots", s.startScreenshot)
 	admin.GET("/screenshots/:capture", s.screenshotStatus)
 	admin.GET("/screenshots/:capture/image", s.screenshotImage)

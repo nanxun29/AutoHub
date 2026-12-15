@@ -1,0 +1,42 @@
+package dev.autohub.app
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+
+// Query only launcher activities in the current profile, on explicit editor requests.
+internal fun launcherApps(context: Context): JSONObject {
+    val pm = context.packageManager
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val entries = pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        .distinctBy { it.activityInfo.packageName }
+    val apps = JSONArray()
+    val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val bytes = ByteArrayOutputStream()
+    for (entry in entries.take(500)) {
+        val pkg = entry.activityInfo.packageName
+        val label = runCatching { entry.loadLabel(pm).toString().trim().take(120) }.getOrNull()
+        val app = JSONObject().put("package", pkg).put("name", label?.ifBlank { pkg } ?: pkg)
+        // A missing or malformed icon must not discard the other applications.
+        runCatching {
+            bitmap.eraseColor(0)
+            val icon = entry.loadIcon(pm)
+            icon.setBounds(0, 0, bitmap.width, bitmap.height)
+            icon.draw(canvas)
+            bytes.reset()
+            if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes) && bytes.size() <= 10240) {
+                app.put("icon", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+            }
+        }
+        apps.put(app)
+    }
+    bitmap.recycle()
+    return JSONObject().put("apps", apps).put("truncated", entries.size > apps.length())
+}

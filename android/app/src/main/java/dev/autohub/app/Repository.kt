@@ -142,7 +142,7 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -157,6 +157,16 @@ class Repository(private val context: Context) {
                         debugBar.command(message)
                     } else if (message.optString("kind") == "preview") {
                         setPreview(webSocket, message.optString("id"))
+                    } else if (message.optString("kind") == "launcherApps") {
+                        val id = message.optString("id")
+                        if (id.matches(Regex("[0-9a-f]{32}"))) scope.launch {
+                            val result = runCatching { launcherApps(context) }
+                                .getOrElse { JSONObject().put("error", true) }
+                            if (socket === webSocket) runCatching {
+                                val body = result.toString().toRequestBody(JSON_TYPE)
+                                client.newCall(deviceRequest("/launcher-apps/$id").put(body).build()).execute().close()
+                            }
+                        }
                     } else if (message.optString("kind") == "widgetSnapshot") {
                         scope.launch { reportWidgetSnapshot(webSocket, message.optString("id")) }
                     } else if (incoming.trySend(message).isFailure) lost(webSocket)

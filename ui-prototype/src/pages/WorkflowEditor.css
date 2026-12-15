@@ -227,3 +227,20 @@
   .debug-dock { grid-template-columns: 1fr; overflow: auto; }
   .debug-actions, .debug-log { overflow: visible; }
 }
+
+.workflow-palette { max-height: min(62vh, 530px); overflow: auto; overscroll-behavior: contain; }
+.workflow-palette section + section { margin-top: 10px; }
+.workflow-palette section > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(144px, 1fr));
+  margin-top: 4px;
+  gap: 3px;
+}
+.workflow-palette .ant-btn { justify-content: flex-start; padding-inline: 7px; cursor: grab; }
+.workflow-palette .ant-btn:active { cursor: grabbing; }
+.workflow-palette .anticon { color: #1677ff; font-size: 16px; }
+.workflow-app-list { max-height: 49vh; overflow: auto; overscroll-behavior: contain; }
+.workflow-app-list .ant-btn { height: auto; justify-content: flex-start; text-align: start; padding: 8px; gap: 12px; }
+.workflow-app-list .ant-btn > span:last-child { white-space: normal; overflow-wrap: anywhere; }
+.workflow-app-list .ant-btn[aria-pressed=true] { background: #1677ff14; color: #1677ff; }
+.workflow-app-list .ant-avatar { flex-shrink: 0; }
