@@ -12,12 +12,16 @@ import (
 const launcherHeader = "X-AutoHub-Launcher-Apps"
 
 type launcherApp struct {
-	Name    string `json:"name"`
-	Package string `json:"package"`
-	Icon    []byte `json:"icon,omitempty"`
+	Test       bool   `json:"test,omitempty"`
+	APK        bool   `json:"apk,omitempty"`
+	NoLauncher bool   `json:"noLauncher,omitempty"`
+	Name       string `json:"name"`
+	Package    string `json:"package"`
+	Icon       []byte `json:"icon,omitempty"`
 }
 
 type launcherResult struct {
+	AppTests  bool          `json:"appTests,omitempty"`
 	Apps      []launcherApp `json:"apps"`
 	Truncated bool          `json:"truncated,omitempty"`
 	Error     bool          `json:"error,omitempty"`
@@ -30,9 +34,11 @@ type launcherRequest struct {
 
 // One transient request per connected phone. Never persist inventories or icons.
 type launcherPeer struct {
-	send    chan string
-	done    chan struct{}
-	pending atomic.Pointer[launcherRequest]
+	policies bool
+	appTests bool
+	send     chan string
+	done     chan struct{}
+	pending  atomic.Pointer[launcherRequest]
 }
 
 func (s *server) listLauncherApps(c *gin.Context) {
@@ -68,6 +74,7 @@ func (s *server) listLauncherApps(c *gin.Context) {
 			if result.Error {
 				fail(c, 502, "设备无法读取应用列表")
 			} else {
+				result.AppTests = peer.appTests
 				c.JSON(200, result)
 			}
 			return

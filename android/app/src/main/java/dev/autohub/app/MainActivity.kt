@@ -275,6 +275,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     else -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (paired) item { Section("测试应用") {
+                            remember(repository) { repository.testApps() }?.let { TestAppSettings(it, running) }
+                        } }
                         item { Section("调试控制") {
                             val enabled by repository.debugBar.enabled.collectAsState()
                             Row(verticalAlignment = Alignment.CenterVertically) {

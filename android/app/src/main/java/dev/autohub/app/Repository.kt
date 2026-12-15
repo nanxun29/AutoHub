@@ -142,7 +142,7 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -160,7 +160,7 @@ class Repository(private val context: Context) {
                     } else if (message.optString("kind") == "launcherApps") {
                         val id = message.optString("id")
                         if (id.matches(Regex("[0-9a-f]{32}"))) scope.launch {
-                            val result = runCatching { launcherApps(context) }
+                            val result = runCatching { launcherApps(context, testApps()?.list().orEmpty()) }
                                 .getOrElse { JSONObject().put("error", true) }
                             if (socket === webSocket) runCatching {
                                 val body = result.toString().toRequestBody(JSON_TYPE)
@@ -182,6 +182,7 @@ class Repository(private val context: Context) {
                     }
                     scope.launch {
                         syncLock.withLock { store.remove("credentials") }
+                        runCatching { TestApps(context, secret.getString("deviceId")).revokeAll() }
                         paired.value = false
                         notice.value = "管理端已删除此设备，请使用新的配对码重新绑定"
                     }
@@ -231,7 +232,13 @@ class Repository(private val context: Context) {
 
     val debugBar = DebugBar(context, ::send) { stop() }
 
+    internal fun testApps() = credentials?.getString("deviceId")?.let { TestApps(context, it) }
+
     private fun interventionBridge(runId: String, node: String) = object : IMaaIntervention.Stub() {
+        private val binding = credentials
+        override fun testUser() = android.os.Process.myUid() / 100000
+        override fun openTestApp(pkg: String) = if (binding != null && credentials === binding && !stopRequested.get())
+            TestApps(context, binding.getString("deviceId")).open(pkg) else null
         override fun isolatedNode(): String = node
         override fun holdStage(stage: String): Boolean = !stopRequested.get() && debugBar.hold(stage)
         override fun open(id: String, configuration: String, image: ByteArray): String {
@@ -541,7 +548,7 @@ class Repository(private val context: Context) {
         val secret = checkNotNull(credentials)
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
-            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
+            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
     }
 
     private fun body(response: Response): String {

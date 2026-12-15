@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, Input, Modal, Select, Spin, Tree, Typography } from 'antd';
+import { Alert, Button, Flex, Input, InputNumber, Modal, Select, Spin, Tree, Typography } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TreeDataNode } from 'antd';
 import { api, online, type Device } from '../api';
@@ -8,13 +8,12 @@ export const widgetFields = {
 };
 type WidgetField = keyof typeof widgetFields;
 export type WidgetSelector = Partial<Record<WidgetField, string>> & { textMode?: string; xpath?: string; strategy?: string; index?: number; batch?: string; limit?: number; interval?: number; timeout?: number };
-type Widget = WidgetSelector & { treePath?: string; bounds: [number, number, number, number]; depth: number };
+type Widget = WidgetSelector & { clickable?: string; enabled?: string; treePath?: string; bounds: [number, number, number, number]; depth: number };
 type Snapshot = { image: string; width: number; height: number; rotation: number; widgets?: Widget[] };
 type SnapshotReply = Snapshot | { status: 'pending' } | { error: string };
 type Capture = { device: string };
 
-function evaluatePath(widgets: Widget[], xpath?: string) {
-  if (!xpath) return widgets;
+function makeEvaluator(widgets: Widget[]) {
   const doc = document.implementation.createDocument(null, 'hierarchy');
   const stack: Element[] = [doc.documentElement];
   const parents = new Map<string, Element>();
@@ -42,16 +41,19 @@ function evaluatePath(widgets: Widget[], xpath?: string) {
       stack.push(element);
     }
   });
-  try {
-    const result = doc.evaluate(xpath, doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-    const output: Widget[] = [];
-    for (let i = 0; i < result.snapshotLength; i++) {
-      const element = result.snapshotItem(i) as Element;
-      if (element.nodeName !== 'node') return null;
-      output.push(widgets[Number(element.getAttribute('nodeId'))]);
-    }
-    return output;
-  } catch { return null; }
+  return (xpath?: string) => {
+    if (!xpath) return widgets;
+    try {
+      const result = doc.evaluate(xpath, doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      const output: Widget[] = [];
+      for (let i = 0; i < result.snapshotLength; i++) {
+        const element = result.snapshotItem(i) as Element;
+        if (element.nodeName !== 'node') return null;
+        output.push(widgets[Number(element.getAttribute('nodeId'))]);
+      }
+      return output;
+    } catch { return null; }
+  };
 }
 
 function literal(value: string) {
@@ -97,7 +99,7 @@ function editablePredicates(path = '') {
   return [];
 }
 
-function selectorFor(widget: Widget, widgets: Widget[]) {
+function selectorFor(widget: Widget, widgets: Widget[], evaluate: ReturnType<typeof makeEvaluator>) {
   const primary = (['resourceId', 'text', 'description'] as const).find((key) => widget[key]);
   const selector: WidgetSelector = { packageName: widget.packageName };
   if (primary) selector[primary] = widget[primary];
@@ -116,17 +118,24 @@ function selectorFor(widget: Widget, widgets: Widget[]) {
       const parent = widgets[n];
       if (parent.depth >= depth) continue;
       depth = parent.depth;
-      const related = [parent, ...widgets.slice(n + 1, offset).filter(w => w.depth === depth + 1 && !!w.text).slice(0, 10)];
+      // In bottom navigation bars the sibling label commonly follows the icon.
+      const related = [parent];
+      for (let j = n + 1; j < widgets.length && widgets[j].depth > depth && related.length <= 12; j++) {
+        const child = widgets[j];
+        if (child !== widget && child.depth === depth + 1 && (child.text || child.description)) related.push(child);
+      }
       for (const anchor of related) {
         for (const key of ['text', 'description', 'resourceId'] as const) {
           if (!anchor[key]) continue;
           const axis = anchor === parent ? 'ancestor::node' : 'ancestor::node/child::node';
           const xpath = '//node[' + axis + '[@' + key + '=' + literal(anchor[key]) + ']]';
-          const result = evaluatePath(widgets, xpath)?.filter(w => exactCandidates.has(w));
+          const result = evaluate(xpath)?.filter(w => exactCandidates.has(w));
           if (result?.length === 1 && result[0] === widget && xpath.length <= 1024) return { ...selector, xpath };
         }
       }
     }
+    const position = [...exactCandidates].indexOf(widget) + 1;
+    if (position > 0 && position <= 1000) return { ...selector, strategy: 'index', index: position };
   }
   return selector;
 }
@@ -172,17 +181,30 @@ export default function WidgetPicker({ devices, apply, close, initial }: {
   const [selector, setSelector] = useState<WidgetSelector>(initial ?? {});
   const widgets = snapshot?.widgets ?? empty;
   const tree = useMemo(() => widgetTree(widgets, query.trim().toLowerCase()), [widgets, query]);
-  const candidates = useMemo(() => evaluatePath(widgets, selector.xpath), [widgets, selector.xpath]);
+  const evaluate = useMemo(() => makeEvaluator(widgets), [widgets]);
+  const candidates = useMemo(() => evaluate(selector.xpath), [evaluate, selector.xpath]);
   const valid = candidates !== null && !!(selector.xpath?.trim() || selector.resourceId?.trim() || selector.text?.trim() || selector.description?.trim() ||
     (selector.packageName?.trim() && selector.className?.trim()));
   const predicates = editablePredicates(selector.xpath);
-  const rawMatches = valid ? (evaluatePath(widgets, pathFor(selector)) ?? []).filter(w => {
+  const rawMatches = valid ? (evaluate(pathFor(selector)) ?? []).filter(w => {
     if (selector.textMode !== 'regex' || !selector.text) return true;
     try { return !!w.text && new RegExp(selector.text).test(w.text); } catch { return false; }
   }) : [];
   const matches = selector.strategy === 'index' ? rawMatches.slice((selector.index ?? 1) - 1, selector.index ?? 1)
     : selector.strategy === 'first' ? rawMatches.slice(0, 1) : selector.strategy === 'last' ? rawMatches.slice(-1) : rawMatches;
   const selected = index === undefined ? matches[0] : widgets[index];
+  const ordinal = selected ? rawMatches.indexOf(selected) + 1 : 0;
+  const [reverse, setReverse] = useState(1);
+  const basePath = '(' + pathFor(selector) + ')';
+  const reversePath = basePath + '[last()-' + (reverse - 1) + ']';
+  const anchorPath = rawMatches.length > 1 ? basePath + '[' + ordinal + ']' : basePath;
+  const parentPath = anchorPath + "/ancestor::node[@clickable='true' and not(@enabled='false')][1]";
+  const parent = selected?.clickable === 'false' && matches.length === 1 && selector.textMode !== 'regex' &&
+    parentPath.length <= 1024 ? evaluate(parentPath)?.[0] : undefined;
+  function usePath(xpath: string) {
+    setIndex(undefined);
+    setSelector({ xpath });
+  }
 
   useEffect(() => {
     if (index !== undefined) treePanel.current?.querySelector('.ant-tree-node-selected')?.scrollIntoView({ block: 'nearest' });
@@ -192,7 +214,10 @@ export default function WidgetPicker({ devices, apply, close, initial }: {
     setIndex(i);
     if (i !== undefined) {
       const { strategy, batch, index, limit, interval, timeout } = selector;
-      setSelector({ strategy, batch, index, limit, interval, timeout, ...selectorFor(widgets[i], widgets) });
+      const generated = selectorFor(widgets[i], widgets, evaluate);
+      if (strategy === 'all' || strategy === 'exists') {
+        setSelector({ ...generated, strategy, batch, index, limit, interval, timeout });
+      } else setSelector(generated);
     }
   }
 
@@ -275,8 +300,8 @@ export default function WidgetPicker({ devices, apply, close, initial }: {
                     .map(({ i }) => i);
                   setQuery(''); setExpanded(undefined); pick(nearby[0]);
                 }} />
-              {(index === undefined ? matches : selected ? [selected] : []).map((selected, i) => <div key={i} aria-hidden style={{ position: 'absolute', boxSizing: 'border-box', pointerEvents: 'none', border: '2px solid #1677ff',
-                background: '#1677ff26', left: `${selected.bounds[0] / snapshot.width * 100}%`, top: `${selected.bounds[1] / snapshot.height * 100}%`,
+              {rawMatches.map((selected, i) => <div key={i} aria-hidden style={{ position: 'absolute', boxSizing: 'border-box', pointerEvents: 'none', border: matches.includes(selected) ? '2px solid #1677ff' : '1px dashed #fa8c16',
+                background: matches.includes(selected) ? '#1677ff26' : 'transparent', left: `${selected.bounds[0] / snapshot.width * 100}%`, top: `${selected.bounds[1] / snapshot.height * 100}%`,
                 width: `${(selected.bounds[2] - selected.bounds[0]) / snapshot.width * 100}%`,
                 height: `${(selected.bounds[3] - selected.bounds[1]) / snapshot.height * 100}%` }} />)}
             </div>
@@ -290,7 +315,24 @@ export default function WidgetPicker({ devices, apply, close, initial }: {
             </div> : <Typography.Text type="secondary">{widgets.length ? '没有符合搜索的控件' : '窗口未提供可读取的控件，可改用图片或 OCR'}</Typography.Text>}
           </Flex>
           <Flex vertical gap="small" style={{ flex: '1 1 300px', minWidth: 0, maxHeight: '64vh', overflowY: 'auto', paddingRight: 5 }}>
-            <Typography.Text strong>选择器 · {valid ? '匹配 ' + matches.length + ' 个' : '待填写'}</Typography.Text>
+            <Typography.Text strong>选择器 · {valid ? '匹配 ' + rawMatches.length + ' 个' : '待填写'}</Typography.Text>
+            {valid && rawMatches.length === 1 && matches.length === 1 && <Alert type="success" showIcon title="当前快照唯一命中" />}
+            {valid && rawMatches.length > 1 && matches.length === 1 && <Alert type="warning" showIcon
+              title={`已选第 ${ordinal} 个，共 ${rawMatches.length} 个`} description="属性不唯一，顺序变化可能选错。蓝色为当前目标，橙色虚线为其他候选。" />}
+            {valid && !matches.length && <Alert type="warning" title="当前快照没有匹配项，请检查条件或序号" />}
+            {rawMatches.length > 1 && <Flex gap={4} wrap align="center">
+              <Button size="small" onClick={() => { setIndex(undefined); setSelector({ ...selector, strategy: undefined, index: undefined }); }}>要求唯一</Button>
+              <Typography.Text>第</Typography.Text>
+              <InputNumber aria-label="正向序号" size="small" style={{ width: 65 }} min={1} max={Math.min(rawMatches.length,1000)} precision={0}
+                value={selector.strategy === 'index' ? selector.index : null}
+                onChange={value => { if (value) { setIndex(undefined); setSelector({ ...selector, strategy: 'index', index: value }); } }} />
+              <Typography.Text>倒数</Typography.Text>
+              <InputNumber aria-label="倒数序号" size="small" style={{ width: 65 }} min={1} max={rawMatches.length} precision={0}
+                value={reverse} onChange={value => setReverse(value ?? 1)} />
+              <Button size="small" disabled={reverse > rawMatches.length || selector.textMode === 'regex' || reversePath.length > 1024}
+                onClick={() => usePath(reversePath)}>应用倒序 XPath</Button>
+            </Flex>}
+            {parent && <Button size="small" title={widgetTitle(parent)} onClick={() => usePath(parentPath)}>使用最近可点击父控件</Button>}
             <Typography.Text type="secondary">点选画面或控件树自动填写。XPath 和下方属性同时生效，序号按控件树顺序计算。</Typography.Text>
             <Input.TextArea aria-label="XPath" placeholder="//node[@clickable='true']" value={selector.xpath ?? ''}
               autoSize={{ minRows: 2, maxRows: 5 }} maxLength={1024}
@@ -308,8 +350,12 @@ export default function WidgetPicker({ devices, apply, close, initial }: {
               {['生成 XPath', '第一个', '最后一个'].map((label, i) => {
                 const path = i === 0 ? pathFor(selector) : '(' + pathFor(selector) + ')[' + (i === 1 ? '1' : 'last()') + ']';
                 return <Button key={label} size="small" disabled={!valid || path.length > 1024 || selector.textMode === 'regex'}
-                  onClick={() => { setIndex(undefined); setSelector({ xpath: path, strategy: i === 0 ? selector.strategy : undefined,
-                    index: selector.index, batch: selector.batch, limit: selector.limit, interval: selector.interval, timeout: selector.timeout }); }}>{label}</Button>;
+                  onClick={() => {
+                    if (i) { usePath(path); return; }
+                    const { strategy, index, batch, limit, interval, timeout } = selector;
+                    setIndex(undefined);
+                    setSelector({ xpath: path, strategy, index, batch, limit, interval, timeout });
+                  }}>{label}</Button>;
               })}
             </Flex>
             <Select aria-label="控件状态" placeholder="添加控件状态条件" value={undefined}
@@ -327,7 +373,7 @@ export default function WidgetPicker({ devices, apply, close, initial }: {
             {!valid && <Typography.Text type="secondary">填写 ID、文本、描述之一，或同时填写包名和类名。</Typography.Text>}
             {valid && !selector.xpath && !selector.resourceId && !selector.text && !selector.description &&
               <Typography.Text type="secondary">仅按包名和类名定位需要新版 Android 客户端。</Typography.Text>}
-            {valid && (!selector.strategy || selector.strategy === "unique") && matches.length !== 1 && <Alert type="warning" showIcon title={matches.length ? '请补充条件或限定识别区域，执行时只能命中一个控件' : '当前快照没有匹配项'} />}
+            {valid && (!selector.strategy || selector.strategy === "unique") && matches.length > 1 && <Alert type="warning" showIcon title={matches.length ? '请补充条件或限定识别区域，执行时只能命中一个控件' : '当前快照没有匹配项'} />}
             {selected && <details open><summary>控件属性</summary>
               {Object.entries(selected).filter(([k]) => k !== 'bounds').map(([key, val]) =>
                 <div key={key}><Typography.Text type="secondary">{key} </Typography.Text>

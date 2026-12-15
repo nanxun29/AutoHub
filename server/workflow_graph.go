@@ -25,6 +25,7 @@ type WorkflowViewport struct {
 }
 
 type WorkflowNode struct {
+	Policy *RecognitionPolicy `json:"policy,omitempty"`
 	RecognitionOptions
 	ID           string                      `json:"id"`
 	Label        string                      `json:"label"`
@@ -156,8 +157,25 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	if err := validateRelativePositions(n); err != nil {
 		return invalid(err.Error())
 	}
-	if len(n.Coordinates) != 0 {
-		fields["attach"] = map[string]any{"autohubCoordinates": n.Coordinates}
+	if n.Policy != nil || len(n.Coordinates) > 0 {
+		attach := map[string]any{}
+		if n.Policy != nil {
+			if err := validatePolicy(n, incomplete); err != nil {
+				return invalid(err.Error())
+			}
+			attach["autohubPolicy"] = n.Policy
+			if n.Policy.isSwitch() {
+				value, e := switchPipeline(n, images, models, incomplete)
+				if e != nil {
+					return invalid(e.Error())
+				}
+				attach["autohubPolicy"] = value
+			}
+		}
+		if len(n.Coordinates) > 0 {
+			attach["autohubCoordinates"] = n.Coordinates
+		}
+		fields["attach"] = attach
 	}
 	usable := func(key string, point []int) bool {
 		_, relative := n.Coordinates[key]
@@ -195,6 +213,14 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			}
 			fields["duration"] = *n.Duration
 		}
+	case "InstallApp", "UninstallApp", "ClearAppData", "CheckAppInstalled":
+		params := appTestParams{n.Action, n.Package}
+		if !params.valid(incomplete) {
+			return invalid("请填写有效的测试应用包名，不能操作 AutoHub 自身")
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = appTestAction
+		fields["custom_action_param"] = params
 	case "StartApp", "StopApp":
 		if !incomplete && !validAndroidPackage(n.Package) {
 			return invalid("请填写 Android 应用包名，例如 com.example.app")
@@ -296,6 +322,9 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 		nodes[node.ID] = node
 	}
 	for _, task := range graph.Manifest.Tasks {
+		if nodes[task.Entry].listener() {
+			return badRequest("全局监听不能作为任务入口")
+		}
 		if _, exists := nodes[task.Entry]; !exists && !(incomplete && task.Entry == "") {
 			return badRequest(fmt.Sprintf("任务「%s」的入口节点 %q 不存在", task.Name, task.Entry))
 		}
@@ -312,6 +341,9 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 			seen[to] = true
 		}
 		for _, to := range node.outgoing() {
+			if nodes[to].listener() {
+				return badRequest("全局监听不能作为连线目标")
+			}
 			if _, exists := nodes[to]; !exists && to != "" {
 				return badRequest(fmt.Sprintf("节点「%s」连到不存在的节点 %q", node.ID, to))
 			}
@@ -345,6 +377,11 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 	}
 	for _, node := range graph.Nodes {
 		if err := visit(node.ID); err != nil {
+			return err
+		}
+	}
+	if !incomplete {
+		if err := validateListenerPaths(graph, nodes); err != nil {
 			return err
 		}
 	}
@@ -402,6 +439,22 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	for _, node := range graph.Nodes {
 		if usesWidgetRecognition(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetRecognition(*node.Loop.Condition) {
 			if err := write(widgetMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	for _, node := range graph.Nodes {
+		if node.Policy != nil {
+			if err := write(policyMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	for _, node := range graph.Nodes {
+		if isAppTest(node.Action) {
+			if err := write(appTestMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
 			}
 			break

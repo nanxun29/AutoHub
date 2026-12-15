@@ -165,6 +165,18 @@ func (s *server) install(c *gin.Context) {
 		if archiveHasMarker(version.Archive, loopScreenMarker) && !s.screens.supportsLoopScreen(device.ID) {
 			return badRequest("该插件使用循环画面判定，请升级 Android AutoHub 并重新连接")
 		}
+		if archiveHasMarker(version.Archive, policyMarker) {
+			peer, online := s.launchers.Load(device.ID)
+			if !online || !peer.(*launcherPeer).policies {
+				return badRequest("该插件使用识别策略，请升级 Android AutoHub 并重新连接")
+			}
+		}
+		if archiveHasMarker(version.Archive, appTestMarker) {
+			peer, online := s.launchers.Load(device.ID)
+			if !online || !peer.(*launcherPeer).appTests {
+				return badRequest("该插件使用应用测试，请升级 Android AutoHub 并重新连接")
+			}
+		}
 		if archiveHasMarker(version.Archive, interactiveMarker) && !s.interactive.supports(device.ID) {
 			return badRequest("该插件使用人工处理或二维码通知，请升级 Android AutoHub 并重新连接")
 		}

@@ -64,6 +64,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	adaptiveNodes := map[string]WorkflowNode{}
 	hasCoordinateMarker := false
 	var total uint64
+	var hasAppTests, usesAppTests, hasPolicy, usesPolicy bool
 	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget, hasV2, needsV2 bool
 	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
@@ -81,7 +82,7 @@ func validateArchive(data []byte) (Manifest, error) {
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
 		_, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
-		if name != "plugin.json" && name != coordinateMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
+		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != coordinateMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -119,6 +120,16 @@ func validateArchive(data []byte) (Manifest, error) {
 				return manifest, errors.New("Android 控件识别版本标记无效")
 			}
 			hasWidgetMarker = true
+		} else if name == policyMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
+				return manifest, errors.New("识别策略版本标记无效")
+			}
+			hasPolicy = true
+		} else if name == appTestMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
+				return manifest, errors.New("应用测试版本标记无效")
+			}
+			hasAppTests = true
 		} else if name == interactiveMarker {
 			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
 				return manifest, errors.New("人工处理版本标记无效")
@@ -144,6 +155,18 @@ func validateArchive(data []byte) (Manifest, error) {
 				if err := json.Unmarshal(raw, &node); err != nil {
 					return manifest, fmt.Errorf("%s：节点格式无效", location)
 				}
+				if _, ok := node.Attach["autohubPolicy"]; ok {
+					if name != "pipeline/workflow.json" {
+						return manifest, errors.New("识别策略必须位于工作流中")
+					}
+					usesPolicy = true
+					authored, err := readPipelineNode(entry, raw, false)
+					if err != nil {
+						return manifest, err
+					}
+					usesWidget = usesWidget || usesWidgetRecognition(authored)
+					needsV2 = needsV2 || usesWidgetV2(authored)
+				}
 				if _, exists := node.Attach["autohubCoordinates"]; exists {
 					authored, err := readPipelineNode(entry, raw, false)
 					if err == nil {
@@ -166,10 +189,16 @@ func validateArchive(data []byte) (Manifest, error) {
 				switch node.Action {
 				case "Custom":
 					authored, err := readPipelineNode(entry, raw, false)
-					if err != nil || name != "pipeline/workflow.json" || authored.Intervention == nil {
-						return manifest, fmt.Errorf("%s：人工处理动作无效：%v", location, err)
+					if err != nil || name != "pipeline/workflow.json" {
+						return manifest, fmt.Errorf("%s：自定义动作无效：%v", location, err)
 					}
-					usesInteractive = true
+					if isAppTest(authored.Action) {
+						usesAppTests = true
+					} else if authored.Intervention != nil {
+						usesInteractive = true
+					} else {
+						return manifest, errors.New("不支持的自定义动作")
+					}
 				case "", "DoNothing", "Click", "Swipe", "Screencap", "LongPress", "ClickKey", "InputText", "MultiSwipe", "StopTask":
 				case "StartApp", "StopApp":
 					if !validAndroidPackage(node.Package) {
@@ -195,6 +224,12 @@ func validateArchive(data []byte) (Manifest, error) {
 	}
 	if hasWidgetMarker != usesWidget || hasV2 != needsV2 {
 		return manifest, errors.New("Android 控件识别与插件版本标记不匹配")
+	}
+	if hasPolicy != usesPolicy {
+		return manifest, errors.New("识别策略版本标记与 Pipeline 不一致")
+	}
+	if hasAppTests != usesAppTests {
+		return manifest, errors.New("应用测试版本标记与 Pipeline 不一致")
 	}
 	if hasInteractiveMarker != usesInteractive {
 		return manifest, errors.New("人工处理版本标记与 Pipeline 不一致")
@@ -233,7 +268,7 @@ func validateArchive(data []byte) (Manifest, error) {
 			return manifest, fmt.Errorf("缺少 Pipeline 入口 %s", action.Entry)
 		}
 	}
-	if hasCoordinateMarker || hasLoopScreenMarker || hasInteractiveMarker || hasWidgetMarker {
+	if hasPolicy || hasAppTests || hasCoordinateMarker || hasLoopScreenMarker || hasInteractiveMarker || hasWidgetMarker {
 		if _, _, err := importWorkflow(data); err != nil {
 			return manifest, err
 		}
@@ -409,6 +444,14 @@ func (s *server) download(c *gin.Context) {
 	}
 	if archiveHasMarker(version.Archive, loopScreenMarker) && c.GetHeader(loopScreenCapabilityHeader) != "1" {
 		fail(c, 409, "该插件使用循环画面判定，请升级 Android AutoHub")
+		return
+	}
+	if archiveHasMarker(version.Archive, policyMarker) && c.GetHeader(policyHeader) != "1" {
+		fail(c, 409, "请升级到支持识别策略的 Android 客户端")
+		return
+	}
+	if archiveHasMarker(version.Archive, appTestMarker) && c.GetHeader(appTestHeader) != "1" {
+		fail(c, 409, "请升级到支持应用测试的 Android 客户端")
 		return
 	}
 	if archiveHasMarker(version.Archive, interactiveMarker) && c.GetHeader(interactiveHeader) != interactiveVersion {

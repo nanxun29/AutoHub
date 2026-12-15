@@ -11,19 +11,24 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 // Query only launcher activities in the current profile, on explicit editor requests.
-internal fun launcherApps(context: Context): JSONObject {
+internal fun launcherApps(context: Context, tests: Map<String, Boolean>): JSONObject {
     val pm = context.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     val entries = pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
-        .distinctBy { it.activityInfo.packageName }
+        .associateBy { it.activityInfo.packageName }
     val apps = JSONArray()
     val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val bytes = ByteArrayOutputStream()
-    for (entry in entries.take(500)) {
-        val pkg = entry.activityInfo.packageName
+    val packages = tests.keys + entries.keys
+    for (pkg in packages.take(500)) {
+        val entry = entries[pkg]
+        val app = JSONObject().put("package", pkg).put("name", pkg)
+            .put("test", pkg in tests).put("apk", tests[pkg] == true).put("noLauncher", entry == null)
+        apps.put(app)
+        if (entry == null) continue
         val label = runCatching { entry.loadLabel(pm).toString().trim().take(120) }.getOrNull()
-        val app = JSONObject().put("package", pkg).put("name", label?.ifBlank { pkg } ?: pkg)
+        app.put("name", label?.ifBlank { pkg } ?: pkg)
         // A missing or malformed icon must not discard the other applications.
         runCatching {
             bitmap.eraseColor(0)
@@ -35,8 +40,7 @@ internal fun launcherApps(context: Context): JSONObject {
                 app.put("icon", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
             }
         }
-        apps.put(app)
     }
     bitmap.recycle()
-    return JSONObject().put("apps", apps).put("truncated", entries.size > apps.length())
+    return JSONObject().put("apps", apps).put("truncated", packages.size > apps.length())
 }

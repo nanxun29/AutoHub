@@ -56,7 +56,7 @@ func TestLauncherAppsProtocol(t *testing.T) {
 	if w := request("POST", path, "admin", nil); w.Code != 409 {
 		t.Fatalf("unsupported: %d", w.Code)
 	}
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(host.URL, "http")+"/api/v1/device/socket", http.Header{"Authorization": {"Bearer " + token}, launcherHeader: {"1"}})
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(host.URL, "http")+"/api/v1/device/socket", http.Header{"Authorization": {"Bearer " + token}, launcherHeader: {"1"}, appTestHeader: {"1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestLauncherAppsProtocol(t *testing.T) {
 	var icon bytes.Buffer
 	png.Encode(&icon, image.NewRGBA(image.Rect(0, 0, 48, 48)))
 	upload := "/device/launcher-apps/" + cmd.ID
-	data := launcherResult{Apps: []launcherApp{{Name: "示例", Package: "dev.example", Icon: icon.Bytes()}, {Package: "bad/path"}}}
+	data := launcherResult{Apps: []launcherApp{{Name: "示例", Test: true, APK: true, Package: "dev.example", Icon: icon.Bytes()}, {Package: "bad/path"}}}
 	if w := request("PUT", upload, other, data); w.Code != 404 {
 		t.Fatal("accepted another device")
 	}
@@ -90,7 +90,7 @@ func TestLauncherAppsProtocol(t *testing.T) {
 	}
 	w := <-result
 	var got launcherResult
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Apps) != 1 || got.Apps[0].Name != "示例" || !bytes.Equal(got.Apps[0].Icon, icon.Bytes()) {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Apps) != 1 || !got.AppTests || !got.Apps[0].Test || !got.Apps[0].APK || got.Apps[0].Name != "示例" || !bytes.Equal(got.Apps[0].Icon, icon.Bytes()) {
 		t.Fatal("invalid response", w.Code)
 	}
 	if w := request("PUT", upload, token, data); w.Code != 404 {

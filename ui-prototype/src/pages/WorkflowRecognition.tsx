@@ -125,11 +125,13 @@ type Props = {
   relativeRegion?: string;
   clearRelativeRegion?: () => void;
   loopCondition?: boolean;
+  switchMode?: 'conditions' | 'result';
+  listener?: boolean; controlled?: boolean;
   devices?: Device[];
   uploadTemplate?: (file: File) => Promise<void>;
 };
 
-export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition, devices, uploadTemplate }: Props) {
+export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition, switchMode, listener, controlled, devices, uploadTemplate }: Props) {
   const [cropping, setCropping] = useState(false);
   const [pickingWidget, setPickingWidget] = useState(false);
   const type = spec.recognition;
@@ -158,15 +160,15 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
   }
 
   return <>
-    <Field label="识别方式"><Select aria-label="识别方式" value={type}
-      options={algorithmOptions.filter(({ value }) => (!loopCondition || value !== 'DirectHit') &&
+    {switchMode !== 'result' && <Field label="识别方式"><Select aria-label="识别方式" value={type}
+      options={algorithmOptions.filter(({ value }) => (!switchMode || ['OCR','AndroidWidget','TemplateMatch'].includes(value)) && (!listener || !['DirectHit','Custom'].includes(value)) && (!loopCondition || value !== 'DirectHit') &&
         (depth < 16 || (value !== 'And' && value !== 'Or')))}
       onChange={(recognition) => update(recognition === 'Custom' ? { recognition, customRecognition: 'CheckIsAndroid' } :
-        recognition === 'AndroidWidget' ? { recognition, inverse: undefined } : { recognition })} /></Field>
+        recognition === 'AndroidWidget' ? { recognition, inverse: undefined } : { recognition })} /></Field>}
     {(type !== 'DirectHit' || regionMode !== 'all') && <>
       <Field label="识别区域"><Select aria-label="识别区域" value={regionMode} options={[
         { value: 'all', label: '全屏' }, { value: 'rectangle', label: '固定区域' },
-        ...(!loopCondition ? [{ value: 'reference', label: '引用识别位置' }] : []),
+        ...(!switchMode && !loopCondition && !listener ? [{ value: 'reference', label: '引用识别位置' }] : []),
         ...(relativeRegion ? [{ value: 'relative', label: '百分比区域', disabled: true }] : []),
       ]} onChange={(mode) => {
         clearRelativeRegion?.();
@@ -188,7 +190,7 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
         options={Object.entries({ exact: '等于', contains: '包含', prefix: '开头是', suffix: '结尾是', regex: '正则表达式' }).map(([value, label]) => ({ value, label }))}
         onChange={value => update({ widgetSelector: { ...spec.widgetSelector, textMode: value === 'exact' ? undefined : value } })} /></Field>
       <Field label="匹配策略"><Select aria-label="匹配策略" value={spec.widgetSelector?.strategy ?? 'unique'}
-        options={Object.entries({ unique: '唯一匹配', first: '第一个', last: '最后一个', index: '指定序号', all: '全部匹配', exists: '仅判断存在' }).map(([value, label]) => ({ value, label }))}
+        options={Object.entries({ unique: '唯一匹配', first: '第一个', last: '最后一个', index: '指定序号', all: '全部匹配', exists: '仅判断存在' }).filter(([v]) => !controlled || v !== 'all').map(([value, label]) => ({ value, label }))}
         onChange={strategy => update({ widgetSelector: { ...spec.widgetSelector, strategy: strategy === 'unique' ? undefined : strategy,
           index: strategy === 'index' ? 1 : undefined, batch: strategy === 'all' ? 'static' : undefined } })} /></Field>
       {spec.widgetSelector?.strategy === 'index' && <Field label="序号（从 1 开始）"><InputNumber min={1} max={1000} precision={0}
@@ -211,7 +213,7 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
       {pickingWidget && devices && <WidgetPicker initial={spec.widgetSelector} devices={devices} close={() => setPickingWidget(false)}
         apply={(widgetSelector) => { update({ widgetSelector }); setPickingWidget(false); }} />}
     </>}
-    {type !== 'AndroidWidget' && type !== 'DirectHit' && type !== 'OCR' && !loopCondition && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
+    {type !== 'AndroidWidget' && type !== 'DirectHit' && type !== 'OCR' && !loopCondition && !listener && <Field label="反向匹配"><Switch aria-label="反向匹配" checked={!!spec.inverse} onChange={(inverse) => update({ inverse })} /></Field>}
     {type === 'ColorMatch' && <>
       <Field label="RGB 下限"><VectorInputs value={spec.lower} labels={['下限 R', '下限 G', '下限 B']} max={255} onChange={(lower) => update({ lower })} /></Field>
       <Field label="RGB 上限"><VectorInputs value={spec.upper} labels={['上限 R', '上限 G', '上限 B']} max={255} onChange={(upper) => update({ upper })} /></Field>
@@ -238,14 +240,14 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
       {confidence('匹配比例', '默认 0.6', spec.ratio, (ratio) => update({ ratio }))}
     </>}
     {type === 'OCR' && <>
-      {!loopCondition && <Field label="文字匹配">
+      {!loopCondition && switchMode !== 'result' && <Field label="文字匹配">
         <Select aria-label="文字匹配" value={spec.exact ? spec.inverse ? 'not-equal' : 'equal' :
           spec.regex ? spec.inverse ? 'not-regex' : 'regex' : spec.inverse ? 'not-contains' : 'contains'}
           options={[
             { value: 'contains', label: '包含' }, { value: 'not-contains', label: '不包含' },
             { value: 'equal', label: '等于' }, { value: 'not-equal', label: '不等于' },
             { value: 'regex', label: '匹配正则' }, { value: 'not-regex', label: '不匹配正则' },
-          ]} onChange={(mode) => update({
+          ].filter(option => !listener || !option.value.startsWith('not-'))} onChange={(mode) => update({
             exact: mode === 'equal' || mode === 'not-equal',
             regex: mode === 'regex' || mode === 'not-regex',
             inverse: mode.startsWith('not-'),

@@ -284,6 +284,13 @@ func imageReferences(n WorkflowNode) []string {
 
 // visitRecognition walks inline conditions. Referenced nodes are validated and walked separately.
 func visitRecognition(n WorkflowNode, visit func(WorkflowNode, string)) {
+	if n.Policy.isSwitch() {
+		for _, c := range n.Policy.Cases {
+			if c.Spec != nil {
+				visit(*c.Spec, "")
+			}
+		}
+	}
 	visit(n, "")
 	if n.Recognition != "And" && n.Recognition != "Or" {
 		return

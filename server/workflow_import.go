@@ -43,7 +43,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
-		case file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
+		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
 			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
@@ -252,7 +252,25 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 	params := map[string]any{"timeout": &node.Timeout}
 	allowed := append(recoFields, "action", "next", "on_error")
 	if raw, exists := fields["attach"]; exists {
-		node.Coordinates, err = readRelativePositions(raw)
+		attach, parseErr := workflowObject(raw)
+		if parseErr != nil {
+			return node, parseErr
+		}
+		if flag, ok := attach["autohubPolicy"]; ok {
+			fields, e := workflowObject(flag)
+			if e != nil || workflowFields(fields, "mode", "miss", "onMiss", "attempts", "intervalMs", "timeoutMs", "maxHits", "cooldownMs", "cases") != nil || json.Unmarshal(flag, &node.Policy) != nil || node.Policy == nil {
+				return node, fmt.Errorf("识别策略无效")
+			}
+			if cases, ok := fields["cases"]; ok {
+				if err := importCases(cases, node.Policy, incomplete); err != nil {
+					return node, err
+				}
+			}
+			delete(attach, "autohubPolicy")
+		}
+		if node.Policy == nil || len(attach) > 0 {
+			node.Coordinates, err = readRelativePositions(json.RawMessage(encoded(attach)))
+		}
 		if err != nil {
 			return node, fmt.Errorf("attach：%w", err)
 		}
@@ -278,10 +296,19 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || name != interactiveActionName {
-			return node, fmt.Errorf("不支持的人工处理动作")
+		if err := read("custom_action", &name); err != nil || name != interactiveActionName && name != appTestAction {
+			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
+		if name == appTestAction {
+			var params appTestParams
+			obj, err := workflowObject(fields["custom_action_param"])
+			if err != nil || workflowFields(obj, "operation", "package") != nil || read("custom_action_param", &params) != nil || !params.valid(incomplete) {
+				return node, fmt.Errorf("应用测试动作或包名无效")
+			}
+			node.Action, node.Package = params.Operation, params.Package
+			break
+		}
 		data := &WorkflowIntervention{}
 		if err := read("custom_action_param", data); err != nil {
 			return node, err

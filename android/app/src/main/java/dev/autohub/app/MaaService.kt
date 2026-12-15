@@ -101,7 +101,9 @@ class MaaService : IMaaService.Stub() {
             val local = ShellController(maa, root, diagnostics::stage, usesWidgets)
             val widget = if (usesWidgets) WidgetRecognition(maa, local, { synchronized(handles) { stopped } }, diagnostics::stage) else null
             val adaptive = AdaptiveCoordinates(maa, local, diagnostics::stage)
+            val policies = RecognitionPolicies(maa, diagnostics::stage)
             val loopScreen = LoopScreen(maa, root, adaptive, { synchronized(handles) { stopped } }, diagnostics::stage)
+            val appTests = AppTestAction(root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
             val interactive = InteractivePipeline(local, root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
             var controller: Pointer? = null
             var tasker: Pointer? = null
@@ -135,12 +137,13 @@ class MaaService : IMaaService.Stub() {
             }
             try {
                 val isolated = intervention.isolatedNode().orEmpty()
-                val startNodes = if (isolated.isEmpty()) listOf(entry) else isolateNode(root, isolated)
+                val startNodes = if (isolated.isEmpty()) listOf(policies.prepare(root, entry, resource)) else isolateNode(root, isolated)
                 usesCoordinates = adaptive.prepare(root)
                 if (usesCoordinates) adaptive.register(resource)
                 widget?.register(resource)
                 widget?.prepareBatches(root, resource, intervention)
                 if (loopScreen.prepare()) loopScreen.register(resource)
+                if (File(root, APP_TEST_MARKER).isFile) appTests.register(maa, resource)
                 if (File(root, INTERACTIVE_MARKER).isFile) interactive.register(maa, resource)
                 check(maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0) {
                     "无法注册内置 Android 识别"
@@ -183,7 +186,9 @@ class MaaService : IMaaService.Stub() {
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(contextSink)
                 java.lang.ref.Reference.reachabilityFence(adaptive)
+                java.lang.ref.Reference.reachabilityFence(policies)
                 java.lang.ref.Reference.reachabilityFence(loopScreen)
+                java.lang.ref.Reference.reachabilityFence(appTests)
                 java.lang.ref.Reference.reachabilityFence(interactive)
                 java.lang.ref.Reference.reachabilityFence(widget)
             }
@@ -243,6 +248,7 @@ interface Maa : Library {
     fun MaaRectGetY(rect: Pointer): Int
     fun MaaRectGetW(rect: Pointer): Int
     fun MaaRectGetH(rect: Pointer): Int
+    fun MaaStringBufferGet(buffer: Pointer): Pointer?
     fun MaaStringBufferSet(buffer: Pointer, value: String): Byte
     fun MaaResourceDestroy(resource: Pointer)
     fun MaaCustomControllerCreate(callbacks: ShellControllerCallbacks, arg: Pointer?): Pointer?

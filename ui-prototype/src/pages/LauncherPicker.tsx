@@ -3,10 +3,10 @@ import { Alert, Avatar, Button, Empty, Flex, Input, Modal, Select, Spin, Typogra
 import { useEffect, useState } from 'react';
 import { api, online, type Device } from '../api';
 
-type LauncherResult = { apps: { name: string; package: string; icon?: string }[]; truncated?: boolean };
+type LauncherResult = { appTests?: boolean; apps: { name: string; package: string; icon?: string; test?: boolean; apk?: boolean; noLauncher?: boolean }[]; truncated?: boolean };
 
-export default function LauncherPicker({ devices, preferred, value, choose }: {
-  devices: Device[]; preferred?: string; value?: string; choose: (pkg: string, device: string) => void;
+export default function LauncherPicker({ mode, devices, preferred, value, choose }: {
+  mode: 'apk' | 'test' | 'launcher'; devices: Device[]; preferred?: string; value?: string; choose: (pkg: string, device: string) => void;
 }) {
   const [device, setDevice] = useState<string>();
   const [query, setQuery] = useState('');
@@ -38,7 +38,8 @@ export default function LauncherPicker({ devices, preferred, value, choose }: {
   }, [device, connected, refresh]);
 
   const term = query.trim().toLowerCase();
-  const apps = result?.apps.filter(app => (app.name + ' ' + app.package).toLowerCase().includes(term))
+  const apps = result?.apps.filter(app => mode === 'launcher' ? !app.noLauncher : app.test && (mode !== 'apk' || app.apk))
+    .filter(app => (app.name + ' ' + app.package).toLowerCase().includes(term))
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   const first = devices.find(d => d.id === preferred && online(d)) ?? devices.find(online);
   return <>
@@ -55,13 +56,15 @@ export default function LauncherPicker({ devices, preferred, value, choose }: {
         {!connected ? <Alert type="warning" title="设备已离线，请切换设备" /> :
           error ? <Alert type="error" showIcon title={error} /> :
           busy ? <Spin tip="读取设备应用中"><div style={{ height: 150 }} /></Spin> : <>
-            <Typography.Text type="secondary">{apps?.length} 个可启动应用{result?.truncated && '（仅显示前 500 个）'}</Typography.Text>
+            <Typography.Text type="secondary">{apps?.length} 个{mode === 'launcher' ? '可启动应用' : mode === 'apk' ? '可安装 APK' : '已授权应用'}{result?.truncated && '（仅显示前 500 个）'}</Typography.Text>
             <div className="workflow-app-list">
-              {!apps?.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的应用，可手动输入包名" />}
+              {!apps?.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={term || mode === 'launcher' ? '没有匹配的应用，可手动输入包名' :
+                !result?.appTests ? '请升级 Android AutoHub 并重新连接' : mode === 'apk' ?
+                  '请在设备端「设置 → 测试应用」中导入 APK' : '请在设备端「设置 → 测试应用」中授权应用'} />}
               {apps?.map(app => <Button key={app.package} type="text" block aria-pressed={value === app.package}
                 onClick={() => { choose(app.package, device); load(); }}>
                 <Avatar shape="square" size={38} src={app.icon ? 'data:image/png;base64,' + app.icon : undefined} icon={<AndroidOutlined />} />
-                <span><strong>{app.name}</strong><br /><Typography.Text type="secondary">{app.package}</Typography.Text></span>
+                <span><strong>{app.name}</strong>{mode !== 'launcher' && app.apk && ' · APK'}<br /><Typography.Text type="secondary">{app.package}</Typography.Text></span>
               </Button>)}
             </div>
           </>}

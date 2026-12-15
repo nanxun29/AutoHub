@@ -53,6 +53,14 @@ func (n *WorkflowNode) setNext(next []string) {
 
 func (n WorkflowNode) outgoing() []string {
 	links := append(n.nextNodes(), n.OnError)
+	if n.Policy.isSwitch() {
+		for _, c := range n.Policy.Cases {
+			links = append(links, c.Target)
+		}
+	}
+	if n.Policy != nil && n.Policy.OnMiss != "" {
+		links = append(links, n.Policy.OnMiss)
+	}
 	if n.Loop != nil {
 		links = append(links, n.Loop.Body)
 	}
@@ -137,7 +145,7 @@ func validateWorkflowLoops(graph Workflow, nodes map[string]WorkflowNode, incomp
 			}
 			owners[id] = node.ID
 			if step.Action == "StopTask" || step.ReturnTo != "" && step.ReturnTo != node.ID ||
-				len(step.nextNodes()) == 0 && step.ReturnTo != node.ID {
+				!step.Policy.isSwitch() && len(step.nextNodes()) == 0 && step.ReturnTo != node.ID {
 				return invalid("节点「" + id + "」的正常路径须返回本轮结束")
 			}
 		}

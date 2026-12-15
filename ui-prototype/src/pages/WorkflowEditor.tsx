@@ -1,6 +1,6 @@
 import { AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
 import {
-  AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
+  DownloadOutlined, ClearOutlined, SafetyCertificateOutlined, AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
   CodeOutlined, DeploymentUnitOutlined, DragOutlined, FieldTimeOutlined,
   FontSizeOutlined, HighlightOutlined, InteractionOutlined, KeyOutlined, NodeIndexOutlined,
   PauseCircleOutlined, PoweroffOutlined, QrcodeOutlined, ScanOutlined, SelectOutlined,
@@ -27,9 +27,25 @@ import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, t
 import './WorkflowEditor.css';
 import type { Receiver } from './NotificationSettings';
 
-type ActionType = 'DoNothing' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'StopTask' | 'WaitForOperator' | 'NotifyQR';
+type ActionType = 'DoNothing' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[] };
-type LinkType = 'next' | 'onError' | 'body';
+const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
+type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
+const newCase = (result: boolean): SwitchCase => result ? {op:'eq',value:''} : {spec:{recognition:'OCR'}};
+const caseLabel = (c: SwitchCase, i: number) => `Case ${i+1} · ${c.spec ? recognitionLabels[c.spec.recognition] : operators[c.op!] + ' ' + (c.value ?? '')}`;
+type LinkType = `case-${number}` | 'next' | 'onMiss' | 'onError' | 'body';
+type Policy = { mode: 'listener' | 'condition' | 'step' | 'conditions' | 'result'; cases?: SwitchCase[]; miss: 'skip' | 'branch' | 'stop'; onMiss?: string;
+  attempts: number; intervalMs: number; timeoutMs: number; maxHits: number; cooldownMs: number };
+const policyDefaults = (mode: Policy['mode']): Policy => ({
+  mode, miss: mode === 'condition' ? 'branch' : 'skip', attempts: mode === 'listener' ? 0 : 1,
+  intervalMs: mode === 'listener' ? 0 : 300, timeoutMs: 0, maxHits: 0, cooldownMs: 0,
+});
+const listener = (step: Partial<Step>) => step.policy?.mode === 'listener';
+function nextLabel(step: Step) {
+  if (step.loop) return '完成';
+  if (step.policy && (listener(step) || step.policy.miss !== 'skip')) return '命中';
+  return '下一步';
+}
 type SwipeTrack = { begin?: number[]; end?: number[]; starting?: number; duration?: number };
 type LoopSpec = {
   mode: 'count' | 'recognition' | 'screen';
@@ -52,6 +68,7 @@ type Step = RecognitionSpec & {
   onError?: string;
   returnTo?: string;
   loop?: LoopSpec;
+  policy?: Policy;
   intervention?: InterventionSpec;
   target?: number[];
   begin?: number[];
@@ -72,6 +89,7 @@ type HistoryEntry = WorkflowGraph & { viewport?: Viewport };
 type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: boolean }, 'workflowStep'>;
 
 const actionLabels: Record<ActionType, string> = {
+  InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
   DoNothing: '空操作', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
   MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码',
 };
@@ -79,6 +97,7 @@ const keyPresets = [{ value: 4, label: '返回' }, { value: 3, label: '主页' }
 const optionsFor = <T extends string>(labels: Record<T, string>) =>
   (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
 const actionIcons: Record<ActionType, typeof AimOutlined> = {
+  InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
   DoNothing: MinusOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
   InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined,
@@ -88,6 +107,14 @@ const recognitionIcons: Record<RecognitionSpec['recognition'], typeof AimOutline
   FeatureMatch: ZoomInOutlined, NeuralNetworkClassify: DeploymentUnitOutlined, NeuralNetworkDetect: SelectOutlined,
   AndroidWidget: BlockOutlined, And: NodeIndexOutlined, Or: BranchesOutlined, Custom: CodeOutlined,
 };
+
+const appTestHints: Partial<Record<ActionType, string>> = {
+  InstallApp: '在设备的 AutoHub 设置 → 测试应用中导入单个 APK。已安装时尝试保留数据覆盖安装。',
+  UninstallApp: '卸载当前用户的测试应用并删除数据，无法恢复。应用不存在时跳过。',
+  ClearAppData: '清除当前用户的应用数据，包括登录状态、设置和本地文件，无法恢复。',
+  CheckAppInstalled: '检查当前用户是否已安装此测试应用。未安装时动作失败。',
+};
+const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
   return { action, intervention: action === 'WaitForOperator' || action === 'NotifyQR'
@@ -100,16 +127,22 @@ const recognition = optionsFor(recognitionLabels).map(({ value, label }): Preset
   recognition: value, label, ...(value === 'Custom' ? { customRecognition: 'CheckIsAndroid' } : {}),
 }));
 const palette: { group: string; items: Preset[] }[] = [
-  { group: '动作', items: actions },
+  { group: '动作', items: actions.filter(item => !appTestHints[item.action!]) },
+  { group: '应用测试', items: actions.filter(item => appTestHints[item.action!]) },
   { group: '识别', items: recognition },
   { group: '组合', items: [
     { label: '识字并点击', recognition: 'OCR', action: 'Click' },
     { label: '查找控件并点击', recognition: 'AndroidWidget', action: 'Click' },
   ] },
-  { group: '流程', items: [{ label: '循环', loop: { mode: 'count', limit: 3 } }] },
+  { group: '流程', items: [
+    { label: '多路分支 Switch', policy: {...policyDefaults('condition'),mode:'conditions',cases:[newCase(false),newCase(false)]}, recognition:'DirectHit', action:'DoNothing' },
+    { label: '全局监听', policy: policyDefaults('listener'), recognition: 'AndroidWidget', action: 'DoNothing' },
+    { label: '条件判断', policy: policyDefaults('condition'), recognition: 'AndroidWidget', action: 'DoNothing' },
+    { label: '循环', loop: { mode: 'count', limit: 3 } }] },
 ];
 
 function presetIcon(item: Partial<Step>) {
+  if (item.policy) return listener(item) ? EyeOutlined : BranchesOutlined;
   if (item.loop) return ReloadOutlined;
   if (item.recognition && item.recognition !== 'DirectHit') {
     if (item.action === 'Click') return InteractionOutlined;
@@ -119,7 +152,7 @@ function presetIcon(item: Partial<Step>) {
 }
 
 const nodeName = (step: Step) => step.label.trim() || step.id;
-const isLinkType = (value?: string | null): value is LinkType => value === 'next' || value === 'onError' || value === 'body';
+const isLinkType = (value?: string | null): value is LinkType => /^case-\d+$/.test(value ?? '') || value === 'next' || value === 'onMiss' || value === 'onError' || value === 'body';
 const nextNodes = (step: Step) => step.next ? [step.next, ...(step.nextBranches ?? [])] : [];
 const assignNext = ([next, ...rest]: string[]): Partial<Step> => ({ next, nextBranches: rest.length ? rest : undefined });
 const linkId = (source: string, port: string, target: string, input?: string | null) => JSON.stringify([source, port, target, input ?? null]);
@@ -159,7 +192,7 @@ function loopConflict(nodes: Step[]) {
   }
   for (const n of nodes) {
     if (n.returnTo && owners.get(n.id) !== n.returnTo) return '请先连接循环体，再返回所属循环';
-    for (const target of [...nextNodes(n), n.onError]) {
+    for (const target of [...nextNodes(n), n.onError, n.policy?.onMiss, ...(n.policy?.cases ?? []).map(c=>c.target)]) {
       if (target && owners.has(target) && owners.get(target) !== owners.get(n.id)) return '外部节点必须通过循环入口进入循环体';
     }
   }
@@ -173,7 +206,7 @@ function optionFor(node: Step, index: number) {
 
 function canLink(nodes: Step[], source: string, target: string) {
   const from = nodes.find(({ id }) => id === source);
-  return !!from && from.action !== 'StopTask' && nodes.some(({ id }) => id === target) && !reaches(nodes, target, source);
+  return !!from && nodes.some(n => n.id === target && !listener(n)) && !reaches(nodes, target, source);
 }
 
 function reaches(nodes: Step[], source: string, target: string) {
@@ -190,6 +223,8 @@ function downstream(byId: Map<string, Step>, source: string) {
     visited.add(id);
     const node = byId.get(id);
     if (node) pending.push(...nextNodes(node));
+    for (const c of node?.policy?.cases ?? []) if (c.target) pending.push(c.target);
+    if (node?.policy?.onMiss) pending.push(node.policy.onMiss);
     if (node?.onError) pending.push(node.onError);
     if (node?.loop?.body) pending.push(node.loop.body);
   }
@@ -212,23 +247,34 @@ function initialDraft(): Draft {
 
 const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, current }, selected, isConnectable }: NodeProps<CanvasNode>) {
   const terminal = step.action === 'StopTask';
-  const app = step.action === 'StartApp' || step.action === 'StopApp';
+  const app = usesPackage(step.action);
   const vision = step.recognition !== 'DirectHit';
   const kind = app ? 'app' : terminal || step.action === 'DoNothing' && !vision ? 'flow' : step.action === 'DoNothing' ? 'vision' : 'input';
   const Icon = presetIcon(step);
   const showNext = !terminal || !!step.next;
   const showError = !terminal || !!step.onError;
   const updateInternals = useUpdateNodeInternals();
-  useEffect(() => updateInternals(id), [id, showNext, showError, entry, step.loop?.mode, updateInternals]);
+  useEffect(() => updateInternals(id), [id, showNext, showError, step.policy?.cases?.length, step.policy?.miss, entry, step.loop?.mode, updateInternals]);
   return <div className={`workflow-step workflow-step-${kind}${current ? " workflow-step-current" : ""}${selected ? ' workflow-step-selected' : ''}`}>
-    <Handle type="target" position={Position.Left} aria-label={`${nodeName(step)} · 接入连线`} isConnectable={isConnectable} />
+    {!listener(step) && <Handle type="target" position={Position.Left} aria-label={`${nodeName(step)} · 接入连线`} isConnectable={isConnectable} />}
     <Flex gap={6} align="center" className="workflow-step-heading">
       <span className="workflow-step-icon"><Icon /></span>
       <Typography.Text strong ellipsis className="workflow-step-title" title={nodeName(step)}>{nodeName(step)}</Typography.Text>
       {breaks.length > 0 && <Tooltip title={breaks.join('、')}><span aria-label="已设置断点" className="node-breakpoint" /></Tooltip>}
+      {listener(step) && <Tag color="purple">全局</Tag>}
       {entry && <Tag color="blue">入口</Tag>}
       {terminal && <Tag>结束</Tag>}
     </Flex>
+    {step.policy?.cases ? <>
+      <Typography.Text className="workflow-step-summary">{step.policy.mode === 'result' ? 'OCR 结果' : '多条件匹配'}</Typography.Text>
+      {step.policy.cases.map((c,i) => <div key={i} className="workflow-step-port">
+        <Typography.Text ellipsis style={{maxWidth:'100%'}} title={caseLabel(c,i)}>{caseLabel(c,i)}</Typography.Text>
+        <Handle type="source" id={`case-${i}`} position={Position.Right} aria-label={`Case ${i+1}`} isConnectable={isConnectable}/>
+      </div>)}
+      <div className="workflow-step-port">Default · 默认
+        <Handle type="source" id="onMiss" position={Position.Right} aria-label="默认分支" isConnectable={isConnectable}/>
+      </div>
+    </> : <>
     {step.loop ? <>
       <Typography.Text className="workflow-step-summary"><strong>{{ count: '固定次数', recognition: '识别退出', screen: '画面无变化' }[step.loop.mode]}</strong></Typography.Text>
       <div className="workflow-step-port workflow-step-return">本轮结束
@@ -238,15 +284,19 @@ const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, curre
         <Handle id="body" type="source" position={Position.Right} aria-label="循环体" isConnectable={isConnectable} />
       </div>
     </> : <>
-      <Typography.Text className="workflow-step-summary">动作 <strong>{actionLabels[step.action]}</strong></Typography.Text>
+      <Typography.Text className="workflow-step-summary">动作 <strong>{actionLabels[step.action]}</strong>{appTestHints[step.action] && step.package && <span title={step.package}> · {step.package}</span>}</Typography.Text>
       <Typography.Text className="workflow-step-summary">识别 <strong>{recognitionLabels[step.recognition]}</strong></Typography.Text>
     </>}
-    <div className="workflow-step-port" hidden={!showNext}>{step.loop ? '完成' : '下一步'}
-      <Handle type="source" id="next" position={Position.Right} aria-label="下一步" isConnectable={isConnectable && !terminal} />
+    {step.policy?.miss === 'branch' && <div className="workflow-step-port">未命中
+      <Handle type="source" id="onMiss" position={Position.Right} aria-label="未命中" isConnectable={isConnectable} />
+    </div>}
+    <div className="workflow-step-port" hidden={!showNext}>{nextLabel(step)}
+      <Handle type="source" id="next" position={Position.Right} aria-label={nextLabel(step)} isConnectable={isConnectable && !terminal} />
     </div>
     <div className="workflow-step-port workflow-step-error" hidden={!showError}>异常
       <Handle type="source" id="onError" position={Position.Right} aria-label="异常" isConnectable={isConnectable && !terminal} />
     </div>
+    </>}
   </div>;
 });
 
@@ -300,9 +350,10 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
   uploadTemplate: (file: File) => Promise<void>;
   update: (delta: Partial<Step>) => void; remove: () => void;
 }) {
+  const { modal } = App.useApp();
   const terminal = step.action === 'StopTask';
-  const related = nodes.map(optionFor).filter(option => option.value !== step.id);
-  const references = nodes.flatMap((n,i) => n.id === step.id ? [] : [{ value: n.id, label: nodeName(n) + ' #' + (i+1) }]);
+  const related = nodes.map(optionFor).filter((option,i) => !listener(nodes[i]) && option.value !== step.id);
+  const references = nodes.flatMap((n,i) => n.id === step.id || listener(n) ? [] : [{ value: n.id, label: nodeName(n) + ' #' + (i+1) }]);
   const owner = loopOwners(nodes).get(step.id);
   const destinations = related.map((option) => ({ ...option, disabled: !canLink(nodes, step.id, option.value) }));
   const tracks = step.swipes ?? [];
@@ -359,6 +410,17 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     update(assignNext(order));
   }
 
+  const cases = step.policy?.cases;
+  const resultMode = step.policy?.mode === 'result';
+  const setCases = (items: SwitchCase[]) => update({policy:{...step.policy!,cases:items}});
+  function editCase(i: number, patch: SwitchCase) {
+    setCases(cases!.map((c,j)=>i===j ? {...c,...patch} : c));
+  }
+  function moveCase(i: number, delta: number) {
+    const items = [...cases!];
+    [items[i],items[i+delta]] = [items[i+delta],items[i]];
+    setCases(items);
+  }
   if (step.loop) {
     const loop = step.loop;
     const body = downstream(new Map(nodes.map((node) => [node.id, node])), loop.body ?? '');
@@ -408,23 +470,79 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
 
   return <Form layout="vertical" component="div" disabled={disabled}>
     <Field label="节点名称"><Input aria-label="节点名称" maxLength={80} value={step.label} onChange={(event) => update({ label: event.target.value })} /></Field>
+    {cases && <>
+      <Field label="分支模式"><Select aria-label="分支模式" value={step.policy!.mode}
+        options={[{value:'conditions',label:'多条件匹配'},{value:'result',label:'OCR 结果匹配'}]}
+        onChange={mode => {
+          const change = () => update({recognition:mode==='result'?'OCR':'DirectHit', coordinates:undefined,
+            expected:undefined, threshold:undefined, roi:undefined, roiReference:undefined,
+            policy:{...step.policy!,mode,cases:cases.map(c=>({...newCase(mode==='result'),target:c.target}))}});
+          modal.confirm({okText:"确认切换",cancelText:"取消",title:'切换模式将重置识别条件，保留分支连线',onOk:change});
+        }}/></Field>
+      <Typography.Paragraph type="secondary">{resultMode ? '每轮只识别一次，读取最佳 OCR 文本。数值比较使用第一个数字。' : '从上到下检查，首个命中即停止。'}重试耗尽后进入默认分支。</Typography.Paragraph>
+      {resultMode && <RecognitionFields switchMode="result" spec={step} update={update} devices={devices}
+        images={[]} nodes={[]} models={models} captureRegion={<Button size="small" onClick={()=>setCapture({kind:'roi'})}>截图框选</Button>}
+        relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)} clearRelativeRegion={()=>clearPosition('roi')}/>}
+      {cases.map((c,i)=><Card key={i} size="small" style={{marginBottom:8}} title={`Case ${i+1}`} extra={<Space size={0}>
+        <Button type="text" aria-label="上移 Case" disabled={i===0} icon={<ArrowUpOutlined/>} onClick={()=>moveCase(i,-1)}/>
+        <Button type="text" aria-label="下移 Case" disabled={i===cases.length-1} icon={<ArrowDownOutlined/>} onClick={()=>moveCase(i,1)}/>
+        <Button type="text" aria-label="删除 Case" disabled={cases.length===1} icon={<DeleteOutlined/>} onClick={()=>setCases(cases.filter((_,j)=>i!==j))}/>
+      </Space>}>
+        {resultMode ? <Field label="比较条件"><Space.Compact block>
+          <Select aria-label="比较方式" style={{width:120}} options={optionsFor(operators)} value={c.op} onChange={op=>editCase(i,{op})}/>
+          <Input aria-label="比较值" placeholder="比较值" value={c.value} onChange={e=>editCase(i,{value:e.target.value})}/>
+        </Space.Compact></Field> : <RecognitionFields switchMode="conditions" controlled spec={c.spec!}
+          update={patch=>editCase(i,{spec:{...c.spec!,...patch}})} devices={devices} uploadTemplate={uploadTemplate}
+          images={images.map(({name})=>({value:name,label:name}))} nodes={[]} models={models}/>}
+        <Select style={{width:'100%'}} allowClear aria-label={`Case ${i+1} 出口`} placeholder="选择出口" options={destinations} value={c.target} onChange={target=>editCase(i,{target})}/>
+      </Card>)}
+      <Button block disabled={cases.length>=32} icon={<PlusOutlined/>} onClick={()=>setCases([...cases,newCase(resultMode)])}>添加 Case</Button>
+      <Field label="Default · 默认分支"><Select aria-label="默认分支" allowClear placeholder="选择出口" options={destinations} value={step.policy?.onMiss}
+        onChange={onMiss=>update({policy:{...step.policy!,onMiss}})}/></Field>
+    </>}
+    {listener(step) && <Alert type="info" title="全局监听 · 无需接入"
+      description="每轮正常识别前检查，未命中立即继续。命中后执行动作和分支，分支结束后返回。持续命中会阻塞主流程，可设置冷却或次数上限。" />}
+    {step.policy?.mode === 'condition' && <Typography.Text type="secondary">命中时执行动作，未命中时走指定分支。</Typography.Text>}
+    {(!step.policy || step.policy.mode === 'step') && <Button size="small" onClick={() => update({policy: step.policy ? undefined : policyDefaults('step')})}>
+      {step.policy ? '恢复默认识别' : '自定义识别策略'}</Button>}
+    {step.policy && <details open={!cases}><summary>识别策略</summary>
+      <Typography.Text type="secondary">次数和超时填 0 表示不限。{listener(step) ? '尝试次数按任务累计。' : '每次进入重新计数。填 1 只识别一次，填 0 持续重试至命中或超时。'}</Typography.Text>
+      {(['attempts','intervalMs','timeoutMs','maxHits','cooldownMs'] as const).map(key => {
+        const label = {attempts:'尝试次数',intervalMs:'识别间隔 (ms)',timeoutMs:'识别超时 (ms)',maxHits:'每任务命中上限',cooldownMs:'命中冷却 (ms)'}[key];
+        return <Flex key={key} justify="space-between" align="center" style={{marginBlock:6}}>{label}
+          <InputNumber aria-label={label} min={0} max={86400000} precision={0} value={step.policy![key]}
+            onChange={v => update({policy:{...step.policy!,[key]:v ?? 0}})}/></Flex>;
+      })}
+      {!cases && !listener(step) && <Field label="未命中处理"><Select aria-label="未命中处理" value={step.policy.miss}
+        options={[{value:'skip',label:'跳过动作，继续下一步'},{value:'branch',label:'走未命中分支'},{value:'stop',label:'停止任务'}]}
+        onChange={miss => update({policy:{...step.policy!,miss,onMiss:undefined}})}/></Field>}
+      {!cases && step.policy.miss === 'branch' && <Field label="未命中分支"><Select aria-label="未命中分支" allowClear placeholder="选择节点"
+        options={destinations} value={step.policy.onMiss} onChange={onMiss=>update({policy:{...step.policy!,onMiss}})}/></Field>}
+    </details>}
+
+    {!cases && <>
     <details open><summary>识别配置</summary>
-    <RecognitionFields uploadTemplate={uploadTemplate} spec={step} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
+    <RecognitionFields uploadTemplate={uploadTemplate} spec={step} listener={listener(step)} controlled={!!step.policy} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
       models={models} nodes={references} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
       relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)}
       clearRelativeRegion={() => clearPosition('roi')} />
     </details>
+
     <details open><summary>动作配置</summary>
     <Field label="动作"><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
-      onChange={(action) => update({ ...actionDefaults(action), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
+      onChange={(action) => update({ ...actionDefaults(action),
+        ...(appTestHints[action] ? { package: undefined } : {}), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
         ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined } : {}) })} /></Field>
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
-    {(step.action === 'StartApp' || step.action === 'StopApp') && <Field label="Android 应用包名">
+    {usesPackage(step.action) && <Field label="Android 应用包名">
       <Input aria-label="Android 应用包名" placeholder="com.example.app" value={step.package ?? ''}
         onChange={(event) => update({ package: event.target.value.trim() })} />
-      <LauncherPicker devices={devices} preferred={appDevice} value={step.package}
+      <LauncherPicker mode={step.action === 'InstallApp' ? 'apk' : appTestHints[step.action] ? 'test' : 'launcher'} devices={devices} preferred={appDevice} value={step.package}
         choose={(pkg, device) => { rememberDevice(device); update({ package: pkg }); }} />
     </Field>}
+    {appTestHints[step.action] && <Alert showIcon style={{ marginBottom: 12 }}
+      type={step.action === 'UninstallApp' || step.action === 'ClearAppData' ? 'warning' : 'info'}
+      title={appTestHints[step.action]} description="仅限在设备端授权的第三方测试应用。每台执行设备都需要单独授权。" />}
     {(step.action === 'Click' || step.action === 'LongPress') && <Field label="动作坐标（留空则使用识别位置）">
       {anchors.some(a => a.value !== step.id) && <Select
         aria-label="引用上游识别框中心" placeholder="引用上游识别框中心" style={{ width: '100%' }}
@@ -480,7 +598,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {terminal ? (step.next || step.onError) && <Field label="终止节点">
       <Button onClick={() => update({ next: undefined, onError: undefined })}>清除出口连线</Button>
     </Field> : <>
-      <Field label="下一步（按顺序识别）">
+      <Field label={nextLabel(step) + "（按顺序识别）"}>
         <Flex vertical gap={6}>
           {nextNodes(step).map((id, index, order) => <Space.Compact key={id} block>
             <Select<string> aria-label={`下一步 ${index + 1}`} value={id} options={destinations.map((option) =>
@@ -504,9 +622,11 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       <Field label="异常"><Select aria-label="异常" placeholder="选择节点" allowClear options={destinations} value={step.onError} onChange={(onError) => update({ onError })} /></Field>
     </>}
     </details>
+
+    </>}
     <details><summary>高级设置</summary>
       <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
-      {!terminal && <Field label="后继识别超时（毫秒）"><InputNumber aria-label="后继识别超时" placeholder="默认 20000" min={0} max={120000} precision={0} value={step.timeout ?? null} onChange={(timeout) => update({ timeout: timeout ?? undefined })} /></Field>}
+      {!cases && !terminal && <Field label="后继识别超时（毫秒）"><InputNumber aria-label="后继识别超时" placeholder="默认 20000" min={0} max={120000} precision={0} value={step.timeout ?? null} onChange={(timeout) => update({ timeout: timeout ?? undefined })} /></Field>}
     </details>
     <Popconfirm title="删除此节点？" description="相关连线和任务入口也会清除。" onConfirm={remove}>
       <Button danger icon={<DeleteOutlined />}>删除节点</Button>
@@ -644,7 +764,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const updateManifest = (delta: Partial<Manifest>) => edit((current) => ({ ...current, manifest: { ...current.manifest, ...delta } }));
   const updateStep = (stepId: string, delta: Partial<Step>) => {
     if (!draft || locked) return false;
-    const linksChanged = ['next','nextBranches','onError','loop','returnTo','action'].some(key => key in delta);
+    const linksChanged = ['next','nextBranches','onError','policy','loop','returnTo','action'].some(key => key in delta);
     const change = (nodes: Step[]) => nodes.map(n => n.id === stepId ? { ...n, ...delta } : n);
     if (linksChanged) {
       const nodes = detachReturns(draft.nodes, change(draft.nodes));
@@ -685,9 +805,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         className: port === 'onError' ? 'workflow-edge-error' : 'workflow-edge-next' };
     };
     return [
-      ...branches.map((target, index) => make('next', target, step.loop ? '完成' : '下一步', undefined, branches.length > 1 ? index + 1 : undefined)),
+      ...branches.map((target, index) => make('next', target, nextLabel(step), undefined, branches.length > 1 ? index + 1 : undefined)),
       ...(step.loop?.body ? [make('body', step.loop.body, '循环体')] : []),
       ...(step.returnTo ? [make('next', step.returnTo, '本轮结束', 'return')] : []),
+      ...(step.policy?.cases ?? []).flatMap((c,i)=>c.target ? [make(`case-${i}`,c.target,`Case ${i+1}`)] : []),
+      ...(step.policy?.onMiss ? [make('onMiss', step.policy.onMiss, step.policy.cases ? 'Default' : '未命中')] : []),
       ...(step.onError ? [make('onError', step.onError, '异常')] : []),
     ];
   }), [draft?.nodes, locked, selectedEdge, boxes, token.colorError, token.colorPrimary]);
@@ -737,6 +859,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     if (targetHandle === 'return') {
       return sourceHandle === 'next' && !from.loop && from.action !== 'StopTask' && loopOwners(nodes).get(source) === target;
     }
+    if (from.action === 'StopTask' && sourceHandle !== 'onMiss') return false;
     return (sourceHandle !== 'body' || !!from.loop) && canLink(nodes, source, target);
   }
 
@@ -746,7 +869,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const step = draft?.nodes.find((item) => item.id === source);
     if (!step) return;
     let patch: Partial<Step>;
-    if (sourceHandle === 'body' && step.loop) patch = { loop: { ...step.loop, body: target } };
+    if (sourceHandle.startsWith('case-') && step.policy?.cases) patch = {policy:{...step.policy,cases:step.policy.cases.map((c,i)=>sourceHandle===`case-${i}` ? {...c,target} : c)}};
+    else if (sourceHandle === 'body' && step.loop) patch = { loop: { ...step.loop, body: target } };
+    else if (sourceHandle === 'onMiss' && step.policy) patch = {policy:{...step.policy,onMiss:target}};
     else if (sourceHandle === 'onError') patch = { onError: target };
     else if (step.loop) patch = { next: target };
     else {
@@ -770,6 +895,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     if (edge.targetHandle === 'return') updateStep(edge.source, { returnTo: undefined });
     else if (edge.sourceHandle === 'next') updateStep(edge.source, assignNext(nextNodes(step).filter((target) => target !== edge.target)));
     else if (edge.sourceHandle === 'body' && step.loop) updateStep(edge.source, { loop: { ...step.loop, body: undefined } });
+    else if (edge.sourceHandle.startsWith('case-') && step.policy?.cases) updateStep(edge.source,{policy:{...step.policy,cases:step.policy.cases.map((c,i)=>edge.sourceHandle===`case-${i}` ? {...c,target:undefined} : c)}});
+    else if (edge.sourceHandle === 'onMiss' && step.policy) updateStep(edge.source,{policy:{...step.policy,onMiss:undefined}});
     else updateStep(edge.source, { onError: undefined });
     setSelectedEdge(undefined);
   }
@@ -780,6 +907,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       nodes: detachReturns(current.nodes, current.nodes.filter(({ id }) => id !== stepId).map((step) => ({
         ...step, ...assignNext(nextNodes(step).filter((id) => id !== stepId)),
         onError: step.onError === stepId ? undefined : step.onError,
+        policy: step.policy && {...step.policy,onMiss:step.policy.onMiss===stepId ? undefined : step.policy.onMiss,cases:step.policy.cases?.map(c=>c.target===stepId ? {...c,target:undefined} : c)},
         returnTo: step.returnTo === stepId ? undefined : step.returnTo,
         loop: step.loop && { ...step.loop, body: step.loop.body === stepId ? undefined : step.loop.body,
           swipe: step.loop.swipe === stepId ? undefined : step.loop.swipe },
@@ -800,7 +928,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const left = (inset - viewport.x) / viewport.zoom;
     const top = (24 - viewport.y) / viewport.zoom;
     const right = ((canvas.current?.clientWidth ?? 420) - (focus ? 24 : panelWidth + 24) - viewport.x) / viewport.zoom;
-    const height = loop || copy?.loop || preset?.loop ? 177 : 141;
+    const height = loop || copy?.loop || preset?.loop ? 177 :
+      (copy ?? preset)?.policy?.miss === 'branch' ? 168 : 141;
     const position = at ?? vacant(boxes, { x: left, y: top }, 242, height, right);
     const base = copy ? nodeName(copy) + ' 副本' : loop ? '循环' : preset?.label ?? '新节点';
     const names = new Set(draft.nodes.map(nodeName));
@@ -811,6 +940,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     edit((current) => ({ ...current, viewport: nextViewport, nodes: [...current.nodes,
       copy ? { ...structuredClone(copy), id: stepId, label, ...position,
         next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined,
+        policy: copy.policy && {...copy.policy, onMiss: undefined,cases:copy.policy.cases?.map(c=>({...structuredClone(c),target:undefined}))},
         loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
       { id: stepId, recognition: 'DirectHit', action: 'DoNothing', ...preset, label,
         ...(loop ? { loop: { mode: 'count' as const, limit: 3 } } : {}), ...position }],
@@ -1009,7 +1139,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     { key: 'fit', label: '适应画布　F' }, { key: 'save', label: '保存草稿　Ctrl+S' },
   ];
   const lookupNode = (id: string) => draft.nodes.find((node) => node.id === id);
-  const nodeOptions = draft.nodes.map((node) => ({ value: node.id, label: nodeName(node) }));
+  const nodeOptions = draft.nodes.filter(n => !listener(n)).map((node) => ({ value: node.id, label: nodeName(node) }));
   const settings = <Form layout="vertical" component="div" disabled={locked}>
     <Field label="插件标识"><Input aria-label="插件标识" placeholder="例如 app-audit" value={manifest.id} disabled={draft.revision > 0} onChange={(event) => updateManifest({ id: event.target.value })} /></Field>
     <Field label="插件名称"><Input aria-label="插件名称" value={manifest.name} maxLength={80} onChange={(event) => updateManifest({ name: event.target.value })} /></Field>
@@ -1040,7 +1170,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     }}><Button icon={<UploadOutlined />} disabled={locked}>上传 PNG</Button></Upload>
     {images.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 PNG" />}
     {images.map((image) => {
-      const references = draft.nodes.filter((node) => usesRecognition(node, (value) => templatesFor(value).includes(image.name), lookupNode));
+      const references = draft.nodes.filter((node) => node.policy?.cases?.some(c=>c.spec && templatesFor(c.spec).includes(image.name)) || usesRecognition(node, (value) => templatesFor(value).includes(image.name), lookupNode));
       return <Card key={image.name} size="small">
         <Flex gap="small" align="center"><Image src={imagePath(manifest.id, image.name)} alt={image.name} width={56} />
           <div className="workflow-resource-name"><Typography.Text>{image.name}</Typography.Text><br />
@@ -1067,7 +1197,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const term = paletteQuery.trim().toLowerCase();
   const groups = palette.map(({ group, items }) => ({ group, items: items.filter(item =>
     [item.label, item.recognition, item.action, group, item.recognition === 'AndroidWidget' ? '控件识别' : '',
-      item.recognition === 'TemplateMatch' ? '图片匹配' : '', item.action === 'StopTask' ? '结束' : '']
+      item.policy ? '流程控制' : '', item.recognition === 'TemplateMatch' ? '图片匹配' : '', item.action === 'StopTask' ? '结束' : '']
       .some(text => text?.toLowerCase().includes(term))) })).filter(group => group.items.length);
   const moving = boxes.find(b => dragPositions.has(b.id));
   const fixed = boxes.filter(b => !dragPositions.has(b.id));
