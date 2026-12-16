@@ -9,7 +9,7 @@ export const widgetFields = {
 type WidgetField = keyof typeof widgetFields;
 export type WidgetSelector = Partial<Record<WidgetField, string>> & { textMode?: string; xpath?: string; strategy?: string; index?: number; batch?: string; limit?: number; interval?: number; timeout?: number };
 type Widget = WidgetSelector & { clickable?: string; enabled?: string; treePath?: string; bounds: [number, number, number, number]; depth: number };
-type Snapshot = { image: string; width: number; height: number; rotation: number; widgets?: Widget[] };
+type Snapshot = { image: string; width: number; height: number; rotation: number; widgets?: Widget[]; unstable?: boolean };
 type SnapshotReply = Snapshot | { status: 'pending' } | { error: string };
 type Capture = { device: string };
 
@@ -283,6 +283,7 @@ export default function WidgetPicker({ devices, apply, close, initial }: {
         }}>{snapshot ? '重新抓取' : '抓取画面'}</Button>
       </Flex>
       {error && <Alert showIcon type="error" title={error} />}
+      {snapshot?.unstable && <Alert showIcon type="warning" title="检测到页面含动态内容（如轮播图、倒计时或动画），已返回当前快照，个别动态控件框可能略有偏移。" />}
       {busy && <Flex justify="center" gap="small"><Spin size="small" /><Typography.Text>正在抓取画面和控件</Typography.Text></Flex>}
       {snapshot && <>
         <Flex gap="middle" wrap align="start">

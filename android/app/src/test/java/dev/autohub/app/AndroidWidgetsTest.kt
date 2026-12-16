@@ -51,4 +51,44 @@ class AndroidWidgetsTest {
         assertEquals(CoordinateBox(1599, 719, 1, 1), widgetBoundsInImage(CoordinateBox(2399, 1079, 1, 1),
             ScreenGeometry(2400, 1080, 1), CoordinateFrame(1600, 720)))
     }
+
+    @Test fun dynamicScreenFallsBackToLatestTreeWithoutFailing() {
+        val geom = ScreenGeometry(1080, 2400, 0)
+        val bannerA = AndroidWidget(mapOf("text" to "轮播图1"), CoordinateBox(0, 0, 1080, 400), 1, "0/0")
+        val bannerB = AndroidWidget(mapOf("text" to "轮播图2"), CoordinateBox(0, 0, 1080, 400), 1, "0/0")
+        val bannerC = AndroidWidget(mapOf("text" to "轮播图3"), CoordinateBox(0, 0, 1080, 400), 1, "0/0")
+        val trees = ArrayDeque(listOf(
+            WidgetTree(1, geom, listOf(bannerA)),
+            WidgetTree(1, geom, listOf(bannerB)),
+            WidgetTree(1, geom, listOf(bannerB)),
+            WidgetTree(1, geom, listOf(bannerC)),
+        ))
+        var captures = 0
+        val result = captureWidgetSnapshotWithRetry(
+            maxAttempts = 2,
+            readTree = { trees.removeFirst() },
+            captureImage = { captures++; geom to byteArrayOf(1, 2, 3) },
+        )
+        assertEquals(2, captures)
+        assertTrue(result.unstable)
+        assertEquals(listOf(bannerC), result.tree.widgets)
+    }
+
+    @Test fun windowSwitchStillFailsSnapshotCapture() {
+        val geom = ScreenGeometry(1080, 2400, 0)
+        val trees = ArrayDeque(listOf(
+            WidgetTree(1, geom, emptyList()),
+            WidgetTree(2, geom, emptyList()),
+            WidgetTree(2, geom, emptyList()),
+            WidgetTree(3, geom, emptyList()),
+        ))
+        val err = runCatching {
+            captureWidgetSnapshotWithRetry(
+                maxAttempts = 2,
+                readTree = { trees.removeFirst() },
+                captureImage = { geom to byteArrayOf(1) },
+            )
+        }.exceptionOrNull()
+        assertEquals("抓取期间页面窗口已切换，请重试", err?.message)
+    }
 }

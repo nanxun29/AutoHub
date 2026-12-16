@@ -180,24 +180,55 @@ internal class WidgetTreeSession : Closeable {
     }
 }
 
+internal data class CapturedWidgetSnapshot(val tree: WidgetTree, val image: ByteArray, val unstable: Boolean)
+
+internal fun captureWidgetSnapshotWithRetry(
+    maxAttempts: Int = 2,
+    readTree: () -> WidgetTree,
+    captureImage: () -> Pair<ScreenGeometry, ByteArray>,
+): CapturedWidgetSnapshot {
+    require(maxAttempts >= 1)
+    for (attempt in 1..maxAttempts) {
+        val start = readTree()
+        val (screenGeometry, image) = captureImage()
+        check(start.geometry == screenGeometry) { "设备屏幕方向或尺寸已变化" }
+        val end = readTree()
+        check(end.geometry == start.geometry) { "设备屏幕方向或尺寸已变化" }
+        if (start.window != end.window) {
+            if (attempt < maxAttempts) continue
+            throw IllegalStateException("抓取期间页面窗口已切换，请重试")
+        }
+        if (start == end) {
+            return CapturedWidgetSnapshot(start, image, unstable = false)
+        }
+        if (attempt == maxAttempts) {
+            return CapturedWidgetSnapshot(end, image, unstable = true)
+        }
+    }
+    throw IllegalStateException("无法抓取控件快照")
+}
+
 internal fun captureWidgetSnapshot(output: OutputStream) {
     WidgetTreeSession().use { session ->
         val data = session.query(12) { reader ->
-            val start = reader.read()
-            val image = ByteArrayOutputStream()
-            val work = java.nio.file.Files.createTempDirectory(File("/data/local/tmp").toPath(), "autohub-widget-").toFile()
-            val screen = try {
-                livePreview(work, image)
-            } finally { work.deleteRecursively() }
-            check(start.geometry == ScreenGeometry(screen.getInt("width"), screen.getInt("height"), screen.getInt("rotation"))) {
-                "设备屏幕方向或尺寸已变化"
-            }
-            val end = reader.read()
-            check(start == end) { "画面或控件位置已变化，请在画面稳定后重新抓取" }
-            check(image.size() <= 512 * 1024) { "实机画面超出取件大小限制" }
-            JSONObject().put("width", start.geometry.width).put("height", start.geometry.height)
-                .put("rotation", start.geometry.rotation).put("widgets", JSONArray(start.widgets.map(AndroidWidget::json)))
-                .put("image", Base64.encodeToString(image.toByteArray(), Base64.NO_WRAP)).toString().toByteArray(Charsets.UTF_8)
+            val captured = captureWidgetSnapshotWithRetry(
+                maxAttempts = 2,
+                readTree = { reader.read() },
+                captureImage = {
+                    val image = ByteArrayOutputStream()
+                    val work = java.nio.file.Files.createTempDirectory(File("/data/local/tmp").toPath(), "autohub-widget-").toFile()
+                    val screen = try {
+                        livePreview(work, image)
+                    } finally { work.deleteRecursively() }
+                    check(image.size() <= 512 * 1024) { "实机画面超出取件大小限制" }
+                    ScreenGeometry(screen.getInt("width"), screen.getInt("height"), screen.getInt("rotation")) to image.toByteArray()
+                },
+            )
+            val payload = JSONObject().put("width", captured.tree.geometry.width).put("height", captured.tree.geometry.height)
+                .put("rotation", captured.tree.geometry.rotation).put("widgets", JSONArray(captured.tree.widgets.map(AndroidWidget::json)))
+                .put("image", Base64.encodeToString(captured.image, Base64.NO_WRAP))
+            if (captured.unstable) payload.put("unstable", true)
+            payload.toString().toByteArray(Charsets.UTF_8)
         }
         check(data.size <= 2 * 1024 * 1024) { "控件快照超出大小限制" }
         output.write(data)

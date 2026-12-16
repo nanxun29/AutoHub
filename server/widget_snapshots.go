@@ -32,6 +32,7 @@ type widgetSnapshotData struct {
 	Height   int               `json:"height,omitempty"`
 	Rotation int               `json:"rotation"`
 	Widgets  []widgetCandidate `json:"widgets,omitempty"`
+	Unstable bool              `json:"unstable,omitempty"`
 	Error    string            `json:"error,omitempty"`
 }
 
