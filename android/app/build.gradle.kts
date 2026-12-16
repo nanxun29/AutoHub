@@ -8,6 +8,15 @@ plugins {
 android {
     namespace = "dev.autohub.app"
     compileSdk = 35
+    signingConfigs {
+        named("debug") {
+            val keystorePath = providers.gradleProperty("autohubKeystoreFile").orNull
+            storeFile = if (!keystorePath.isNullOrBlank()) file(keystorePath) else file("debug.keystore")
+            storePassword = providers.gradleProperty("autohubStorePassword").getOrElse("android")
+            keyAlias = providers.gradleProperty("autohubKeyAlias").getOrElse("androiddebugkey")
+            keyPassword = providers.gradleProperty("autohubKeyPassword").getOrElse("android")
+        }
+    }
     defaultConfig {
         applicationId = "dev.autohub.app"
         minSdk = 33

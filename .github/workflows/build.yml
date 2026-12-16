@@ -223,6 +223,10 @@ jobs:
       - name: 校验插件公钥并构建调试包
         env:
           AUTOHUB_PUBLIC_KEY: ${{ vars.AUTOHUB_PUBLIC_KEY || secrets.AUTOHUB_PUBLIC_KEY }}
+          AUTOHUB_APK_KEYSTORE_BASE64: ${{ secrets.AUTOHUB_APK_KEYSTORE_BASE64 }}
+          AUTOHUB_APK_STORE_PASSWORD: ${{ secrets.AUTOHUB_APK_STORE_PASSWORD }}
+          AUTOHUB_APK_KEY_ALIAS: ${{ secrets.AUTOHUB_APK_KEY_ALIAS }}
+          AUTOHUB_APK_KEY_PASSWORD: ${{ secrets.AUTOHUB_APK_KEY_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:AUTOHUB_PUBLIC_KEY)) {
             throw '请在 Repository variables 或 Secrets 设置 AUTOHUB_PUBLIC_KEY'
@@ -234,8 +238,19 @@ jobs:
             throw 'AUTOHUB_PUBLIC_KEY 格式错误，请使用服务端 public-key 输出的 Base64 公钥'
           }
           $env:ORG_GRADLE_PROJECT_autohubPublicKey = $key
+          if (-not [string]::IsNullOrWhiteSpace($env:AUTOHUB_APK_KEYSTORE_BASE64)) {
+            $ksPath = Join-Path $env:RUNNER_TEMP 'autohub-signing.keystore'
+            [IO.File]::WriteAllBytes($ksPath, [Convert]::FromBase64String($env:AUTOHUB_APK_KEYSTORE_BASE64.Trim()))
+            $env:ORG_GRADLE_PROJECT_autohubKeystoreFile = $ksPath
+            if (-not [string]::IsNullOrWhiteSpace($env:AUTOHUB_APK_STORE_PASSWORD)) { $env:ORG_GRADLE_PROJECT_autohubStorePassword = $env:AUTOHUB_APK_STORE_PASSWORD }
+            if (-not [string]::IsNullOrWhiteSpace($env:AUTOHUB_APK_KEY_ALIAS)) { $env:ORG_GRADLE_PROJECT_autohubKeyAlias = $env:AUTOHUB_APK_KEY_ALIAS }
+            if (-not [string]::IsNullOrWhiteSpace($env:AUTOHUB_APK_KEY_PASSWORD)) { $env:ORG_GRADLE_PROJECT_autohubKeyPassword = $env:AUTOHUB_APK_KEY_PASSWORD }
+            Write-Host '使用自定义 APK 签名密钥库'
+          } else {
+            Write-Host '使用仓库固定 debug.keystore 签名，确保升级安装签名一致'
+          }
           Write-Host 'Ed25519 公钥格式校验通过'
-          gradle -p android :app:assembleDebug "-PautohubVersionName=$env:VERSION" "-PautohubVersionCode=$env:GITHUB_RUN_NUMBER"
+          gradle -p android :app:testDebugUnitTest :app:assembleDebug "-PautohubVersionName=$env:VERSION" "-PautohubVersionCode=$env:GITHUB_RUN_NUMBER"
       - name: 生成 APK 校验文件
         run: |
           New-Item -ItemType Directory -Path dist -Force | Out-Null
