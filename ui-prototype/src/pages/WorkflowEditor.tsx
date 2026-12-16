@@ -324,7 +324,7 @@ function InterventionFields({ action, value, update }: { action: ActionType; val
     void api<Receiver[]>('/notifications', { signal: abort.signal }).then(setReceivers).catch(() => { if (!abort.signal.aborted) setLoadError(true); });
     return () => abort.abort();
   }, []);
-  const options = receivers.map((r) => ({ value: r.id, label: `${r.name}（${r.transport === 'webhook' ? 'Webhook' : 'WebSocket'}）` }));
+  const options = receivers.map((r) => ({ value: r.id, label: `${r.name}（${r.transport === 'webhook' ? 'Webhook' : r.transport === 'clawbot' ? '微信 ClawBot' : 'WebSocket'}）` }));
   if (config.receiverId && !options.some((r) => r.value === config.receiverId)) options.push({ value: config.receiverId, label: '现有接收端（未找到）' });
   return <>
     <Field label={qr ? '推送后' : '处理方式'}>

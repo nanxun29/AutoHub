@@ -220,6 +220,8 @@ func (s *server) createIntervention(c *gin.Context) {
 	time.AfterFunc(time.Until(w.Expires.Add(30*time.Second)), func() { st.Lock(); defer st.Unlock(); delete(st.waiting, id) })
 	if receiver.Transport == "webhook" {
 		go s.deliverWebhook(receiver, w.ID)
+	} else if receiver.Transport == "clawbot" {
+		go s.deliverClawbot(receiver, w.ID)
 	}
 	c.JSON(201, view)
 }
@@ -290,23 +292,29 @@ func (s *server) resolveIntervention(c *gin.Context) {
 		fail(c, 404, "人工请求不存在")
 		return
 	}
+	status, errMsg := s.resolveInterventionLocked(w, input.Action, input.Code, admin)
+	if status != 202 {
+		fail(c, status, errMsg)
+		return
+	}
+	c.JSON(202, w.view())
+}
+
+func (s *server) resolveInterventionLocked(w *intervention, action, code string, allowContinueOnCode bool) (int, string) {
 	w.refresh(time.Now())
 	if w.State == "expired" || w.State == "cancelled" {
-		fail(c, 410, "人工请求已失效")
-		return
+		return 410, "人工请求已失效"
 	}
 	if w.State != "pending" || w.action != nil {
-		fail(c, 409, "请求已提交或正在处理，请稍后重试")
-		return
+		return 409, "请求已提交或正在处理，请稍后重试"
 	}
-	if (input.Action == "code" && w.Mode != "code") || (input.Action == "continue" && w.Mode == "code" && !admin) {
-		fail(c, 400, "该节点不接受此种处理方式")
-		return
+	if (action == "code" && w.Mode != "code") || (action == "continue" && w.Mode == "code" && !allowContinueOnCode) {
+		return 400, "该节点不接受此种处理方式"
 	}
 	w.State, w.token, w.Result = "submitted", "", ""
-	w.action = &interactiveAction{ID: randomID(), Kind: input.Action, Text: input.Code, expires: time.Now().Add(20 * time.Second)}
+	w.action = &interactiveAction{ID: randomID(), Kind: action, Text: code, expires: time.Now().Add(20 * time.Second)}
 	s.interactive.expireAction(w)
-	c.JSON(202, w.view())
+	return 202, ""
 }
 
 func (s *server) controlIntervention(c *gin.Context) {

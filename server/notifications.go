@@ -36,12 +36,20 @@ type receiverView struct {
 	Transport string `json:"transport"`
 	Origin    string `json:"origin,omitempty"`
 	Connected bool   `json:"connected"`
+	Status    string `json:"status,omitempty"`
+	Account   string `json:"account,omitempty"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 func (s *server) receiverDB() *gorm.DB {
 	return s.db.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)})
 }
 func (s *server) receiverView(r notificationReceiver) receiverView {
+	if r.Transport == "clawbot" {
+		sess, _ := s.loadClawbotSession(r.ID)
+		status, connected, account, lastErr := clawbotSessionStatus(sess)
+		return receiverView{ID: r.ID, Name: r.Name, Transport: r.Transport, Connected: connected, Status: status, Account: account, LastError: lastErr}
+	}
 	u, _ := url.Parse(r.URL)
 	origin := ""
 	if u != nil && u.Host != "" {
@@ -49,7 +57,7 @@ func (s *server) receiverView(r notificationReceiver) receiverView {
 	}
 	s.interactive.Lock()
 	defer s.interactive.Unlock()
-	return receiverView{r.ID, r.Name, r.Transport, origin, s.interactive.receiverClients[r.ID] != nil}
+	return receiverView{ID: r.ID, Name: r.Name, Transport: r.Transport, Origin: origin, Connected: s.interactive.receiverClients[r.ID] != nil}
 }
 func (s *server) listReceivers(c *gin.Context) {
 	noStore(c)
@@ -81,7 +89,7 @@ func (s *server) saveReceiver(c *gin.Context) {
 		return
 	}
 	input.Name = strings.TrimSpace(input.Name)
-	if input.Name == "" || utf8.RuneCountInString(input.Name) > 80 || strings.ContainsAny(input.Name, "\r\n") || (input.Transport != "webhook" && input.Transport != "websocket") {
+	if input.Name == "" || utf8.RuneCountInString(input.Name) > 80 || strings.ContainsAny(input.Name, "\r\n") || (input.Transport != "webhook" && input.Transport != "websocket" && input.Transport != "clawbot") {
 		fail(c, 400, "请填写名称和通知方式")
 		return
 	}
@@ -95,8 +103,8 @@ func (s *server) saveReceiver(c *gin.Context) {
 		r.ID = randomID()
 	}
 	previous := r
-	rotate := input.Rotate || r.Credential == "" || r.Transport != input.Transport
-	invalidate := rotate || (input.URL != "" && r.URL != input.URL)
+	rotate := input.Transport != "clawbot" && (input.Rotate || r.Credential == "" || r.Transport != input.Transport)
+	invalidate := rotate || r.Transport != input.Transport || (input.URL != "" && r.URL != input.URL)
 	if input.Transport == "webhook" {
 		if input.URL == "" {
 			input.URL = r.URL
@@ -112,7 +120,9 @@ func (s *server) saveReceiver(c *gin.Context) {
 	}
 	r.Name, r.Transport = input.Name, input.Transport
 	secret := ""
-	if rotate {
+	if r.Transport == "clawbot" {
+		r.Credential = ""
+	} else if rotate {
 		secret = randomID() + randomID()
 		if r.Transport == "websocket" {
 			r.Credential = digest(secret)
@@ -141,6 +151,10 @@ func (s *server) saveReceiver(c *gin.Context) {
 		s.interactive.Lock()
 		update := db.Model(&notificationReceiver{}).Where("id = ? AND updated_at = ?", id, previous.UpdatedAt).Updates(map[string]any{"name": r.Name, "transport": r.Transport, "url": r.URL, "credential": r.Credential})
 		if update.Error == nil && update.RowsAffected == 1 && invalidate {
+			if previous.Transport == "clawbot" && r.Transport != "clawbot" {
+				s.clawbot.stopPoller(id)
+				_ = db.Delete(&clawbotSession{}, "receiver_id = ?", id).Error
+			}
 			s.interactive.invalidateReceiverLocked(id)
 		}
 		s.interactive.Unlock()
@@ -173,6 +187,7 @@ func (s *server) deleteReceiver(c *gin.Context) {
 	s.interactive.Lock()
 	err := s.receiverDB().Delete(&notificationReceiver{}, "id = ?", id).Error
 	if err == nil {
+		s.clawbot.stopPoller(id)
 		s.interactive.invalidateReceiverLocked(id)
 	}
 	s.interactive.Unlock()
