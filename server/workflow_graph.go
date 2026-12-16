@@ -61,8 +61,11 @@ type WorkflowNode struct {
 	Intervention *WorkflowIntervention       `json:"intervention,omitempty"`
 	AI           *WorkflowAIAct              `json:"ai,omitempty"`
 	Variable     *WorkflowVariable           `json:"variable,omitempty"`
+	HTTP         *WorkflowHTTP               `json:"http,omitempty"`
 	SaveAs       string                      `json:"saveAs,omitempty"`
 	SaveRegex    string                      `json:"saveRegex,omitempty"`
+	Note         string                      `json:"note,omitempty"`
+	Group        string                      `json:"group,omitempty"`
 	Coordinates  map[string]RelativePosition `json:"coordinates,omitempty"`
 }
 
@@ -401,6 +404,31 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		fields["action"] = "Custom"
 		fields["custom_action"] = aiActAction
 		fields["custom_action_param"] = ai
+	case "WakeUp":
+		fields["action"] = "Custom"
+		fields["custom_action"] = wakeUpAction
+		fields["custom_action_param"] = map[string]any{}
+	case "ClearInput":
+		fields["action"] = "Custom"
+		fields["custom_action"] = clearInputAction
+		fields["custom_action_param"] = map[string]any{}
+	case "HttpRequest":
+		if err := n.HTTP.validate(incomplete); err != nil {
+			return invalid(err.Error())
+		}
+		var h WorkflowHTTP
+		if n.HTTP != nil {
+			h = *n.HTTP
+		}
+		if h.Method == "" {
+			h.Method = "GET"
+		}
+		if h.TimeoutSeconds == 0 {
+			h.TimeoutSeconds = 15
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = httpRequestAction
+		fields["custom_action_param"] = h
 	case "SetVariable":
 		if err := n.Variable.validate(incomplete); err != nil {
 			return invalid(err.Error())
@@ -431,6 +459,9 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	}
 	if n.Variable != nil && n.Action != "SetVariable" {
 		return invalid("此动作不支持变量设置参数")
+	}
+	if n.HTTP != nil && n.Action != "HttpRequest" {
+		return invalid("此动作不支持 HTTP 请求参数")
 	}
 	if n.Timeout != nil {
 		if *n.Timeout < 0 || *n.Timeout > 120000 {

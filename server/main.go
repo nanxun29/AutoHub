@@ -48,6 +48,9 @@ var schedulesSchema string
 //go:embed ai_schema.sql
 var aiSchema string
 
+//go:embed ops_schema.sql
+var opsSchema string
+
 type server struct {
 	uninstallPeers sync.Map
 	launchers      sync.Map // device ID -> *launcherPeer
@@ -141,7 +144,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -221,6 +224,7 @@ func (s *server) routes(web string) *gin.Engine {
 	device.GET("/interventions/:id", s.pollIntervention)
 	device.PUT("/interventions/:id", s.finishIntervention)
 	device.POST("/ai/step", s.deviceAIStep)
+	device.POST("/http-proxy", s.deviceHTTPProxy)
 	admin := api.Group("", s.requireAdmin)
 	admin.POST("/session/refresh", s.renewSession)
 	admin.DELETE("/session", func(c *gin.Context) { s.cookie(c, "", -1); c.Status(204) })
@@ -247,6 +251,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/plugins/inspect", s.inspectPlugin)
 	admin.POST("/plugins/import", s.importPlugin)
 	admin.POST("/plugins/:id/publish", s.publish)
+	admin.GET("/plugins/:id/versions/:version/download", s.downloadPluginVersion)
 	admin.POST("/plugins/:id/debug-run", s.startDraftDebugRun)
 	admin.POST("/plugins/:id/ai-assist", s.assistWorkflowWithAI)
 	admin.GET("/ai/configs", s.listAIConfigs)
@@ -254,6 +259,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.PUT("/ai/configs/:id", s.saveAIConfig)
 	admin.DELETE("/ai/configs/:id", s.deleteAIConfig)
 	admin.POST("/ai/configs/:id/test", s.testAIConfig)
+	admin.GET("/backup/export", s.exportConfigBackup)
+	admin.POST("/backup/import", s.importConfigBackup)
 	workflow := admin.Group("/plugins/:id/workflow")
 	admin.POST("/workflows/json/export", s.exportWorkflowJSON)
 	admin.POST("/workflows/json/apply", s.applyWorkflowJSON)
@@ -270,6 +277,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.PATCH("/devices/:device", s.renameDevice)
 	admin.DELETE("/devices/:device", s.removeDevice)
 	admin.POST("/devices/:device/install", s.install)
+	admin.POST("/devices/batch-install", s.batchInstallPlugin)
+	admin.POST("/devices/:device/self-update", s.selfUpdateDevice)
 	admin.POST("/devices/:device/widget-snapshots", s.startWidgetSnapshot)
 	admin.GET("/devices/:device/widget-snapshots/:snapshot", s.readWidgetSnapshot)
 	admin.DELETE("/devices/:device/widget-snapshots/:snapshot", s.deleteWidgetSnapshot)
@@ -284,6 +293,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.PUT("/tasks/:id", s.saveTask)
 	admin.DELETE("/tasks/:id", s.deleteTask)
 	admin.POST("/runs", s.startRun)
+	admin.POST("/runs/stop-all", s.stopAllRuns)
+	admin.POST("/runs/:id/rerun", s.rerunRun)
 	admin.DELETE("/runs", s.deleteRuns)
 	admin.DELETE("/runs/:id", s.deleteRun)
 	admin.GET("/runs/:id/failure-image", s.readFailureImage)

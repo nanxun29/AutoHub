@@ -176,16 +176,30 @@ function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device:
   const options = versions.flatMap((version) => version.manifest.tasks.map((action) => ({
     value: `${version.pluginId}:${action.id}`, label: `${version.manifest.name} · ${action.name} · ${version.version}${device.installed[version.pluginId] === version.version ? "" : "（自动安装）"}`,
   })));
-  return <ProForm<{ name: string; action: string; count: number }> initialValues={{ name: task?.name, action: task ? `${task.pluginId}:${task.actionId}` : undefined, count: task?.configuration.count ?? 1 }}
-    onFinish={async ({ name, action, count }) => { const [pluginId, actionId] = action.split(':'); await save({ id: task?.id ?? '', position: task?.position ?? 0, deviceId: device.id, name, pluginId, actionId, configuration: { count } }); }}
+  const formatVars = (vars?: Record<string, string>) => vars ? Object.entries(vars).map(([k, v]) => `${k}=${v}`).join('\n') : '';
+  const parseVars = (raw?: string) => {
+    const out: Record<string, string> = {};
+    for (const line of (raw ?? '').split(/\r?\n/)) {
+      const idx = line.indexOf('=');
+      if (idx <= 0) continue;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  return <ProForm<{ name: string; action: string; count: number; varsText?: string }> initialValues={{ name: task?.name, action: task ? `${task.pluginId}:${task.actionId}` : undefined, count: task?.configuration.count ?? 1, varsText: formatVars(task?.configuration.vars) }}
+    onFinish={async ({ name, action, count, varsText }) => { const [pluginId, actionId] = action.split(':'); await save({ id: task?.id ?? '', position: task?.position ?? 0, deviceId: device.id, name, pluginId, actionId, configuration: { count, vars: parseVars(varsText) } }); }}
     submitter={{ resetButtonProps: false, searchConfig: { submitText: '保存任务' } }}>
     <ProFormText name="name" label="任务名称" rules={[{ required: true, whitespace: true }]} />
     <ProFormSelect name="action" label="已发布的插件任务" extra="保存时自动安装所需版本，设备确认后才会创建任务。" options={options} rules={[{ required: true }]} />
     <ProFormDigit name="count" label="执行次数" min={1} max={5} rules={[{ required: true, type: 'integer', min: 1, max: 5 }]} />
+    <ProFormTextArea name="varsText" label="初始流程变量（可选，每行 key=value）" placeholder={'account=13800001111\nkeyword=每日签到'} />
   </ProForm>;
 }
 
-function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events: RunEvent[]; device?: Device; stop: (force?: boolean) => void; showPreview: () => void }) {
+function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Run; events: RunEvent[]; device?: Device; stop: (force?: boolean) => void; showPreview: () => void; onRerun: () => void }) {
+  const { message } = App.useApp();
   const [now, setNow] = useState(Date.now);
   const [rawLogs, setRawLogs] = useState(false);
   const pending = active(run);
@@ -236,9 +250,23 @@ function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events
     <RunInterventionNotice device={run.deviceId} runId={run.id} />
     <Space wrap>
       {device && <Button onClick={showPreview}>实机画面</Button>}
+      {!active(run) && <Button type="primary" onClick={onRerun}>一键重跑</Button>}
       {!active(run) && (run.status === 'failed' || run.hasFailureImage) && (
         <Button icon={<RobotOutlined />} loading={diagnosing} onClick={runDiagnose}>AI 诊断失败原因</Button>
       )}
+      {events.length > 0 && <Button onClick={() => {
+        const text = events.map((ev) => `${displayTime(ev.createdAt)} · ${ev.message}`).join('\n');
+        void navigator.clipboard?.writeText(text).then(() => message.success('已复制日志'));
+      }}>复制日志</Button>}
+      {events.length > 0 && <Button onClick={() => {
+        const text = events.map((ev) => `${displayTime(ev.createdAt)} · ${ev.message}`).join('\n');
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `autohub-run-${run.id.slice(0, 8)}.txt`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }}>导出日志</Button>}
       {active(run) && (run.status === 'stopping'
         ? <Popconfirm title="设备尚未回报停止结果，确认在服务端强制结束？" okText="强制结束" okButtonProps={{ danger: true }} onConfirm={() => stop(true)}>
           <Button danger>强制结束</Button>
@@ -427,19 +455,32 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     if (detail.kind === 'device') {
       const target = data!.devices.find(item => item.id === detail.id);
       if (!target) return <Empty description="设备已删除" />;
-      return <Form key={target.id} layout="vertical" initialValues={{ name: target.name }}
-        onFinish={({ name }) => action(async () => {
-          await api('/devices/' + encodeURIComponent(target.id), json('PATCH', { name: name.trim() }));
-          setDetail(undefined);
-          void message.success('设备名称已更新');
-        })}>
-        <Form.Item label="设备 ID"><Typography.Text copyable>{target.id}</Typography.Text></Form.Item>
-        <Form.Item name="name" label="设备名称" rules={[{ required: true, whitespace: true, message: '请输入设备名称' },
-          { validator: (_, value) => new TextEncoder().encode(value?.trim()).length <= 240 ? Promise.resolve() : Promise.reject(new Error('设备名称不能超过 240 字节')) }]}>
-          <Input maxLength={240} autoFocus />
-        </Form.Item>
-        <Space><Button type="primary" htmlType="submit">保存名称</Button><Button onClick={() => setDetail(undefined)}>取消</Button></Space>
-      </Form>;
+      return <Flex vertical gap="large">
+        <Form key={target.id} layout="vertical" initialValues={{ name: target.name }}
+          onFinish={({ name }) => action(async () => {
+            await api('/devices/' + encodeURIComponent(target.id), json('PATCH', { name: name.trim() }));
+            setDetail(undefined);
+            void message.success('设备名称已更新');
+          })}>
+          <Form.Item label="设备 ID"><Typography.Text copyable>{target.id}</Typography.Text></Form.Item>
+          <Form.Item name="name" label="设备名称" rules={[{ required: true, whitespace: true, message: '请输入设备名称' },
+            { validator: (_, value) => new TextEncoder().encode(value?.trim()).length <= 240 ? Promise.resolve() : Promise.reject(new Error('设备名称不能超过 240 字节')) }]}>
+            <Input maxLength={240} autoFocus />
+          </Form.Item>
+          <Space><Button type="primary" htmlType="submit">保存名称</Button><Button onClick={() => setDetail(undefined)}>取消</Button></Space>
+        </Form>
+        <Card size="small" title="远程升级客户端 APK（Root 静默安装）">
+          <Form layout="vertical" onFinish={({ url }: { url: string }) => action(async () => {
+            await api(`/devices/${encodeURIComponent(target.id)}/self-update`, json('POST', { url }));
+            void message.success('已向设备下发远程静默升级指令');
+          })}>
+            <Form.Item name="url" label="APK 直链地址" rules={[{ required: true, message: '请输入 http/https APK 下载直链' }]}>
+              <Input placeholder="https://example.com/autohub-debug.apk" />
+            </Form.Item>
+            <Button htmlType="submit" disabled={!online(target)}>推送静默升级</Button>
+          </Form>
+        </Card>
+      </Flex>;
     }
     if (detail.kind === 'pair') return pair ? <Descriptions column={1} items={[{ label: '配对码', children: <Typography.Text copyable code>{pair.code}</Typography.Text> }, { label: '过期时间', children: displayTime(pair.expiresAt) }]} /> : null;
     if (detail.kind === 'plugin') {
@@ -467,6 +508,11 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     })} />;
     if (run) return <RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
       showPreview={() => setPreview(data?.devices.find(({ id }) => id === run.deviceId))}
+      onRerun={() => void action(async () => {
+        const started = await api<Run>(`/runs/${run.id}/rerun`, { method: 'POST' });
+        setDetail({ kind: 'run', id: started.id });
+        void message.success('已重新启动任务');
+      })}
       stop={(force) => void action(() => api(`/runs/${run.id}/stop${force ? '?force=1' : ''}`, { method: 'POST' }))} />;
     return <Empty />;
   }
@@ -546,6 +592,17 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
                 { value: 'running', label: '执行中' }, { value: 'queued', label: '等待设备确认' },
                 { value: 'done', label: '已完成' }, { value: 'failed', label: '失败' }, { value: 'stopped', label: '已停止' },
               ]} />
+            <Popconfirm
+              title="停止当前全部运行中的任务？"
+              okText="全部停止"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => action(async () => {
+                const res = await api<{ stopped: number }>('/runs/stop-all', { method: 'POST' });
+                void message.success(`已向 ${res.stopped} 个运行中任务发送停止指令`);
+              })}
+            >
+              <Button danger disabled={!data.runs.some(active)}>全部停止</Button>
+            </Popconfirm>
             <Popconfirm
               title="清理当前筛选范围内的已结束执行记录？"
               description="运行中的任务不会被删除，仅清理已完成/失败/已停止的记录。"

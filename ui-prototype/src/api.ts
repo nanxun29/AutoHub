@@ -1,7 +1,7 @@
 export type Action = { id: string; name: string; entry: string };
 export type Manifest = { id: string; name: string; version: string; description: string; tasks: Action[] };
 export type Device = { id: string; name: string; lastSeen: string; installed: Record<string, string> };
-export type Task = { id: string; deviceId: string; pluginId: string; actionId: string; name: string; configuration: { count: number }; position: number };
+export type Task = { id: string; deviceId: string; pluginId: string; actionId: string; name: string; configuration: { count: number; vars?: Record<string, string> }; position: number };
 export type Run = { id: string; deviceId: string; source: 'web' | 'android'; status: string; currentItem: number; progress: number; hasFailureImage?: boolean; createdAt: string; items: { name: string; pluginId: string; version: string }[] };
 export type RunEvent = { runId: string; sequence: number; status: string; progress: number; currentItem: number; message: string; createdAt: string };
 export type Workspace = {
@@ -14,6 +14,7 @@ export type Workspace = {
 export class APIError extends Error {
   constructor(public readonly status: number, message: string, public readonly details?: {
     document?: string; line?: number; column?: number; nodeId?: string;
+    errors?: { nodeId?: string; message: string }[];
   }) { super(message); }
 }
 

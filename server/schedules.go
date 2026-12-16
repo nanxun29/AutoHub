@@ -45,6 +45,7 @@ type Schedule struct {
 	RetryLimit       int        `json:"retryLimit"`
 	NotifyReceiverID string     `json:"notifyReceiverId"`
 	NotifyOn         string     `json:"notifyOn"`
+	Vars             JSON       `json:"vars"`
 	NextRunAt        *time.Time `json:"nextRunAt,omitempty"`
 	LastRunAt        *time.Time `json:"lastRunAt,omitempty"`
 	LastStatus       string     `json:"lastStatus"`
@@ -269,8 +270,9 @@ func (s *server) saveSchedule(c *gin.Context) {
 		Weekdays         []int    `json:"weekdays"`
 		JitterMinutes    int      `json:"jitterMinutes"`
 		RetryLimit       int      `json:"retryLimit"`
-		NotifyReceiverID string   `json:"notifyReceiverId"`
-		NotifyOn         string   `json:"notifyOn"`
+		NotifyReceiverID string            `json:"notifyReceiverId"`
+		NotifyOn         string            `json:"notifyOn"`
+		Vars             map[string]string `json:"vars"`
 	}
 	if !bind(c, &input) {
 		return
@@ -334,6 +336,7 @@ func (s *server) saveSchedule(c *gin.Context) {
 		RetryLimit:       input.RetryLimit,
 		NotifyReceiverID: input.NotifyReceiverID,
 		NotifyOn:         input.NotifyOn,
+		Vars:             encoded(input.Vars),
 		NextRunAt:        nextRun,
 		UpdatedAt:        time.Now(),
 	}
@@ -419,22 +422,25 @@ func (s *server) executeSchedule(sched Schedule) (int, []string) {
 			skipped = append(skipped, dev.Name+":找不到插件任务入口")
 			continue
 		}
+		var schedVars map[string]string
+		_ = json.Unmarshal(sched.Vars, &schedVars)
 		items := []Item{{
 			Name:          sched.TaskName,
 			PluginID:      sched.PluginID,
 			Version:       ver,
 			ActionID:      sched.ActionID,
 			Entry:         entry,
-			Configuration: Configuration{Count: sched.Count},
+			Configuration: Configuration{Count: sched.Count, Vars: schedVars},
 		}}
 		run := Run{
 			ID:               randomID(),
 			DeviceID:         dev.ID,
-			Source:           "web",
+			Source:           "schedule",
 			Items:            encoded(items),
 			Status:           "queued",
 			NotifyReceiverID: sched.NotifyReceiverID,
 			NotifyOn:         sched.NotifyOn,
+			ScheduleID:       sched.ID,
 		}
 		err := s.db.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(&run).Error; err != nil {
@@ -495,6 +501,19 @@ func (s *server) startBackgroundLoops(ctx context.Context) {
 						go s.executeSchedule(sched)
 					}
 				}
+				s.retryFailedScheduledRuns()
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.timeoutStaleRuns()
 			}
 		}
 	}()

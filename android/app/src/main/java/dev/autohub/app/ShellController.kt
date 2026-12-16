@@ -143,6 +143,24 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         info = ShellControllerCallbacks.Write { _, buffer -> maa.MaaStringBufferSet(buffer, "{\"type\":\"autohub_shizuku\"}") }
     }
 
+    fun wakeUp(): Boolean = perform("点亮并解锁屏幕") {
+        command(null, "/system/bin/input", "keyevent", "224")
+        SystemClock.sleep(150)
+        runCatching { command(null, "/system/bin/wm", "dismiss-keyguard") }
+    }.toInt() == 1
+
+    fun clearInput(): Boolean = perform("清空输入框") {
+        if ((textSetter ?: ::setFocusedInputText)("")) return@perform
+        val now = SystemClock.uptimeMillis()
+        send(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, 0, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON,
+            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
+        send(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_A, 0, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON,
+            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
+        SystemClock.sleep(40)
+        key(KeyEvent.KEYCODE_DEL, true)
+        key(KeyEvent.KEYCODE_DEL, false)
+    }.toInt() == 1
+
     fun operatorInput(action: org.json.JSONObject): Boolean {
         val kind = action.getString("kind")
         val frame = action.optJSONObject("frame")

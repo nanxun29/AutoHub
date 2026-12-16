@@ -12,4 +12,6 @@ interface IMaaIntervention {
     @nullable ParcelFileDescriptor openTestApp(String pkg);
     @nullable ParcelFileDescriptor prepareInstall(String pkg, String config, in @nullable ParcelFileDescriptor asset);
     String aiStep(String payload, in byte[] image);
+    String initialVars();
+    String httpRequest(String payload);
 }

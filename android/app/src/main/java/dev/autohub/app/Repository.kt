@@ -240,7 +240,7 @@ class Repository(private val context: Context) {
 
     internal fun testApps() = credentials?.getString("deviceId")?.let { TestApps(context, it) }
 
-    private fun interventionBridge(runId: String, node: String) = object : IMaaIntervention.Stub() {
+    private fun interventionBridge(runId: String, node: String, initialVarsJson: String = "") = object : IMaaIntervention.Stub() {
         private val binding = credentials
         override fun testUser() = android.os.Process.myUid() / 100000
         override fun openTestApp(pkg: String) = if (binding != null && credentials === binding && !stopRequested.get())
@@ -315,6 +315,25 @@ class Repository(private val context: Context) {
                 JSONObject().put("error", err.message ?: "请求 AI 决策失败").toString()
             }
         }
+
+        override fun initialVars(): String = initialVarsJson
+
+        override fun httpRequest(payload: String): String {
+            if (stopRequested.get() || activeRun != runId) return JSONObject().put("error", "任务已停止").toString()
+            if (!connected.value) return JSONObject().put("error", "设备未连接到服务端").toString()
+            return runCatching {
+                val httpClient = interactiveClient.newBuilder()
+                    .readTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                httpClient.newCall(deviceRequest("/http-proxy").post(payload.toRequestBody(JSON_TYPE)).build()).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (text.isNotEmpty() && text.trimStart().startsWith("{")) text
+                    else JSONObject().put("error", "服务端返回 HTTP ${resp.code}").toString()
+                }
+            }.getOrElse { err ->
+                JSONObject().put("error", err.message ?: "HTTP 代理请求失败").toString()
+            }
+        }
     }
 
     private fun send(value: JSONObject) { socket?.send(value.toString()) }
@@ -333,6 +352,29 @@ class Repository(private val context: Context) {
         if (store.get("command:$id") == null) {
             val payload = message.getJSONObject("payload")
             when (message.getString("kind")) {
+                "selfUpdate" -> {
+                    val apkUrl = payload.optString("url").trim()
+                    if (apkUrl.isNotEmpty()) {
+                        runCatching {
+                            val req = Request.Builder().url(apkUrl).get().build()
+                            val apkFile = File(context.cacheDir, "autohub-update.apk")
+                            client.newCall(req).execute().use { resp ->
+                                check(resp.isSuccessful) { "下载更新 APK 失败（HTTP ${resp.code}）" }
+                                apkFile.outputStream().use { out ->
+                                    resp.body?.byteStream()?.copyTo(out)
+                                }
+                            }
+                            check(apkFile.length() > 100_000) { "下载的 APK 文件无效" }
+                            val proc = ProcessBuilder("su", "-c", "pm install -r -d ${apkFile.absolutePath}")
+                                .redirectErrorStream(true).start()
+                            val ok = proc.waitFor(90, java.util.concurrent.TimeUnit.SECONDS) && proc.exitValue() == 0
+                            notice.value = if (ok) "客户端静默升级成功" else "静默升级失败，请检查 Root 权限"
+                            apkFile.delete()
+                        }.onFailure {
+                            notice.value = "远程升级失败：${it.message ?: it.javaClass.simpleName}"
+                        }
+                    }
+                }
                 "install" -> {
                     val plugin = payload.getString("pluginId")
                     val version = payload.getString("version")
@@ -515,7 +557,8 @@ class Repository(private val context: Context) {
                             }
                             try {
                                 debugBar.start(id, debug, breakpoints)
-                                maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, if (debug) node else "")) { reports.trySend(it) }
+                                val initialVars = item.optJSONObject("configuration")?.optJSONObject("vars")?.toString().orEmpty()
+                                maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, if (debug) node else "", initialVars)) { reports.trySend(it) }
                             } finally {
                                 debugBar.finish()
                                 reports.close()

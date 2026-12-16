@@ -124,6 +124,15 @@ class MaaService : IMaaService.Stub() {
             val widget = if (usesWidgets) WidgetRecognition(maa, local, { synchronized(handles) { stopped } }, diagnostics::stage) else null
             local.textSetter = widget?.let { w -> { text -> w.setFocusedText(text) } }
             val variables = WorkflowVariables()
+            runCatching {
+                val initJson = intervention.initialVars().orEmpty().trim()
+                if (initJson.startsWith("{")) {
+                    val obj = org.json.JSONObject(initJson)
+                    for (k in obj.keys()) {
+                        variables.set(k, obj.optString(k))
+                    }
+                }
+            }
             local.textResolver = { raw -> variables.resolve(raw) { missing -> diagnostics.stage("变量「$missing」未设置，按空值处理") } }
             val adaptive = AdaptiveCoordinates(maa, local, diagnostics::stage)
             val policies = RecognitionPolicies(maa, diagnostics::stage, variables)
@@ -152,6 +161,52 @@ class MaaService : IMaaService.Stub() {
                     android.os.SystemClock.sleep(minOf(left, 50L))
                 }
                 if (synchronized(handles) { stopped }) 0 else 1
+            }
+            val wakeUpAction = CustomAction { _, _, _, _, _, _, _, _ ->
+                if (local.wakeUp()) 1.toByte() else 0.toByte()
+            }
+            val clearInputAction = CustomAction { _, _, _, _, _, _, _, _ ->
+                if (local.clearInput()) 1.toByte() else 0.toByte()
+            }
+            val httpAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
+                    val method = cfg.optString("method", "GET")
+                    val url = variables.resolve(cfg.optString("url")).trim()
+                    val body = variables.resolve(cfg.optString("body"))
+                    val headers = org.json.JSONObject()
+                    cfg.optJSONObject("headers")?.let { h ->
+                        for (k in h.keys()) headers.put(k, variables.resolve(h.optString(k)))
+                    }
+                    val reqPayload = org.json.JSONObject()
+                        .put("method", method)
+                        .put("url", url)
+                        .put("headers", headers)
+                        .put("body", body)
+                        .put("timeoutSeconds", cfg.optInt("timeoutSeconds", 15))
+                    diagnostics.stage("正在发送 HTTP $method 请求")
+                    val respText = intervention.httpRequest(reqPayload.toString())
+                    val resp = org.json.JSONObject(respText)
+                    val err = resp.optString("error").trim()
+                    if (err.isNotEmpty()) {
+                        diagnostics.stage("HTTP 请求失败 · $err")
+                        return@runCatching 0.toByte()
+                    }
+                    val ok = resp.optBoolean("ok", false)
+                    val status = resp.optInt("statusCode", 0)
+                    val respBody = resp.optString("body")
+                    val saveAs = cfg.optString("saveAs").trim()
+                    if (saveAs.isNotEmpty()) {
+                        val extracted = WorkflowVariables.extractText(respBody, cfg.optString("saveRegex"))
+                        variables.set(saveAs, extracted)
+                        variables.set("last_text", extracted)
+                    }
+                    diagnostics.stage("HTTP 请求完成（HTTP $status）")
+                    if (ok) 1.toByte() else 0.toByte()
+                }.getOrElse {
+                    diagnostics.stage("HTTP 请求异常 · ${it.message ?: it.javaClass.simpleName}")
+                    0.toByte()
+                }
             }
             val setVarAction = CustomAction { _, _, _, _, params, _, _, _ ->
                 runCatching {
@@ -247,6 +302,15 @@ class MaaService : IMaaService.Stub() {
                 }
                 check(maa.MaaResourceRegisterCustomAction(resource, SET_VAR_ACTION, setVarAction, null).toInt() != 0) {
                     "无法注册内置变量设置动作"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubWakeUp", wakeUpAction, null).toInt() != 0) {
+                    "无法注册内置亮屏动作"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubClearInput", clearInputAction, null).toInt() != 0) {
+                    "无法注册内置清空输入框动作"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubHttp", httpAction, null).toInt() != 0) {
+                    "无法注册内置 HTTP 请求动作"
                 }
                 aiPipeline.register(maa, resource)
                 val bundle = maa.MaaResourcePostBundle(resource, root.absolutePath)

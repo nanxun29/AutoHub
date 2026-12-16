@@ -353,10 +353,27 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != wakeUpAction && name != clearInputAction && name != httpRequestAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
+		if name == wakeUpAction {
+			node.Action = "WakeUp"
+			break
+		}
+		if name == clearInputAction {
+			node.Action = "ClearInput"
+			break
+		}
+		if name == httpRequestAction {
+			var h WorkflowHTTP
+			if err := read("custom_action_param", &h); err != nil || h.validate(incomplete) != nil {
+				return node, fmt.Errorf("HTTP 请求参数无效")
+			}
+			node.Action = "HttpRequest"
+			node.HTTP = &h
+			break
+		}
 		if name == setVarAction {
 			var v WorkflowVariable
 			if err := read("custom_action_param", &v); err != nil || v.validate(incomplete) != nil {

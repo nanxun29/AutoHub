@@ -1,0 +1,155 @@
+import { Input, InputNumber, Select } from 'antd';
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import type { AIConfigItem } from './AISettings';
+import { Field } from './WorkflowRecognition';
+
+export type AIActSpec = { prompt: string; maxSteps?: number; configId?: string };
+export type VariableSpec = { name: string; value?: string; op?: 'set' | 'inc' };
+export type WorkflowDefaults = { timeout?: number; attempts?: number; intervalMs?: number };
+export type HttpRequestSpec = {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+  saveAs?: string;
+  saveRegex?: string;
+  timeoutSeconds?: number;
+};
+
+export function DefaultsFields({ value, inherited, onChange }: {
+  value?: WorkflowDefaults;
+  inherited?: WorkflowDefaults;
+  onChange: (next?: WorkflowDefaults) => void;
+}) {
+  const cur = value ?? {};
+  const patch = (delta: Partial<WorkflowDefaults>) => {
+    const merged: WorkflowDefaults = { ...cur, ...delta };
+    if (merged.timeout == null && merged.attempts == null && merged.intervalMs == null) onChange(undefined);
+    else onChange(merged);
+  };
+  return <>
+    <Field label="默认后继识别超时（毫秒）">
+      <InputNumber min={0} max={120000} step={1000} precision={0} style={{ width: '100%' }}
+        placeholder={inherited?.timeout != null ? `继承插件默认 ${inherited.timeout}ms` : '系统默认（20000）'}
+        value={cur.timeout ?? null} onChange={(v) => patch({ timeout: v ?? undefined })} />
+    </Field>
+    <Field label="默认识别尝试次数（1–50）">
+      <InputNumber min={1} max={50} precision={0} style={{ width: '100%' }}
+        placeholder={inherited?.attempts != null ? `继承插件默认 ${inherited.attempts} 次` : '留空不限制'}
+        value={cur.attempts ?? null} onChange={(v) => patch({ attempts: v ?? undefined })} />
+    </Field>
+    <Field label="默认重试间隔（毫秒）">
+      <InputNumber min={0} max={60000} step={100} precision={0} style={{ width: '100%' }}
+        placeholder={inherited?.intervalMs != null ? `继承插件默认 ${inherited.intervalMs}ms` : '默认 300ms'}
+        value={cur.intervalMs ?? null} onChange={(v) => patch({ intervalMs: v ?? undefined })} />
+    </Field>
+  </>;
+}
+
+export function SetVariableFields({ value, update }: { value?: VariableSpec; update: (value: VariableSpec) => void }) {
+  const cur: VariableSpec = value ?? { name: '', value: '', op: 'set' };
+  return <>
+    <Field label="变量名（字母/下划线开头）">
+      <Input aria-label="变量名" placeholder="例如 sms_code / retry_cnt" value={cur.name}
+        onChange={(e) => update({ ...cur, name: e.target.value.trim() })} />
+    </Field>
+    <Field label="操作方式">
+      <Select aria-label="变量操作" value={cur.op ?? 'set'} onChange={(op) => update({ ...cur, op })}
+        options={[{ value: 'set', label: '赋值（支持 {{变量}} 拼接）' }, { value: 'inc', label: '数值递增（如 +1）' }]} />
+    </Field>
+    <Field label={cur.op === 'inc' ? '递增步长（默认 1）' : '变量值（支持 {{last_code}} 等插值）'}>
+      <Input aria-label="变量值" placeholder={cur.op === 'inc' ? '1' : '例如：验证码 {{last_code}}'} value={cur.value ?? ''}
+        onChange={(e) => update({ ...cur, value: e.target.value })} />
+    </Field>
+  </>;
+}
+
+export function AIActFields({ value, update }: { value?: AIActSpec; update: (value: AIActSpec) => void }) {
+  const [configs, setConfigs] = useState<AIConfigItem[]>([]);
+  useEffect(() => {
+    api<{ configs: AIConfigItem[] }>('/ai/configs')
+      .then((res) => setConfigs((res.configs ?? []).filter((c) => c.vision)))
+      .catch(() => setConfigs([]));
+  }, []);
+  const current: AIActSpec = value ?? { prompt: '', maxSteps: 3 };
+  return <>
+    <Field label="AI 操作目标（自然语言描述，支持 {{变量}}）">
+      <Input.TextArea
+        aria-label="AI 操作目标"
+        rows={3}
+        maxLength={1000}
+        placeholder="例如：关闭当前屏幕上的广告或更新提示弹窗；若没有弹窗则直接结束"
+        value={current.prompt ?? ''}
+        onChange={(e) => update({ ...current, prompt: e.target.value })}
+      />
+    </Field>
+    <Field label="最大操作步数（1–8 步，超出自动走异常分支）">
+      <InputNumber
+        aria-label="最大操作步数"
+        min={1}
+        max={8}
+        precision={0}
+        style={{ width: '100%' }}
+        value={current.maxSteps ?? 3}
+        onChange={(maxSteps) => update({ ...current, maxSteps: maxSteps ?? 3 })}
+      />
+    </Field>
+    <Field label="视觉模型（可选，留空使用全局默认）">
+      <Select
+        allowClear
+        aria-label="视觉模型"
+        placeholder="使用全局默认视觉模型"
+        value={current.configId || undefined}
+        onChange={(configId) => update({ ...current, configId: configId ?? '' })}
+        options={configs.map((c) => ({ value: c.id, label: `${c.name} (${c.model})` }))}
+      />
+    </Field>
+  </>;
+}
+
+export function HttpRequestFields({ value, update }: { value?: HttpRequestSpec; update: (value: HttpRequestSpec) => void }) {
+  const cur: HttpRequestSpec = value ?? { method: 'GET', url: '', timeoutSeconds: 15 };
+  const headersText = Object.entries(cur.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const parseHeaders = (raw: string) => {
+    const out: Record<string, string> = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  return <>
+    <Field label="请求方法">
+      <Select value={cur.method ?? 'GET'} onChange={(method) => update({ ...cur, method })}
+        options={['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => ({ value: m, label: m }))} />
+    </Field>
+    <Field label="请求 URL（支持 {{变量}}）">
+      <Input placeholder="https://example.com/webhook?code={{last_code}}" value={cur.url ?? ''}
+        onChange={(e) => update({ ...cur, url: e.target.value })} />
+    </Field>
+    <Field label="请求头（可选，每行 Key: Value，支持 {{变量}}）">
+      <Input.TextArea rows={2} placeholder={'Content-Type: application/json\nAuthorization: Bearer xxx'}
+        value={headersText} onChange={(e) => update({ ...cur, headers: parseHeaders(e.target.value) })} />
+    </Field>
+    {cur.method !== 'GET' && <Field label="请求体 Body（支持 {{变量}}）">
+      <Input.TextArea rows={3} placeholder='{"title":"{{last_text}}"}' value={cur.body ?? ''}
+        onChange={(e) => update({ ...cur, body: e.target.value })} />
+    </Field>}
+    <Field label="响应体存入变量（可选）">
+      <Input placeholder="例如 api_result" value={cur.saveAs ?? ''}
+        onChange={(e) => update({ ...cur, saveAs: e.target.value.trim() || undefined })} />
+    </Field>
+    {cur.saveAs && <Field label="响应提取正则（可选）">
+      <Input placeholder='例如 "token":"([^"]+)"' value={cur.saveRegex ?? ''}
+        onChange={(e) => update({ ...cur, saveRegex: e.target.value || undefined })} />
+    </Field>}
+    <Field label="超时时间（秒，1–30）">
+      <InputNumber min={1} max={30} precision={0} style={{ width: '100%' }}
+        value={cur.timeoutSeconds ?? 15} onChange={(timeoutSeconds) => update({ ...cur, timeoutSeconds: timeoutSeconds ?? 15 })} />
+    </Field>
+  </>;
+}

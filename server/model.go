@@ -83,7 +83,8 @@ type Version struct {
 }
 
 type Configuration struct {
-	Count int `json:"count"`
+	Count int               `json:"count"`
+	Vars  map[string]string `json:"vars,omitempty"`
 }
 
 type Task struct {
@@ -117,6 +118,8 @@ type Run struct {
 	HasFailureImage  bool      `json:"hasFailureImage,omitempty"`
 	NotifyReceiverID string    `json:"notifyReceiverId,omitempty"`
 	NotifyOn         string    `json:"notifyOn,omitempty"`
+	ScheduleID       string    `json:"scheduleId,omitempty"`
+	RetryAttempt     int       `json:"retryAttempt,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 }

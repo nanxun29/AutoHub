@@ -185,6 +185,11 @@ func (s *server) releaseWorkflow(c *gin.Context, publish bool) {
 		}
 		data, err := packageWorkflow(graph, images, models...)
 		if err != nil {
+			if !publish {
+				if all := validateWorkflowAll(graph, images, models...); len(all) > 1 {
+					return multiValidationError{issues: all}
+				}
+			}
 			return err
 		}
 		if _, err := previousVersion(tx, graph.Manifest); err != nil {

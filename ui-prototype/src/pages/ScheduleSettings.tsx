@@ -18,6 +18,7 @@ type Schedule = {
   retryLimit: number;
   notifyReceiverId: string;
   notifyOn: 'never' | 'failed' | 'always';
+  vars?: Record<string, string>;
   nextRunAt?: string;
   lastRunAt?: string;
   lastStatus: string;
@@ -36,7 +37,25 @@ type ScheduleForm = {
   retryLimit: number;
   notifyReceiverId?: string;
   notifyOn: 'never' | 'failed' | 'always';
+  varsText?: string;
 };
+
+function parseVarsText(raw?: string): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const line of (raw ?? '').split(/\r?\n/)) {
+    const idx = line.indexOf('=');
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim();
+    const v = line.slice(idx + 1).trim();
+    if (k) out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function formatVarsText(vars?: Record<string, string>): string {
+  if (!vars) return '';
+  return Object.entries(vars).map(([k, v]) => `${k}=${v}`).join('\n');
+}
 
 const weekdayOptions = [
   { label: '日', value: 0 },
@@ -115,6 +134,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         retryLimit: item.retryLimit,
         notifyReceiverId: item.notifyReceiverId || undefined,
         notifyOn: item.notifyOn || 'failed',
+        varsText: formatVarsText(item.vars),
       });
     }
   }
@@ -139,6 +159,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         retryLimit: values.retryLimit,
         notifyReceiverId: values.notifyReceiverId ?? '',
         notifyOn: values.notifyReceiverId ? values.notifyOn : 'never',
+        vars: parseVarsText(values.varsText),
       };
       const isEdit = editing && editing !== 'new';
       await api(isEdit ? `/schedules/${editing.id}` : '/schedules', json(isEdit ? 'PUT' : 'POST', body));
@@ -259,6 +280,9 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
               { value: 'always', label: '完成与失败均通知' },
               { value: 'never', label: '不通知' },
             ]} />
+          </Form.Item>
+          <Form.Item name="varsText" label="初始流程变量（可选，每行 key=value）">
+            <Input.TextArea rows={2} placeholder={'account=13800001111\nkeyword=每日签到'} />
           </Form.Item>
         </Form>
       </Modal>

@@ -1,5 +1,5 @@
-import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined, RobotOutlined, StarFilled } from '@ant-design/icons';
-import { Alert, App, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Typography } from 'antd';
+import { ApiOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, RobotOutlined, StarFilled, UploadOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Typography, Upload } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { api, displayTime, json } from '../api';
 
@@ -129,7 +129,23 @@ export default function AISettings() {
       />
       <Card
         title="已配置的 AI 模型"
-        extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>添加模型</Button>}
+        extra={
+          <Space wrap>
+            <Button icon={<DownloadOutlined />} onClick={() => { window.open('/api/v1/backup/export', '_blank'); }}>导出配置备份</Button>
+            <Upload accept=".json,application/json" showUploadList={false} beforeUpload={(file) => {
+              void file.text().then(async (raw) => {
+                const parsed = JSON.parse(raw);
+                const res = await api<{ importedAiConfigs: number; importedSchedules: number }>('/backup/import', json('POST', parsed));
+                message.success(`已恢复 ${res.importedAiConfigs} 个 AI 模型与 ${res.importedSchedules} 条定时计划`);
+                await refresh();
+              }).catch((err) => message.error((err as Error).message || '备份文件导入失败'));
+              return Upload.LIST_IGNORE;
+            }}>
+              <Button icon={<UploadOutlined />}>导入配置备份</Button>
+            </Upload>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>添加模型</Button>
+          </Space>
+        }
       >
         <Table<AIConfigItem>
           rowKey="id"

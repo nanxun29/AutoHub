@@ -6,6 +6,91 @@ import (
 )
 
 const setVarAction = "AutoHubSetVar"
+const wakeUpAction = "AutoHubWakeUp"
+const clearInputAction = "AutoHubClearInput"
+const httpRequestAction = "AutoHubHttp"
+
+type WorkflowHTTP struct {
+	Method         string            `json:"method,omitempty"`
+	URL            string            `json:"url"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Body           string            `json:"body,omitempty"`
+	SaveAs         string            `json:"saveAs,omitempty"`
+	SaveRegex      string            `json:"saveRegex,omitempty"`
+	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"`
+}
+
+func (h *WorkflowHTTP) validate(incomplete bool) error {
+	if h == nil {
+		if incomplete {
+			return nil
+		}
+		return badRequest("请填写 HTTP 请求参数")
+	}
+	u := strings.TrimSpace(h.URL)
+	if !incomplete && u == "" {
+		return badRequest("请填写 HTTP 请求地址")
+	}
+	if u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") && !strings.Contains(u, "{{") {
+		return badRequest("HTTP 请求地址须以 http:// 或 https:// 开头")
+	}
+	if len(u) > 2000 || len(h.Body) > 32768 {
+		return badRequest("HTTP 地址或请求体过长")
+	}
+	method := strings.ToUpper(strings.TrimSpace(h.Method))
+	if method != "" && method != "GET" && method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE" {
+		return badRequest("不支持的 HTTP 请求方法")
+	}
+	if h.SaveAs != "" && !varNamePattern.MatchString(h.SaveAs) {
+		return badRequest("响应存入变量名无效")
+	}
+	if h.SaveRegex != "" {
+		if _, err := regexp.Compile(h.SaveRegex); err != nil {
+			return badRequest("响应提取正则无效：" + err.Error())
+		}
+	}
+	if h.TimeoutSeconds < 0 || h.TimeoutSeconds > 30 {
+		return badRequest("HTTP 超时须在 0 至 30 秒")
+	}
+	return nil
+}
+
+type ValidationIssue struct {
+	NodeID  string `json:"nodeId,omitempty"`
+	Message string `json:"message"`
+}
+
+func validateWorkflowAll(graph Workflow, images []WorkflowImage, models ...WorkflowModel) []ValidationIssue {
+	var issues []ValidationIssue
+	addErr := func(err error) {
+		if err == nil {
+			return
+		}
+		if ne, ok := err.(nodeError); ok {
+			issues = append(issues, ValidationIssue{NodeID: ne.nodeID, Message: ne.message})
+		} else {
+			issues = append(issues, ValidationIssue{Message: err.Error()})
+		}
+	}
+	addErr(validateDraft(graph))
+	if err := validateManifest(graph.Manifest); err != nil {
+		addErr(badRequest("任务须填写唯一标识、名称和入口节点"))
+	}
+	addErr(validateWorkflowLinks(graph, false))
+	resources := map[string]bool{}
+	for _, img := range images {
+		resources[img.Name] = true
+	}
+	modelNames := workflowModelNames(models)
+	defaultsByNode := resolveNodeDefaults(graph)
+	for _, node := range graph.Nodes {
+		effective, _ := applyNodeDefaults(node, defaultsByNode[node.ID])
+		if _, err := buildNodePipeline(effective, resources, modelNames, false); err != nil {
+			addErr(err)
+		}
+	}
+	return issues
+}
 
 var varNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,47}$`)
 

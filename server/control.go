@@ -28,16 +28,34 @@ type nodeError struct {
 
 func (e nodeError) Error() string { return e.message }
 
+type multiValidationError struct {
+	issues []ValidationIssue
+}
+
+func (e multiValidationError) Error() string {
+	if len(e.issues) == 0 {
+		return "工作流校验未通过"
+	}
+	return e.issues[0].Message
+}
+
 func report(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
 	var invalid badRequest
 	var nodeErr nodeError
+	var multiErr multiValidationError
 	var conflict workflowConflict
 	switch {
 	case errors.As(err, &conflict):
 		fail(c, 409, conflict.Error())
+	case errors.As(err, &multiErr):
+		firstNode := ""
+		if len(multiErr.issues) > 0 {
+			firstNode = multiErr.issues[0].NodeID
+		}
+		c.AbortWithStatusJSON(400, gin.H{"error": multiErr.Error(), "nodeId": firstNode, "errors": multiErr.issues})
 	case errors.As(err, &nodeErr):
 		c.AbortWithStatusJSON(400, gin.H{"error": nodeErr.message, "nodeId": nodeErr.nodeID})
 	case errors.As(err, &invalid):
