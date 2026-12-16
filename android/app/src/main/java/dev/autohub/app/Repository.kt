@@ -144,7 +144,7 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -171,6 +171,8 @@ class Repository(private val context: Context) {
                         }
                     } else if (message.optString("kind") == "widgetSnapshot") {
                         scope.launch { reportWidgetSnapshot(webSocket, message.optString("id")) }
+                    } else if (message.optString("kind") == "ocrSnapshot") {
+                        scope.launch { reportOcrSnapshot(webSocket, message.optString("id")) }
                     } else if (incoming.trySend(message).isFailure) lost(webSocket)
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -372,6 +374,23 @@ class Repository(private val context: Context) {
             onFailure = { JSONObject().put("error", it.message ?: "控件取件失败").toString().toRequestBody(JSON_TYPE) },
         )
         runCatching { interactiveClient.newCall(deviceRequest("/widget-snapshots/$id").put(payload).build()).execute().close() }
+    }
+
+    private suspend fun reportOcrSnapshot(source: WebSocket, id: String) {
+        if (!id.matches(Regex("[0-9a-f]{32}")) || socket !== source) return
+        val capture = runCatching {
+            check(runLock.tryLock()) { "设备正忙，请稍后测试" }
+            try {
+                check(activeRun == null) { "请在设备空闲时测试文字识别" }
+                maa.ocrSnapshot()
+            } finally { runLock.unlock() }
+        }
+        if (socket !== source) return
+        val payload = capture.fold(
+            onSuccess = { it.toRequestBody(JSON_TYPE) },
+            onFailure = { JSONObject().put("error", it.message ?: "OCR 识别测试失败").toString().toRequestBody(JSON_TYPE) },
+        )
+        runCatching { client.newCall(deviceRequest("/ocr-snapshots/$id").put(payload).build()).execute().close() }
     }
 
     private suspend fun reportScreenshot(id: String) {

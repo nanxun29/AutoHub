@@ -12,4 +12,5 @@ interface IMaaService {
     String screenshot(in ParcelFileDescriptor output) = 3;
     String preview(in ParcelFileDescriptor output) = 4;
     String widgetSnapshot(in ParcelFileDescriptor output) = 5;
+    String ocrSnapshot(in ParcelFileDescriptor output, in AssetFileDescriptor ocr, String libraryDirectory) = 6;
 }

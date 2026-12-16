@@ -57,7 +57,7 @@ func TestWorkflowLoopRoundTrip(t *testing.T) {
 				}
 			case "recognition":
 				if !reflect.DeepEqual(pipeline["Loop"]["next"], []string{condition, gate}) || pipeline[condition]["inverse"] != true ||
-					!strings.Contains(string(encoded(pipeline[condition])), `^领取\\(1\\)$`) {
+					!strings.Contains(string(encoded(pipeline[condition])), `"领取\\(1\\)"`) {
 					t.Fatalf("unexpected exit condition: %s", encoded(pipeline[condition]))
 				}
 			case "screen":

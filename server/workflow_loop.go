@@ -247,7 +247,6 @@ func buildWorkflowPipeline(graph Workflow, images, models map[string]bool, incom
 			} else {
 				spec := *loop.Condition
 				spec.ID, spec.Action, spec.Inverse = loopHelper(node.ID, "condition"), "DoNothing", loop.Compare == "miss"
-				spec.Exact = spec.Recognition == "OCR"
 				if spec.ROIReference != "" || len(spec.Coordinates) != 0 {
 					return nil, badRequest("循环「" + node.ID + "」的退出条件须使用固定识别区域")
 				}

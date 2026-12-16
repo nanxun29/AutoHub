@@ -74,6 +74,28 @@ class MaaService : IMaaService.Stub() {
             }
         }
 
+    override fun ocrSnapshot(output: ParcelFileDescriptor, ocr: AssetFileDescriptor, libraryDirectory: String): String =
+        ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
+            if (!running.compareAndSet(false, true)) {
+                runCatching { ocr.close() }
+                return@use "请在设备空闲时测试文字识别"
+            }
+            var work: File? = null
+            try {
+                work = java.nio.file.Files.createTempDirectory(File("/data/local/tmp").toPath(), "autohub-ocr-").toFile()
+                captureOcrSnapshot(work, ocr, libraryDirectory, stream)
+                ""
+            } catch (error: Exception) {
+                error.message ?: "OCR 识别测试失败"
+            } catch (error: LinkageError) {
+                error.message ?: "无法加载 Maa 原生库"
+            } finally {
+                runCatching { ocr.close() }
+                work?.deleteRecursively()
+                running.set(false)
+            }
+        }
+
     override fun execute(archive: ParcelFileDescriptor, ocr: AssetFileDescriptor, entry: String, libraryDirectory: String,
         labelComment: String, progress: IMaaProgress, intervention: IMaaIntervention): String {
         if (!running.compareAndSet(false, true)) { archive.close(); ocr.close(); return "执行引擎正忙" }
@@ -245,7 +267,7 @@ private class ReentrantSafeMaa(private val delegate: Maa) : Maa by delegate {
     }
 }
 
-private fun prepareOCR(ocr: AssetFileDescriptor, root: File) {
+internal fun prepareOCR(ocr: AssetFileDescriptor, root: File) {
     val folder = File(root, "model/ocr").apply { mkdirs() }
     val remaining = mutableSetOf("det.onnx", "rec.onnx", "keys.txt")
     ZipInputStream(ocr.createInputStream()).use { zip ->
@@ -285,6 +307,8 @@ interface Maa : Library {
     fun MaaRectGetY(rect: Pointer): Int
     fun MaaRectGetW(rect: Pointer): Int
     fun MaaRectGetH(rect: Pointer): Int
+    fun MaaStringBufferCreate(): Pointer?
+    fun MaaStringBufferDestroy(buffer: Pointer)
     fun MaaStringBufferGet(buffer: Pointer): Pointer?
     fun MaaStringBufferSet(buffer: Pointer, value: String): Byte
     fun MaaResourceDestroy(resource: Pointer)

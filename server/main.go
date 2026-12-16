@@ -52,6 +52,7 @@ type server struct {
 	screens        screenshotStore
 	interactive    interactiveStore
 	widgets        widgetSnapshotStore
+	ocr            ocrSnapshotStore
 	debug          debugHub
 	clawbot        *clawbotManager
 }
@@ -204,6 +205,7 @@ func (s *server) routes(web string) *gin.Engine {
 	device.POST("/events", s.receiveEvents)
 	device.PUT("/screenshots/:capture", s.finishScreenshot)
 	device.PUT("/widget-snapshots/:snapshot", s.finishWidgetSnapshot)
+	device.PUT("/ocr-snapshots/:snapshot", s.finishOcrSnapshot)
 	device.PUT("/previews/:preview", s.finishPreview)
 	device.POST("/interventions", s.createIntervention)
 	device.GET("/interventions/:id", s.pollIntervention)
@@ -252,6 +254,9 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/devices/:device/widget-snapshots", s.startWidgetSnapshot)
 	admin.GET("/devices/:device/widget-snapshots/:snapshot", s.readWidgetSnapshot)
 	admin.DELETE("/devices/:device/widget-snapshots/:snapshot", s.deleteWidgetSnapshot)
+	admin.POST("/devices/:device/ocr-snapshots", s.startOcrSnapshot)
+	admin.GET("/devices/:device/ocr-snapshots/:snapshot", s.readOcrSnapshot)
+	admin.DELETE("/devices/:device/ocr-snapshots/:snapshot", s.deleteOcrSnapshot)
 	admin.POST("/devices/:device/launcher-apps", s.listLauncherApps)
 	admin.POST("/devices/:device/screenshots", s.startScreenshot)
 	admin.GET("/screenshots/:capture", s.screenshotStatus)

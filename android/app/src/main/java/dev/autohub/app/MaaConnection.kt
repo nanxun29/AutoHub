@@ -203,6 +203,23 @@ class MaaConnection(private val context: Context) {
         result.await()
     }
 
+    suspend fun ocrSnapshot(): ByteArray = coroutineScope {
+        val runner = connect()
+        val (source, destination) = ParcelFileDescriptor.createPipe()
+        val result = async(Dispatchers.IO) {
+            ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
+                input.readNBytes(2 * 1024 * 1024 + 1).also {
+                    check(it.size <= 2 * 1024 * 1024) { "OCR 快照超出大小限制" }
+                }
+            }
+        }
+        val error = context.assets.openFd("maa-ocr/zh-cn.ocrpack").use { ocr ->
+            destination.use { runner.ocrSnapshot(it, ocr, context.applicationInfo.nativeLibraryDir) }
+        }
+        check(error.isEmpty()) { error }
+        result.await()
+    }
+
     suspend fun screenshot(destination: File) {
         val runner = connect()
         ParcelFileDescriptor.open(destination, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {

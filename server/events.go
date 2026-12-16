@@ -90,6 +90,8 @@ func (s *server) socket(c *gin.Context) {
 	defer s.interactive.disconnect(id, connection)
 	s.widgets.connect(id, connection, c.GetHeader(widgetCapabilityHeader) == "1", c.GetHeader("X-AutoHub-Widget-V2") == "1")
 	defer s.widgets.disconnect(id, connection)
+	s.ocr.connect(id, connection, c.GetHeader(ocrCapabilityHeader) == "1")
+	defer s.ocr.disconnect(id, connection)
 	var appRequests chan string
 	if c.GetHeader(launcherHeader) == "1" {
 		appRequests = make(chan string)
@@ -139,6 +141,12 @@ func (s *server) socket(c *gin.Context) {
 			if snapshot := s.widgets.take(id, connection); snapshot != "" {
 				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
 				if connection.WriteJSON(gin.H{"kind": "widgetSnapshot", "id": snapshot}) != nil {
+					return
+				}
+			}
+			if snapshot := s.ocr.take(id, connection); snapshot != "" {
+				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+				if connection.WriteJSON(gin.H{"kind": "ocrSnapshot", "id": snapshot}) != nil {
 					return
 				}
 			}

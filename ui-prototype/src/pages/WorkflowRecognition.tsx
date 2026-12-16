@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react';
 import type { Device } from '../api';
 import { WorkflowCapture } from './WorkflowCapture';
 import WidgetPicker, { widgetFields, type WidgetSelector } from './WidgetPicker';
+import OcrPreviewModal from './OcrPreviewModal';
 
 export const recognitionLabels = {
   DirectHit: '直接命中', ColorMatch: '颜色识别', TemplateMatch: '图片模板匹配', OCR: '文字识别',
@@ -134,6 +135,7 @@ type Props = {
 export function RecognitionFields({ spec, update, images, models, nodes, depth = 0, captureRegion, relativeRegion, clearRelativeRegion, loopCondition, switchMode, listener, controlled, devices, uploadTemplate }: Props) {
   const [cropping, setCropping] = useState(false);
   const [pickingWidget, setPickingWidget] = useState(false);
+  const [testingOcr, setTestingOcr] = useState(false);
   const type = spec.recognition;
   const kind = modelKind(type);
   const conditions = spec.conditions ?? [];
@@ -240,14 +242,14 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
       {confidence('匹配比例', '默认 0.6', spec.ratio, (ratio) => update({ ratio }))}
     </>}
     {type === 'OCR' && <>
-      {!loopCondition && switchMode !== 'result' && <Field label="文字匹配">
+      {switchMode !== 'result' && <Field label="文字匹配">
         <Select aria-label="文字匹配" value={spec.exact ? spec.inverse ? 'not-equal' : 'equal' :
           spec.regex ? spec.inverse ? 'not-regex' : 'regex' : spec.inverse ? 'not-contains' : 'contains'}
           options={[
             { value: 'contains', label: '包含' }, { value: 'not-contains', label: '不包含' },
             { value: 'equal', label: '等于' }, { value: 'not-equal', label: '不等于' },
             { value: 'regex', label: '匹配正则' }, { value: 'not-regex', label: '不匹配正则' },
-          ].filter(option => !listener || !option.value.startsWith('not-'))} onChange={(mode) => update({
+          ].filter(option => (!listener && !loopCondition) || !option.value.startsWith('not-'))} onChange={(mode) => update({
             exact: mode === 'equal' || mode === 'not-equal',
             regex: mode === 'regex' || mode === 'not-regex',
             inverse: mode.startsWith('not-'),
@@ -255,6 +257,16 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
       </Field>}
       <Values label="预期文字" values={spec.expected ?? []} update={(expected) => update({ expected })} />
       {confidence('文字置信度', '默认 0.3', spec.threshold, (threshold) => update({ threshold }))}
+      {devices && <Button size="small" disabled={!devices.length} onClick={() => setTestingOcr(true)}>在预览画面测试匹配</Button>}
+      {testingOcr && devices && (
+        <OcrPreviewModal
+          devices={devices}
+          spec={spec}
+          loopCondition={loopCondition}
+          apply={(patch) => update(patch)}
+          close={() => setTestingOcr(false)}
+        />
+      )}
     </>}
     {kind && <>
       <Field label="ONNX 模型"><Select aria-label="ONNX 模型" placeholder="在资源面板上传模型" value={spec.model}

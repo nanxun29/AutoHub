@@ -484,8 +484,8 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         placeholder={loop.mode === 'count' ? '填写次数' : '留空不限'} value={loop.limit ?? null} onChange={(limit) => updateLoop({ limit: limit ?? undefined })} /></Field>
       {loop.mode === 'recognition' && <>
         <Field label="退出条件"><Select value={loop.compare ?? 'match'} options={[
-          { value: 'match', label: condition.recognition === 'OCR' ? '等于' : '匹配' },
-          { value: 'miss', label: condition.recognition === 'OCR' ? '不等于' : '不匹配', disabled: condition.recognition === 'AndroidWidget' },
+          { value: 'match', label: '匹配' },
+          { value: 'miss', label: '不匹配', disabled: condition.recognition === 'AndroidWidget' },
         ]} onChange={(compare) => updateLoop({ compare })} /></Field>
         <RecognitionFields uploadTemplate={uploadTemplate} spec={condition} update={(change) => updateLoop({ condition: { ...condition, ...change },
           ...(change.recognition === 'AndroidWidget' ? { compare: 'match' } : {}) })}
