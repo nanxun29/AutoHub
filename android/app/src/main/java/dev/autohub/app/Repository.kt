@@ -365,6 +365,9 @@ class Repository(private val context: Context) {
                                 }
                             }
                             check(apkFile.length() > 100_000) { "下载的 APK 文件无效" }
+                            store.put(Record("command:$id", "1"))
+                            send(JSONObject().put("kind", "ack").put("id", id))
+                            kotlinx.coroutines.delay(300)
                             val tmpApk = "/data/local/tmp/autohub-update.apk"
                             val script = "cp '${apkFile.absolutePath}' '$tmpApk' && chmod 644 '$tmpApk' && rm -f '${apkFile.absolutePath}' && " +
                                 "(pm install -r -d '$tmpApk' || pm install -r '$tmpApk'); " +

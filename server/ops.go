@@ -26,6 +26,10 @@ func (s *server) rerunRun(c *gin.Context) {
 	if report(c, s.db.WithContext(c.Request.Context()).First(&prev, "id = ?", oldID).Error) {
 		return
 	}
+	if strings.Contains(string(prev.Items), `"draftPackageId"`) {
+		fail(c, 400, "草稿热调试记录不支持直接重跑，请在节点编辑器中重新发起热调试")
+		return
+	}
 	var items []Item
 	if err := json.Unmarshal(prev.Items, &items); err != nil || len(items) == 0 {
 		fail(c, 400, "历史执行记录缺少可重跑的任务项")
@@ -241,6 +245,13 @@ func (s *server) importConfigBackup(c *gin.Context) {
 	noStore(c)
 	c.Request.Body = httpMax(c, 2<<20)
 	var input struct {
+		Receivers []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Transport string `json:"transport"`
+			URL       string `json:"url"`
+			Secret    string `json:"secret"`
+		} `json:"receivers"`
 		AIConfigs []struct {
 			ID        string `json:"id"`
 			Name      string `json:"name"`
@@ -256,10 +267,40 @@ func (s *server) importConfigBackup(c *gin.Context) {
 		fail(c, 400, "备份 JSON 格式无效")
 		return
 	}
+	importedReceivers := 0
 	importedAI := 0
 	importedSchedules := 0
 	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
+		for _, r := range input.Receivers {
+			name := strings.TrimSpace(r.Name)
+			transport := strings.TrimSpace(r.Transport)
+			if name == "" || (transport != "webhook" && transport != "websocket" && transport != "clawbot") {
+				continue
+			}
+			id := strings.TrimSpace(r.ID)
+			if id == "" {
+				id = randomID()
+			}
+			var existing notificationReceiver
+			found := tx.First(&existing, "id = ?", id).Error == nil
+			cred := strings.TrimSpace(r.Secret)
+			if cred == "" && found {
+				cred = existing.Credential
+			}
+			rec := notificationReceiver{
+				ID:         id,
+				Name:       name,
+				Transport:  transport,
+				URL:        strings.TrimSpace(r.URL),
+				Credential: cred,
+				UpdatedAt:  now,
+			}
+			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&rec).Error; err != nil {
+				return err
+			}
+			importedReceivers++
+		}
 		for _, a := range input.AIConfigs {
 			if strings.TrimSpace(a.Name) == "" || !validAIBaseURL(a.BaseURL) || strings.TrimSpace(a.Model) == "" {
 				continue
@@ -316,7 +357,7 @@ func (s *server) importConfigBackup(c *gin.Context) {
 	if report(c, err) {
 		return
 	}
-	c.JSON(200, gin.H{"importedAiConfigs": importedAI, "importedSchedules": importedSchedules})
+	c.JSON(200, gin.H{"importedReceivers": importedReceivers, "importedAiConfigs": importedAI, "importedSchedules": importedSchedules})
 }
 
 func (s *server) selfUpdateDevice(c *gin.Context) {

@@ -824,6 +824,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [errorNodeId, setErrorNodeId] = useState<string>();
   const [validationIssues, setValidationIssues] = useState<{ nodeId?: string; message: string }[]>([]);
   const [autoSavedAt, setAutoSavedAt] = useState('');
+  const editSeqRef = useRef(0);
   const [tab, setTab] = useState<typeof sideTools[number]['key']>();
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -1245,7 +1246,24 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       case 'copy': if (step) setClipboard(step); break;
       case 'paste': if (clipboard) addStep(false, at, clipboard); break;
       case 'duplicate': if (step) addStep(false, undefined, step); break;
-      case 'delete': if (group.length > 1) break; if (edge) disconnect(edge); else if (step) removeStep(step.id); break;
+      case 'delete':
+        if (group.length > 1) {
+          const targets = new Set(group);
+          edit((current) => ({
+            ...current,
+            manifest: { ...current.manifest, tasks: current.manifest.tasks.map((t) => targets.has(t.entry) ? { ...t, entry: '' } : t) },
+            nodes: detachReturns(current.nodes, current.nodes.filter((n) => !targets.has(n.id)).map((n) => ({
+              ...n, ...assignNext(nextNodes(n).filter((id) => !targets.has(id))),
+              onError: n.onError && targets.has(n.onError) ? undefined : n.onError,
+              policy: n.policy && { ...n.policy, onMiss: n.policy.onMiss && targets.has(n.policy.onMiss) ? undefined : n.policy.onMiss, cases: n.policy.cases?.map((c) => c.target && targets.has(c.target) ? { ...c, target: undefined } : c) },
+              returnTo: n.returnTo && targets.has(n.returnTo) ? undefined : n.returnTo,
+              loop: n.loop && { ...n.loop, body: n.loop.body && targets.has(n.loop.body) ? undefined : n.loop.body, swipe: n.loop.swipe && targets.has(n.loop.swipe) ? undefined : n.loop.swipe },
+            }))),
+          }));
+          setGroup([]); setSelected(undefined); setSelectedEdge(undefined);
+          break;
+        }
+        if (edge) disconnect(edge); else if (step) removeStep(step.id); break;
       case 'fit': void flow.current?.fitView({ maxZoom: 1, padding: 0.18 }); break;
       case 'clear': setGroup([]); setTab(undefined); setSelected(undefined); setSelectedEdge(undefined); break;
     }
@@ -1289,9 +1307,32 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   }, [dirty, jsonDirty]);
 
   useEffect(() => {
+    if (dirty) editSeqRef.current += 1;
+  }, [draft, dirty]);
+
+  useEffect(() => {
     if (!draft || draft.revision <= 0 || !dirty || jsonDirty || busy) return;
+    const snapSeq = editSeqRef.current;
+    const snapDraft = draft;
     const timer = window.setTimeout(() => {
-      void save().then(() => setAutoSavedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))).catch(() => {});
+      const pluginId = snapDraft.manifest.id.trim();
+      if (!pluginId || !snapDraft.manifest.name.trim()) return;
+      void api<Draft>(workflowPath(pluginId), json('PUT', {
+        manifest: { ...snapDraft.manifest, id: pluginId, name: snapDraft.manifest.name.trim(), version: snapDraft.manifest.version.trim() },
+        nodes: snapDraft.nodes,
+        revision: snapDraft.revision,
+        viewport: snapDraft.viewport,
+        defaults: snapDraft.defaults,
+        taskDefaults: snapDraft.taskDefaults,
+      })).then((saved) => {
+        setAutoSavedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+        if (editSeqRef.current === snapSeq) {
+          setDraft(saved);
+          setDirty(false);
+        } else {
+          setDraft((cur) => cur && ({ ...cur, revision: saved.revision }));
+        }
+      }).catch(() => {});
     }, 3000);
     return () => window.clearTimeout(timer);
   }, [draft, dirty, jsonDirty, busy]);
@@ -1585,7 +1626,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             }}
             fitView={fitInitially.current && !draft.viewport} defaultViewport={draft.viewport} minZoom={0.1} maxZoom={2}
             fitViewOptions={{ maxZoom: 1, padding: 0.18 }} nodesDraggable={!locked} nodesConnectable={!locked}
-            selectionOnDrag selectionMode={SelectionMode.Partial} multiSelectionKeyCode="Shift" panOnDrag={[1, 2]}
+            selectionMode={SelectionMode.Partial} multiSelectionKeyCode="Shift"
             zoomOnDoubleClick={false} panActivationKeyCode="Space" deleteKeyCode={null} edgesReconnectable={false} proOptions={{ hideAttribution: true }}>
             {moving && (guideX || guideY) && <ViewportPortal>
               {guideX && <div className="workflow-guide" style={{ left: moving.x, top: moving.y - 10000, height: 20000, borderLeftWidth: 1 }} />}
@@ -1654,7 +1695,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               </Space>
             </Flex>
           </details>
-          <NodeForm appDevice={appDevice ?? chosen?.deviceId} rememberDevice={setAppDevice} uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={draft.nodes} devices={devices} disabled={locked} inheritedDefaults={draft.defaults}
+          <NodeForm appDevice={appDevice ?? chosen?.deviceId} rememberDevice={setAppDevice} uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={draft.nodes} devices={devices} disabled={locked} inheritedDefaults={(() => {
+            const byId = new Map(draft.nodes.map((n) => [n.id, n]));
+            const owners: string[] = [];
+            for (const t of draft.manifest.tasks) {
+              if (!t.entry) continue;
+              const seen = new Set<string>();
+              const q = [t.entry];
+              while (q.length) {
+                const cur = q.shift()!;
+                if (seen.has(cur)) continue;
+                seen.add(cur);
+                if (cur === step.id) { owners.push(t.id); break; }
+                const node = byId.get(cur);
+                if (!node) continue;
+                for (const nxt of [node.next, ...(node.nextBranches ?? []), node.onError, node.returnTo, node.loop?.body, node.policy?.onMiss]) {
+                  if (nxt && !seen.has(nxt)) q.push(nxt);
+                }
+              }
+            }
+            const td = owners.length === 1 ? draft.taskDefaults?.[owners[0]] : undefined;
+            return td ? { ...draft.defaults, ...td } : draft.defaults;
+          })()}
             update={(delta) => updateStep(step.id, delta)} remove={() => removeStep(step.id)} />
         </fieldset>
       </Card>}

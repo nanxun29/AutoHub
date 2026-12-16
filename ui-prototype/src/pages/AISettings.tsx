@@ -135,8 +135,8 @@ export default function AISettings() {
             <Upload accept=".json,application/json" showUploadList={false} beforeUpload={(file) => {
               void file.text().then(async (raw) => {
                 const parsed = JSON.parse(raw);
-                const res = await api<{ importedAiConfigs: number; importedSchedules: number }>('/backup/import', json('POST', parsed));
-                message.success(`已恢复 ${res.importedAiConfigs} 个 AI 模型与 ${res.importedSchedules} 条定时计划`);
+                const res = await api<{ importedReceivers?: number; importedAiConfigs: number; importedSchedules: number }>('/backup/import', json('POST', parsed));
+                message.success(`已恢复 ${res.importedReceivers ?? 0} 个通知接收端、${res.importedAiConfigs} 个 AI 模型与 ${res.importedSchedules} 条定时计划`);
                 await refresh();
               }).catch((err) => message.error((err as Error).message || '备份文件导入失败'));
               return Upload.LIST_IGNORE;

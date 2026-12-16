@@ -230,21 +230,31 @@ class MaaService : IMaaService.Stub() {
                         val nodeId = runCatching { org.json.JSONObject(details).optString("name") }.getOrDefault("")
                         local.reuseNextScreen = nodeId in reuseNodes
                     }
-                    if (event == "Node.Recognition.Succeeded" && saveAsRules.isNotEmpty()) {
+                    if (event == "Node.Recognition.Succeeded" && saveAsRules.isNotEmpty() && context != null) {
                         runCatching {
                             val obj = org.json.JSONObject(details)
                             val nodeId = obj.optString("name")
                             val rule = saveAsRules[nodeId]
-                            if (rule != null) {
-                                val detail = obj.optJSONObject("reco_details")?.optJSONObject("detail")
-                                    ?: obj.optJSONObject("detail")
-                                val rawText = detail?.optJSONObject("best")?.optString("text").orEmpty()
-                                    .ifEmpty { detail?.optJSONArray("all")?.optJSONObject(0)?.optString("text").orEmpty() }
-                                    .ifEmpty { detail?.optString("text").orEmpty() }
-                                val extracted = WorkflowVariables.extractText(rawText, rule.second)
-                                variables.set(rule.first, extracted)
-                                variables.set("last_text", extracted)
-                                diagnostics.stage("已提取变量「${rule.first}」= ${extracted.take(30)}")
+                            val recoId = obj.optLong("reco_id", 0L)
+                            if (rule != null && recoId != 0L) {
+                                val buf = maa.MaaStringBufferCreate()
+                                try {
+                                    if (buf != null && maa.MaaTaskerGetRecognitionDetail(
+                                            maa.MaaContextGetTasker(context), recoId, null, null, null, null, buf, null, null
+                                        ).toInt() != 0) {
+                                        val detailStr = maa.MaaStringBufferGet(buf) ?: "{}"
+                                        val detail = org.json.JSONObject(detailStr)
+                                        val rawText = detail.optJSONObject("best")?.optString("text").orEmpty()
+                                            .ifEmpty { detail.optJSONArray("all")?.optJSONObject(0)?.optString("text").orEmpty() }
+                                            .ifEmpty { detail.optString("text").orEmpty() }
+                                        val extracted = WorkflowVariables.extractText(rawText, rule.second)
+                                        variables.set(rule.first, extracted)
+                                        variables.set("last_text", extracted)
+                                        diagnostics.stage("已提取变量「${rule.first}」= ${extracted.take(30)}")
+                                    }
+                                } finally {
+                                    if (buf != null) maa.MaaStringBufferDestroy(buf)
+                                }
                             }
                         }
                     }

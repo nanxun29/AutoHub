@@ -444,7 +444,8 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
             val matches = candidates(tree)
             if (stopped()) return@CustomRecognition 0
             val strategy = input.optString("strategy")
-            val hit = selectTarget(matches, strategy, input.optInt("index"))?.box
+            val target = selectTarget(matches, strategy, input.optInt("index"))
+            val hit = target?.box
             if (strategy == "all" && id in plans && hit != null) {
                 batches[id] = WidgetBatch(id, matches, input.optString("batch", "static"),
                     input.optInt("limit", 50), input.optInt("interval", 500), input.optInt("timeout", 60000)) {
@@ -457,7 +458,8 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
                 0
             } else {
                 issues.remove(id)
-                maa.MaaStringBufferSet(detail, "{}")
+                val widgetText = target.attributes["text"].orEmpty().ifEmpty { target.attributes["description"].orEmpty() }
+                maa.MaaStringBufferSet(detail, JSONObject().put("text", widgetText).toString())
                 maa.MaaRectSet(box, hit.x, hit.y, hit.width, hit.height)
             }
         } catch (error: Exception) {
