@@ -284,7 +284,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			}
 			delete(attach, "autohubPolicy")
 		}
-		if node.Policy == nil || len(attach) > 0 {
+		if len(attach) > 0 {
 			node.Coordinates, err = readRelativePositions(json.RawMessage(encoded(attach)))
 		}
 		if err != nil {
@@ -338,6 +338,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			if sp.MaxMs > sp.MinMs {
 				node.DurationMax = &sp.MaxMs
 			}
+			break
 		} else if name == appTestAction || name == installAction {
 			var params appTestParams
 			obj, err := workflowObject(fields["custom_action_param"])

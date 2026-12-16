@@ -61,6 +61,17 @@ func TestSleepDisabledAndReuseCompileAndRoundTrip(t *testing.T) {
 	if attach["autohubReuse"] != true {
 		t.Fatalf("expected autohubReuse on ReuseStep: %#v", pipeline["ReuseStep"])
 	}
+	docs, err := exportWorkflowJSON(graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := applyWorkflowJSON(graph, true, docs)
+	if err != nil {
+		t.Fatalf("JSON round trip failed: %v", err)
+	}
+	if len(applied.Nodes) != len(graph.Nodes) {
+		t.Fatalf("unexpected round trip nodes: %d", len(applied.Nodes))
+	}
 }
 
 func TestComputeNextScheduleRun(t *testing.T) {

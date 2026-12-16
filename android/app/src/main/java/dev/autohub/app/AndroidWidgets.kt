@@ -2,11 +2,13 @@ package dev.autohub.app
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
+import android.os.Bundle
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import android.util.Base64
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.sun.jna.Pointer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -114,6 +116,61 @@ internal class WidgetTreeSession : Closeable {
     }
 
     @Suppress("DEPRECATION")
+    private fun activeAppRoot(service: UiAutomation): AccessibilityNodeInfo {
+        val windows = service.windows
+        try {
+            val appWindow = windows
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null }
+                .sortedByDescending { (if (it.isActive) 4 else 0) + (if (it.isFocused) 2 else 0) }
+                .firstOrNull()
+            val appRoot = appWindow?.root
+            if (appRoot != null) return appRoot
+        } finally {
+            windows.forEach { it.recycle() }
+        }
+        return checkNotNull(service.rootInActiveWindow) { "活动窗口未提供 Android 控件树" }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun findFirstEditable(root: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > 40) return null
+        if (root.isVisibleToUser && root.isEditable && !root.isPassword) return root
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            val found = findFirstEditable(child, depth + 1)
+            if (found != null) {
+                if (found !== child) child.recycle()
+                return found
+            }
+            child.recycle()
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    fun setFocusedText(text: String): Boolean {
+        val service = connect()
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            service.clearCache()
+        }
+        val root = activeAppRoot(service)
+        try {
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            val target = focused ?: findFirstEditable(root) ?: return false
+            try {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }
+                return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            } finally {
+                if (target !== root) target.recycle()
+            }
+        } finally {
+            root.recycle()
+        }
+    }
+
+    @Suppress("DEPRECATION")
     fun read(): WidgetTree {
         val geometry = currentDisplay()
         val service = connect()
@@ -125,12 +182,8 @@ internal class WidgetTreeSession : Closeable {
             val connectionId = UiAutomation::class.java.getMethod("getConnectionId").invoke(service)
             client.getMethod("clearCache", Int::class.javaPrimitiveType).invoke(client.getMethod("getInstance").invoke(null), connectionId)
         }
-        val root = checkNotNull(service.rootInActiveWindow) { "活动窗口未提供 Android 控件树" }
+        val root = activeAppRoot(service)
         try {
-            val windows = service.windows
-            try {
-                check(windows.any { it.id == root.windowId && it.isActive }) { "默认屏幕没有可读取的活动窗口" }
-            } finally { windows.forEach { it.recycle() } }
             val widgets = ArrayList<AndroidWidget>()
             var visited = 0
             fun visit(node: AccessibilityNodeInfo, depth: Int, visibleDepth: Int, path: String) {
@@ -179,6 +232,10 @@ internal class WidgetTreeSession : Closeable {
         }
     }
 }
+
+internal fun setFocusedInputText(text: String): Boolean = runCatching {
+    WidgetTreeSession().use { session -> session.query(5) { it.setFocusedText(text) } }
+}.getOrDefault(false)
 
 internal data class CapturedWidgetSnapshot(val tree: WidgetTree, val image: ByteArray, val unstable: Boolean)
 
