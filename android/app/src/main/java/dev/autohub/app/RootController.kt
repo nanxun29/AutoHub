@@ -30,7 +30,9 @@ internal val Context.bootEnabled get() = controllerPrefs.getBoolean("root", fals
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
-        if ((action != Intent.ACTION_BOOT_COMPLETED && action != "android.intent.action.QUICKBOOT_POWERON") || !context.bootEnabled) return
+        val isPackageReplaced = action == Intent.ACTION_MY_PACKAGE_REPLACED
+        val isBoot = action == Intent.ACTION_BOOT_COMPLETED || action == "android.intent.action.QUICKBOOT_POWERON"
+        if (!isPackageReplaced && (!isBoot || !context.bootEnabled)) return
         try {
             context.startForegroundService(Intent(context, ConnectionService::class.java))
         } catch (e: IllegalStateException) {

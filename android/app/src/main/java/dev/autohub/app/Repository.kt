@@ -365,11 +365,13 @@ class Repository(private val context: Context) {
                                 }
                             }
                             check(apkFile.length() > 100_000) { "下载的 APK 文件无效" }
-                            val proc = ProcessBuilder("su", "-c", "pm install -r -d ${apkFile.absolutePath}")
-                                .redirectErrorStream(true).start()
-                            val ok = proc.waitFor(90, java.util.concurrent.TimeUnit.SECONDS) && proc.exitValue() == 0
-                            notice.value = if (ok) "客户端静默升级成功" else "静默升级失败，请检查 Root 权限"
-                            apkFile.delete()
+                            val tmpApk = "/data/local/tmp/autohub-update.apk"
+                            val script = "cp '${apkFile.absolutePath}' '$tmpApk' && chmod 644 '$tmpApk' && rm -f '${apkFile.absolutePath}' && " +
+                                "(pm install -r -d '$tmpApk' || pm install -r '$tmpApk'); " +
+                                "rm -f '$tmpApk'; " +
+                                "am start-foreground-service -n dev.autohub.app/.ConnectionService || am start -n dev.autohub.app/.MainActivity"
+                            notice.value = "正在执行 Root 静默升级，升级完成后将自动重连"
+                            ProcessBuilder("su", "-c", "setsid sh -c \"$script\" </dev/null >/dev/null 2>&1 &").start()
                         }.onFailure {
                             notice.value = "远程升级失败：${it.message ?: it.javaClass.simpleName}"
                         }
