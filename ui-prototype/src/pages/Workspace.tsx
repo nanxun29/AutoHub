@@ -180,7 +180,7 @@ function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device:
   </ProForm>;
 }
 
-function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events: RunEvent[]; device?: Device; stop: () => void; showPreview: () => void }) {
+function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events: RunEvent[]; device?: Device; stop: (force?: boolean) => void; showPreview: () => void }) {
   const [now, setNow] = useState(Date.now);
   const pending = active(run);
   useEffect(() => {
@@ -207,7 +207,14 @@ function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events
     <Progress percent={run.progress} status={run.status === 'failed' ? 'exception' : undefined} />
     {pending && <DebugControls id={run.id} />}
     <RunInterventionNotice device={run.deviceId} runId={run.id} />
-    <Space wrap>{device && <Button onClick={showPreview}>实机画面</Button>}{active(run) && <Button danger disabled={run.status === 'stopping'} onClick={stop}>停止执行</Button>}</Space>
+    <Space wrap>
+      {device && <Button onClick={showPreview}>实机画面</Button>}
+      {active(run) && (run.status === 'stopping'
+        ? <Popconfirm title="设备尚未回报停止结果，确认在服务端强制结束？" okText="强制结束" okButtonProps={{ danger: true }} onConfirm={() => stop(true)}>
+          <Button danger>强制结束</Button>
+        </Popconfirm>
+        : <Button danger onClick={() => stop(false)}>停止执行</Button>)}
+    </Space>
     <Typography.Title level={5}>执行顺序</Typography.Title>
     <ol>{run.items.map((item, i) => <li key={i}>{item.name} · {item.pluginId} {item.version}</li>)}</ol>
     <Typography.Title level={5}>运行日志</Typography.Title>
@@ -384,7 +391,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     })} />;
     if (run) return <RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
       showPreview={() => setPreview(data?.devices.find(({ id }) => id === run.deviceId))}
-      stop={() => void action(() => api(`/runs/${run.id}/stop`, { method: 'POST' }))} />;
+      stop={(force) => void action(() => api(`/runs/${run.id}/stop${force ? '?force=1' : ''}`, { method: 'POST' }))} />;
     return <Empty />;
   }
 

@@ -385,6 +385,7 @@ func (s *server) startRun(c *gin.Context) {
 }
 
 func (s *server) stopRun(c *gin.Context) {
+	force := c.Query("force") == "1"
 	// Serialize the stop commit with interactive action claims.
 	s.interactive.Lock()
 	err := s.db.Transaction(func(tx *gorm.DB) error {
@@ -392,16 +393,47 @@ func (s *server) stopRun(c *gin.Context) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", c.Param("id")).Error; err != nil {
 			return err
 		}
-		if run.Status == "stopping" {
-			return nil
-		}
-		if run.Status != "queued" && run.Status != "running" {
+		if run.Status != "queued" && run.Status != "running" && run.Status != "stopping" {
 			return badRequest("任务已结束")
 		}
-		if err := tx.Model(&run).Update("status", "stopping").Error; err != nil {
+		if !force {
+			if run.Status == "stopping" {
+				return nil
+			}
+			if err := tx.Model(&run).Updates(map[string]any{"status": "stopping", "updated_at": time.Now()}).Error; err != nil {
+				return err
+			}
+			return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
+		}
+		wasStopping := run.Status == "stopping"
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
 			return err
 		}
-		return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
+		var last int
+		if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&last).Error; err != nil {
+			return err
+		}
+		now := time.Now()
+		entry := RunEvent{
+			DeviceID:    run.DeviceID,
+			RunID:       run.ID,
+			Sequence:    last + 1,
+			Status:      "stopped",
+			CurrentItem: run.CurrentItem,
+			Progress:    run.Progress,
+			Message:     "已在管理台强制结束",
+			CreatedAt:   now,
+		}
+		if err := tx.Create(&entry).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&run).Updates(map[string]any{"status": "stopped", "updated_at": now}).Error; err != nil {
+			return err
+		}
+		if !wasStopping {
+			return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
+		}
+		return nil
 	})
 	if err == nil {
 		s.interactive.cancelRunLocked(c.Param("id"), true)

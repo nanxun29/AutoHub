@@ -342,10 +342,15 @@ class Repository(private val context: Context) {
                 }
                 "run", "debugRun" -> {
                     payload.put("debug", message.getString("kind") == "debugRun")
-                    val stale = OffsetDateTime.parse(message.getString("createdAt")).toInstant().plusSeconds(30).isBefore(Instant.now())
-                    start(payload, if (stale) "远程请求已过期" else null)
+                    val denied = runCatching {
+                        if (OffsetDateTime.parse(message.getString("createdAt")).toInstant().plusSeconds(30).isBefore(Instant.now())) "远程请求已过期" else null
+                    }.getOrElse { it.message ?: "远程请求时间格式无效" }
+                    start(payload, denied)
                 }
-                "stop" -> if (activeRun == payload.getString("runId")) stop()
+                "stop" -> {
+                    val runId = payload.getString("runId")
+                    if (activeRun == runId) stop() else reportStoppedIfNotRunning(runId)
+                }
             }
             store.put(Record("command:$id", "1"))
         }
@@ -492,6 +497,28 @@ class Repository(private val context: Context) {
     fun stop() {
         stopRequested.set(true)
         scope.launch { runCatching { maa.stop() } }
+    }
+
+    private suspend fun reportStoppedIfNotRunning(runId: String) {
+        val shouldRecord = runLock.withLock {
+            if (activeRun == runId) {
+                stop()
+                return@withLock false
+            }
+            if (store.get("run:$runId") != null) {
+                return@withLock false
+            }
+            val stub = JSONObject().put("id", runId).put("items", JSONArray())
+                .put("owner", credentials?.optString("deviceId").orEmpty())
+                .put("events", JSONArray()).put("status", "queued").put("synced", 0)
+            store.put(Record("run:$runId", stub.toString()))
+            true
+        }
+        if (shouldRecord) {
+            record(runId, "stopped", 0, 0, "设备未在执行此任务，已确认停止")
+        } else {
+            scope.launch { sync() }
+        }
     }
 
     private suspend fun record(id: String, status: String, item: Int, progress: Int, message: String) {
