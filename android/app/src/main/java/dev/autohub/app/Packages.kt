@@ -1,13 +1,9 @@
 package dev.autohub.app
 
 import android.content.Context
-import android.util.Base64
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
-import java.security.KeyFactory
-import java.security.Signature
-import java.security.spec.X509EncodedKeySpec
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
@@ -75,9 +71,7 @@ class Packages(context: Context) {
     fun install(id: String, version: String, stream: InputStream, signature: String): JSONObject {
         val destination = archive(id, version)
         check(BuildConfig.PLUGIN_PUBLIC_KEY.isNotBlank()) { "APK 未配置插件签名公钥" }
-        val key = KeyFactory.getInstance("Ed25519").generatePublic(X509EncodedKeySpec(Base64.decode(BuildConfig.PLUGIN_PUBLIC_KEY, Base64.DEFAULT)))
-        val verifier = Signature.getInstance("Ed25519")
-        verifier.initVerify(key)
+        val verifier = Ed25519Verifier(BuildConfig.PLUGIN_PUBLIC_KEY, signature)
         val staging = java.nio.file.Files.createTempDirectory(root.toPath(), "staging-").toFile()
         try {
             val temporary = File(staging, "archive.zip")
@@ -94,7 +88,7 @@ class Packages(context: Context) {
                 }
                 require(size > 0) { "插件包为空" }
             }
-            check(verifier.verify(Base64.decode(signature, Base64.DEFAULT))) { "插件签名无效" }
+            check(verifier.verify()) { "插件签名无效" }
             val contents = File(staging, "contents").apply { mkdir() }
             temporary.inputStream().use { unpack(it, contents) }
             val manifest = JSONObject(File(contents, "plugin.json").readText())
