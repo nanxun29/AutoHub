@@ -7,10 +7,20 @@ import java.util.Locale
 
 internal const val NODE_LABELS_PREFIX = "AutoHub-Node-Labels/1\n"
 
+internal fun isInternalNode(id: String): Boolean = id.startsWith("__autohub_")
+
+internal fun filterDiagnosticCandidates(
+    candidates: List<String>,
+    listenerIds: Set<String>,
+    loopHeads: Set<String>,
+): List<String> = candidates.filter { !isInternalNode(it) && it !in listenerIds && it !in loopHeads }
+
 internal class PipelineDiagnostics(private val report: (String) -> Unit) {
     private val nodes = mutableMapOf<String, JSONObject>()
     private val labels = mutableMapOf<String, String>()
     private val loopStages = mutableMapOf<String, Pair<String, String>>()
+    private val loopHeads = mutableSetOf<String>()
+    private val listenerIds = mutableSetOf<String>()
     private val rounds = mutableMapOf<String, Int>()
     private var wait = ""
     private var hit = false
@@ -29,7 +39,12 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
             names.forEach { name -> pipeline.optJSONObject(name)?.let { nodes[name] = it } }
             names.forEach { name ->
                 val head = pipeline.optJSONObject(name) ?: return@forEach
-                val loop = head.optJSONObject("attach")?.optJSONObject("autohubLoop") ?: return@forEach
+                val attach = head.optJSONObject("attach")
+                if (attach?.optJSONObject("autohubPolicy")?.optString("mode") == "listener") {
+                    listenerIds.add(name)
+                }
+                val loop = attach?.optJSONObject("autohubLoop") ?: return@forEach
+                loopHeads.add(name)
                 val mode = loop.optString("mode")
                 references(head.opt("next")).forEach { helper ->
                     val role = helper.substringAfterLast('_')
@@ -80,54 +95,69 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
         when (event) {
             "Node.PipelineNode.Starting" -> {
                 wait = ""; hit = false
+                if (isInternal(id) || id in loopHeads) return
                 val owner = nodes[id]
                 val candidates = if (!hasAction && !branch) listOf(id) else references(owner?.opt(if (branch) "on_error" else "next"))
                 awaiting(name, candidates)
             }
             "Node.NextList.Starting" -> {
+                if (isInternal(id) || id in loopHeads) return
                 val candidates = references(details.opt("list"))
                 awaiting(name, candidates)
             }
             "Node.NextList.Succeeded" -> hit = true
             "Node.Action.Starting" -> {
                 hasAction = true
-                stage("识别命中「$name」")
-                stage("节点「$name」· 正在${action(id)}")
+                if (id in loopStages || isInternal(id) || id in loopHeads) return
+                if (id in listenerIds) {
+                    if (isDoNothing(id)) stage("全局监听命中「$name」")
+                    else stage("全局监听命中「$name」· 正在${action(id)}")
+                } else {
+                    if (isDoNothing(id)) stage("识别命中「$name」")
+                    else stage("节点「$name」· 正在${action(id)}")
+                }
             }
             "Node.Action.Succeeded" -> {
                 branch = false
                 val loop = loopStages[id]
-                if (loop == null) stage("节点「$name」· ${action(id)}成功")
-                else {
+                if (loop != null) {
                     val (head, status) = loop
                     val count = rounds[head] ?: 0
                     if (status == "round") {
                         rounds[head] = count + 1
                         stage("循环「${display(head)}」· 第 ${count + 1} 轮")
                     } else stage("循环「${display(head)}」· $status（$count 轮）")
+                } else if (!isInternal(id) && id !in loopHeads && !isDoNothing(id)) {
+                    val prefix = if (id in listenerIds) "全局监听" else "节点"
+                    stage("$prefix「$name」· ${action(id)}成功")
                 }
             }
             "Node.Action.Failed" -> {
                 branch = true
                 val detail = controllerError()?.let { " · $it" }.orEmpty()
-                stage("节点「$name」· ${action(id)}失败$detail")
+                val prefix = if (id in listenerIds) "全局监听" else "节点"
+                stage("$prefix「$name」· ${action(id)}失败$detail")
             }
             "Node.PipelineNode.Failed" -> {
                 if (!hit) {
-                    val spent = if (wait.isEmpty()) name else wait
-                    stage("识别超时或未命中「$spent」")
+                    if (!isInternal(id) && id !in loopHeads) {
+                        val spent = if (wait.isEmpty()) name else wait
+                        stage("识别超时或未命中「$spent」")
+                    }
                     branch = true
                 }
             }
         }
     }
 
+    private fun isInternal(id: String) = isInternalNode(id)
+
+    private fun isDoNothing(id: String) = type(nodes[id], "action").let { it.isBlank() || it.equals("DoNothing", true) }
+
     private fun awaiting(owner: String, candidates: List<String>) {
-        if (candidates.isEmpty()) {
-            stage(if (branch) "节点「$owner」· 等待异常分支" else "节点「$owner」· 等待后继识别")
-            return
-        }
-        val destination = candidates.take(6).joinToString("、") { id ->
+        val visible = filterDiagnosticCandidates(candidates, listenerIds, loopHeads)
+        if (visible.isEmpty()) return
+        val destination = visible.take(6).joinToString("、") { id ->
             val recognition = type(nodes[id], "recognition")
             val label = display(id)
             if (recognition == "OCR") "$label（OCR）" else label

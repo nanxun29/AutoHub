@@ -18,6 +18,7 @@ import { Alert, App, Button, Card, Dropdown, Empty, Flex, Form, Image, Input, In
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
 import DevicePreview from './DevicePreview';
+import { compactRunEvents } from './runLogs';
 import { api, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
@@ -718,6 +719,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [logs, setLogs] = useState<RunEvent[]>([]);
   const [debugTask, setDebugTask] = useState<string>();
   const [debugRun, setDebugRun] = useState<Run>();
+  const [rawDebugLogs, setRawDebugLogs] = useState(false);
   useEffect(() => {
     if (!debugRun) return;
     let closed = false;
@@ -1485,12 +1487,26 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         })}>{ended ? '关闭控制台' : '停止调试'}</Button>
       </div>
       <div role="log" className="debug-log">
-        <Flex justify="space-between"><strong>执行记录</strong>
-          <Button size="small" disabled={!devices.some(d => d.id === debugRun.deviceId)}
-            onClick={() => setViewDevice(devices.find(d => d.id === debugRun.deviceId))}>实机画面</Button>
+        <Flex justify="space-between" align="center"><strong>执行记录</strong>
+          <Space size={4}>
+            <Button size="small" type="link" onClick={() => setRawDebugLogs((v) => !v)}>{rawDebugLogs ? '精简' : '原始'}</Button>
+            <Button size="small" disabled={!devices.some(d => d.id === debugRun.deviceId)}
+              onClick={() => setViewDevice(devices.find(d => d.id === debugRun.deviceId))}>实机画面</Button>
+          </Space>
         </Flex>
         {!logs.length && <p>等待设备上报调试状态…</p>}
-        {[...logs].reverse().map(event => <div key={event.sequence}><time>{displayTime(event.createdAt)}</time> {event.message}</div>)}
+        {rawDebugLogs
+          ? [...logs].reverse().map(event => <div key={event.sequence}><time>{displayTime(event.createdAt)}</time> {event.message}</div>)
+          : [...compactRunEvents(logs)].reverse().map(entry => entry.kind === 'loop'
+            ? <details key={entry.key}>
+                <summary style={{ cursor: 'pointer' }}>
+                  <time>{displayTime(entry.endAt)}</time> 循环「{entry.name}」· {entry.summary ? `${entry.summary}（${entry.rounds} 轮）` : `已执行 ${entry.rounds} 轮`}（{entry.events.length} 条{entry.highlights.length ? `，关键 ${entry.highlights.length}` : ''}）
+                </summary>
+                <div style={{ paddingLeft: 14 }}>
+                  {[...entry.events].reverse().map(ev => <div key={ev.sequence}><time>{displayTime(ev.createdAt)}</time> {ev.message}</div>)}
+                </div>
+              </details>
+            : <div key={entry.key}><time>{displayTime(entry.event.createdAt)}</time> {entry.event.message}{entry.count > 1 ? ` ×${entry.count}` : ''}</div>)}
       </div>
     </section>}
   </Flex>;

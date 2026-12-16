@@ -12,6 +12,7 @@ import { APIError, active, api, displayTime, json, online, statusLabel, type Dev
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
+import { compactRunEvents } from './runLogs';
 
 const routes = [
   { path: '/', name: '运行总览', icon: <DashboardOutlined /> },
@@ -182,6 +183,7 @@ function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device:
 
 function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events: RunEvent[]; device?: Device; stop: (force?: boolean) => void; showPreview: () => void }) {
   const [now, setNow] = useState(Date.now);
+  const [rawLogs, setRawLogs] = useState(false);
   const pending = active(run);
   useEffect(() => {
     if (!pending) return;
@@ -217,8 +219,37 @@ function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events
     </Space>
     <Typography.Title level={5}>执行顺序</Typography.Title>
     <ol>{run.items.map((item, i) => <li key={i}>{item.name} · {item.pluginId} {item.version}</li>)}</ol>
-    <Typography.Title level={5}>运行日志</Typography.Title>
-    <div role="log"><Timeline items={events.map((event) => ({ content: `${displayTime(event.createdAt)} · ${event.message}` }))} /></div>
+    <Flex align="center" justify="space-between">
+      <Typography.Title level={5} style={{ margin: 0 }}>运行日志</Typography.Title>
+      <Button size="small" type="link" onClick={() => setRawLogs((v) => !v)}>{rawLogs ? '切换精简折叠' : '查看原始日志'}</Button>
+    </Flex>
+    <div role="log"><Timeline items={rawLogs
+      ? events.map((event) => ({ content: `${displayTime(event.createdAt)} · ${event.message}` }))
+      : compactRunEvents(events).map((entry) => entry.kind === 'loop'
+        ? {
+          content: (
+            <details>
+              <summary style={{ cursor: 'pointer' }}>
+                <Space size={6} wrap>
+                  <span>{displayTime(entry.endAt)} · 循环「{entry.name}」· {entry.summary ? `${entry.summary}（${entry.rounds} 轮）` : `已执行 ${entry.rounds} 轮`}</span>
+                  <Tag>{entry.events.length} 条</Tag>
+                  {entry.highlights.length > 0 && <Tag color="orange">关键 {entry.highlights.length}</Tag>}
+                </Space>
+              </summary>
+              <div style={{ paddingLeft: 12, marginTop: 6, fontSize: 12, lineHeight: 1.7 }}>
+                {entry.events.map((ev) => <div key={ev.sequence}>{displayTime(ev.createdAt)} · {ev.message}</div>)}
+              </div>
+            </details>
+          ),
+        }
+        : {
+          content: (
+            <Space size={6} wrap>
+              <span>{displayTime(entry.event.createdAt)} · {entry.event.message}</span>
+              {entry.count > 1 && <Tag>×{entry.count}</Tag>}
+            </Space>
+          ),
+        })} /></div>
   </Flex>;
 }
 
