@@ -156,14 +156,25 @@ internal class WidgetTreeSession : Closeable {
         val root = activeAppRoot(service)
         try {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            val target = focused ?: findFirstEditable(root) ?: return false
+            val editable = if (focused != null && focused.isEditable) null else findFirstEditable(root)
             try {
                 val args = Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
                 }
-                return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (focused != null && focused.isEditable && focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    return true
+                }
+                if (editable != null && editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    return true
+                }
+                if (setSystemClipboard(text)) {
+                    if (focused != null && focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return true
+                    if (editable != null && editable.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return true
+                }
+                return false
             } finally {
-                if (target !== root) target.recycle()
+                if (focused != null && focused !== root) focused.recycle()
+                if (editable != null && editable !== root && editable !== focused) editable.recycle()
             }
         } finally {
             root.recycle()
@@ -231,6 +242,41 @@ internal class WidgetTreeSession : Closeable {
             released = true
         }
     }
+}
+
+internal fun setSystemClipboard(text: String): Boolean {
+    return runCatching {
+        val sm = Class.forName("android.os.ServiceManager")
+        val binder = sm.getMethod("getService", String::class.java).invoke(null, "clipboard") as? android.os.IBinder ?: return false
+        val stub = Class.forName("android.content.IClipboard\$Stub")
+        val service = stub.getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder) ?: return false
+        val clip = android.content.ClipData.newPlainText("autohub", text)
+        val uid = Process.myUid()
+        val pkgs = if (uid == 0) listOf("root", "android", "com.android.shell") else listOf("com.android.shell", "dev.autohub.app")
+        val methods = service.javaClass.methods.filter { it.name == "setPrimaryClip" }
+        for (pkg in pkgs) {
+            for (method in methods) {
+                val params = method.parameterTypes
+                val args: Array<Any?> = when {
+                    params.size == 3 && params[0] == android.content.ClipData::class.java && params[1] == String::class.java && params[2] == Int::class.javaPrimitiveType ->
+                        arrayOf(clip, pkg, 0)
+                    params.size == 4 && params[0] == android.content.ClipData::class.java && params[1] == String::class.java && params[2] == String::class.java && params[3] == Int::class.javaPrimitiveType ->
+                        arrayOf(clip, pkg, null, 0)
+                    params.size == 5 && params[0] == android.content.ClipData::class.java && params[1] == String::class.java && params[2] == String::class.java && params[3] == Int::class.javaPrimitiveType && params[4] == Int::class.javaPrimitiveType ->
+                        arrayOf(clip, pkg, null, 0, 0)
+                    params.size == 2 && params[0] == android.content.ClipData::class.java && params[1] == String::class.java ->
+                        arrayOf(clip, pkg)
+                    else -> continue
+                }
+                val ok = runCatching {
+                    method.invoke(service, *args)
+                    true
+                }.getOrDefault(false)
+                if (ok) return true
+            }
+        }
+        false
+    }.getOrDefault(false)
 }
 
 internal fun setFocusedInputText(text: String): Boolean = runCatching {
@@ -423,6 +469,11 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
     private fun issue(node: String, message: String) {
         if (issues.put(node, message) != message) report("控件识别「$node」· $message")
     }
+
+    fun setFocusedText(text: String): Boolean = runCatching {
+        if (session.released) session = WidgetTreeSession()
+        session.query(5) { it.setFocusedText(text) }
+    }.getOrDefault(false)
 
     override fun close() = session.close()
 }

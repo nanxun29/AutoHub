@@ -122,6 +122,7 @@ class MaaService : IMaaService.Stub() {
             val usesWidgets = File(root, WIDGET_MARKER).isFile
             val local = ShellController(maa, root, diagnostics::stage, usesWidgets)
             val widget = if (usesWidgets) WidgetRecognition(maa, local, { synchronized(handles) { stopped } }, diagnostics::stage) else null
+            local.textSetter = widget?.let { w -> { text -> w.setFocusedText(text) } }
             val adaptive = AdaptiveCoordinates(maa, local, diagnostics::stage)
             val policies = RecognitionPolicies(maa, diagnostics::stage)
             val loopScreen = LoopScreen(maa, root, adaptive, { synchronized(handles) { stopped } }, diagnostics::stage)

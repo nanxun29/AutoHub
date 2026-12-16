@@ -67,6 +67,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     @Volatile var widgetGeometry: ScreenGeometry? = null
         private set
     @Volatile var reuseNextScreen: Boolean = false
+    @Volatile var textSetter: ((String) -> Boolean)? = null
     private var lastPng: ByteArray? = null
     private var lastFrame: CoordinateFrame? = null
     private var lastWidgetGeometry: ScreenGeometry? = null
@@ -121,7 +122,13 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         touchUp = ShellControllerCallbacks.Code { id, _ -> perform("触摸抬起") { up(id) } }
         clickKey = ShellControllerCallbacks.Code { code, _ -> perform("按键") { key(code, true); key(code, false) } }
         inputText = ShellControllerCallbacks.Text { text, _ -> perform("输入文本") {
-            if (setFocusedInputText(text)) return@perform
+            if ((textSetter ?: ::setFocusedInputText)(text)) return@perform
+            if (setSystemClipboard(text)) {
+                key(KeyEvent.KEYCODE_PASTE, true)
+                key(KeyEvent.KEYCODE_PASTE, false)
+                SystemClock.sleep(100)
+                return@perform
+            }
             val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())
             checkNotNull(events) { "无法向当前输入框输入文本（含中文或非 ASCII 字符时请先聚焦输入框）" }.forEach { send(it) }
         } }
