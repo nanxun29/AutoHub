@@ -25,6 +25,7 @@ type RecognitionOptions struct {
 	BoxIndex          *int                   `json:"boxIndex,omitempty"`
 	WidgetSelector    *WidgetSelector        `json:"widgetSelector,omitempty"`
 	CustomRecognition string                 `json:"customRecognition,omitempty"`
+	ReuseScreen       bool                   `json:"reuseScreen,omitempty"`
 }
 
 type RecognitionCondition struct {
@@ -313,7 +314,7 @@ func validateRecognitionReferences(nodes map[string]WorkflowNode) error {
 			return nil
 		}
 		if colors[id] == 1 {
-			return badRequest(fmt.Sprintf("节点「%s」存在循环识别引用", id))
+			return nodeInvalid(nodes[id], "存在循环识别引用")
 		}
 		node, exists := nodes[id]
 		if !exists {
@@ -327,7 +328,7 @@ func validateRecognitionReferences(nodes map[string]WorkflowNode) error {
 			}
 		})
 		if err != nil {
-			return badRequest(fmt.Sprintf("节点「%s」：%s", id, err))
+			return nodeInvalid(node, err.Error())
 		}
 		colors[id] = 2
 		return nil

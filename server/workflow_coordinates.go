@@ -108,7 +108,7 @@ func validateCoordinateAnchors(nodes map[string]WorkflowNode, current WorkflowNo
 		}
 		anchor, exists := nodes[position.Anchor]
 		if !exists || anchor.Recognition == "DirectHit" || anchor.Inverse {
-			return badRequest(fmt.Sprintf("节点「%s」的 %s 须引用能返回识别框的节点", current.ID, key))
+			return nodeInvalid(current, fmt.Sprintf("%s 须引用能返回识别框的节点", key))
 		}
 		pending := []string{anchor.ID}
 		seen := make(map[string]bool)
@@ -122,7 +122,7 @@ func validateCoordinateAnchors(nodes map[string]WorkflowNode, current WorkflowNo
 			pending = append(pending, nodes[id].outgoing()...)
 		}
 		if !seen[current.ID] {
-			return badRequest(fmt.Sprintf("节点「%s」的 %s 须引用当前或上游节点", current.ID, key))
+			return nodeInvalid(current, fmt.Sprintf("%s 须引用当前或上游节点", key))
 		}
 	}
 	return nil

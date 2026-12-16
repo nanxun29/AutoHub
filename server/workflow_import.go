@@ -256,6 +256,22 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		if parseErr != nil {
 			return node, parseErr
 		}
+		if flag, ok := attach["autohubDisabled"]; ok {
+			var dis bool
+			if json.Unmarshal(flag, &dis) != nil {
+				return node, fmt.Errorf("禁用标记无效")
+			}
+			node.Disabled = dis
+			delete(attach, "autohubDisabled")
+		}
+		if flag, ok := attach["autohubReuse"]; ok {
+			var reuse bool
+			if json.Unmarshal(flag, &reuse) != nil {
+				return node, fmt.Errorf("画面复用标记无效")
+			}
+			node.ReuseScreen = reuse
+			delete(attach, "autohubReuse")
+		}
 		if flag, ok := attach["autohubPolicy"]; ok {
 			fields, e := workflowObject(flag)
 			if e != nil || workflowFields(fields, "mode", "miss", "onMiss", "attempts", "intervalMs", "timeoutMs", "maxHits", "cooldownMs", "cases") != nil || json.Unmarshal(flag, &node.Policy) != nil || node.Policy == nil {
@@ -279,6 +295,15 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 	switch node.Action {
 	case "DoNothing", "":
 		node.Action = "DoNothing"
+		if rawDelay, hasDelay := fields["post_delay"]; hasDelay {
+			var ms int
+			if json.Unmarshal(rawDelay, &ms) != nil || ms < 0 {
+				return node, fmt.Errorf("post_delay 无效")
+			}
+			node.Action = "Sleep"
+			node.Duration = &ms
+			allowed = append(allowed, "post_delay")
+		}
 	case "Click":
 		allowed = append(allowed, "target")
 	case "LongPress":
@@ -296,11 +321,24 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || name != interactiveActionName && name != appTestAction && name != installAction {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
-		if name == appTestAction || name == installAction {
+		if name == sleepAction {
+			var sp struct {
+				MinMs int `json:"minMs"`
+				MaxMs int `json:"maxMs"`
+			}
+			if err := read("custom_action_param", &sp); err != nil {
+				return node, fmt.Errorf("等待参数无效")
+			}
+			node.Action = "Sleep"
+			node.Duration = &sp.MinMs
+			if sp.MaxMs > sp.MinMs {
+				node.DurationMax = &sp.MaxMs
+			}
+		} else if name == appTestAction || name == installAction {
 			var params appTestParams
 			obj, err := workflowObject(fields["custom_action_param"])
 			if err != nil || workflowFields(obj, "operation", "package", "install") != nil || read("custom_action_param", &params) != nil || !params.valid(incomplete) {

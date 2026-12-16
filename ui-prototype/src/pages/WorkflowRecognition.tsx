@@ -38,6 +38,7 @@ export type RecognitionSpec = {
   boxIndex?: number;
   customRecognition?: string;
   widgetSelector?: WidgetSelector;
+  reuseScreen?: boolean;
 };
 type Condition = { node?: string; alias?: string; inline?: RecognitionSpec };
 type Option = { value: string; label: string };
@@ -268,6 +269,14 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
         />
       )}
     </>}
+    {(type === 'OCR' || type === 'AndroidWidget' || type === 'TemplateMatch' || type === 'ColorMatch') && !loopCondition && !listener && (
+      <Field label="复用上一步画面与识别">
+        <Switch aria-label="复用上一步画面与识别" checked={!!spec.reuseScreen} onChange={(v) => update({ reuseScreen: v || undefined })} />
+        <Typography.Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+          同页连续点击多个按钮时开启，跳过重复截屏与控件树抓取（上一步会切换页面时请勿开启）。
+        </Typography.Text>
+      </Field>
+    )}
     {kind && <>
       <Field label="ONNX 模型"><Select aria-label="ONNX 模型" placeholder="在资源面板上传模型" value={spec.model}
         options={models.filter((model) => model.kind === kind).map(({ name }) => ({ value: name, label: name }))}

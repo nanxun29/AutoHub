@@ -469,29 +469,41 @@ class Repository(private val context: Context) {
                 check(!stopRequested.get()) { "用户停止执行" }
                 current = index + 1
                 val name = item.getString("name")
-                val archive = packages.archive(item.getString("pluginId"), item.getString("version"))
-                check(archive.isFile) { "所需插件版本未安装：$name" }
+                val draftPkgId = item.optString("draftPackageId")
+                var tempArchive: File? = null
+                val archive = if (draftPkgId.isNotEmpty()) {
+                    record(id, "running", current, progress, "正在下载草稿调试包：$name")
+                    downloadDraftDebugPackage(draftPkgId, item.optString("draftSignature")).also { tempArchive = it }
+                } else {
+                    packages.archive(item.getString("pluginId"), item.getString("version")).also {
+                        check(it.isFile) { "所需插件版本未安装：$name" }
+                    }
+                }
                 val count = item.getJSONObject("configuration").getInt("count")
                 require(count in 1..5) { "执行次数无效" }
-                repeat(count) { repetition ->
-                    check(!stopRequested.get()) { "用户停止执行" }
-                    record(id, "running", current, progress, "开始 $name（${repetition+1}/$count）")
-                    coroutineScope {
-                        val reports = Channel<String>(Channel.UNLIMITED)
-                        val itemIndex = current
-                        val itemProgress = progress
-                        val persist = launch {
-                            for (message in reports) record(id, "running", itemIndex, itemProgress, message)
-                        }
-                        try {
-                            debugBar.start(id, debug, breakpoints)
-                            maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, if (debug) node else "")) { reports.trySend(it) }
-                        } finally {
-                            debugBar.finish()
-                            reports.close()
-                            persist.join()
+                try {
+                    repeat(count) { repetition ->
+                        check(!stopRequested.get()) { "用户停止执行" }
+                        record(id, "running", current, progress, "开始 $name（${repetition+1}/$count）")
+                        coroutineScope {
+                            val reports = Channel<String>(Channel.UNLIMITED)
+                            val itemIndex = current
+                            val itemProgress = progress
+                            val persist = launch {
+                                for (message in reports) record(id, "running", itemIndex, itemProgress, message)
+                            }
+                            try {
+                                debugBar.start(id, debug, breakpoints)
+                                maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, if (debug) node else "")) { reports.trySend(it) }
+                            } finally {
+                                debugBar.finish()
+                                reports.close()
+                                persist.join()
+                            }
                         }
                     }
+                } finally {
+                    tempArchive?.delete()
                 }
                 check(!stopRequested.get()) { "用户停止执行" }
                 progress = current * 100 / items.size
@@ -509,9 +521,60 @@ class Repository(private val context: Context) {
                 last.isBlank() || reason.startsWith(last) -> reason
                 else -> "$last · $reason"
             }
+            if (!stopped && connected.value) {
+                runCatching { uploadFailureImage(id) }
+            }
             record(id, if (stopped) "stopped" else "failed", current, progress, message)
         } finally {
             runLock.withLock { if (activeRun == id) activeRun = null }
+        }
+    }
+
+    private fun downloadDraftDebugPackage(draftId: String, signature: String): File {
+        check(BuildConfig.PLUGIN_PUBLIC_KEY.isNotBlank()) { "APK 未配置插件签名公钥" }
+        val file = File.createTempFile("autohub-draft-", ".zip", context.cacheDir)
+        try {
+            client.newCall(deviceRequest("/debug-packages/$draftId").build()).execute().use { response ->
+                check(response.isSuccessful) { "下载草稿调试包失败（HTTP ${response.code}）" }
+                val sig = signature.ifBlank { response.header("X-AutoHub-Signature").orEmpty() }
+                val verifier = Ed25519Verifier(BuildConfig.PLUGIN_PUBLIC_KEY, sig)
+                val body = checkNotNull(response.body) { "草稿调试包为空" }
+                body.byteStream().use { input ->
+                    file.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0
+                        while (true) {
+                            val count = input.read(buf)
+                            if (count < 0) break
+                            total += count
+                            require(total <= ARCHIVE_LIMIT) { "草稿调试包超过 64 MiB" }
+                            verifier.update(buf, 0, count)
+                            out.write(buf, 0, count)
+                        }
+                        require(total > 0) { "草稿调试包为空" }
+                    }
+                }
+                check(verifier.verify()) { "草稿调试包签名无效" }
+            }
+            return file
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    private suspend fun uploadFailureImage(runId: String) {
+        val file = File.createTempFile("autohub-fail-", ".jpg", context.cacheDir)
+        try {
+            maa.preview(file)
+            if (file.length() in 1..(256 * 1024)) {
+                val request = deviceRequest("/runs/$runId/failure-image")
+                    .put(file.asRequestBody("image/jpeg".toMediaType()))
+                    .build()
+                client.newCall(request).execute().close()
+            }
+        } finally {
+            file.delete()
         }
     }
 

@@ -239,6 +239,8 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
     private val stopped: () -> Boolean, private val report: (String) -> Unit) : Closeable {
     private var session = WidgetTreeSession()
     private val issues = mutableMapOf<String, String>()
+    @Volatile var reuseNodes: Set<String> = emptySet()
+    private var lastTree: WidgetTree? = null
 
     fun register(resource: Pointer) {
         for (name in listOf(WIDGET_RECOGNITION, "AutoHubAndroidWidgetV2"))
@@ -315,7 +317,8 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
             check(xpath.isNotBlank() || validWidgetSelector(selector)) { "请指定资源 ID、文本、内容描述或包名与类名组合" }
             val geometry = checkNotNull(local.widgetGeometry) { "无法取得当前任务截图的屏幕方向" }
             if (session.released) session = WidgetTreeSession()
-            val tree = session.query(7, WidgetTreeSession::read)
+            val cached = if (id in reuseNodes) lastTree?.takeIf { it.geometry == geometry } else null
+            val tree = cached ?: session.query(7, WidgetTreeSession::read).also { lastTree = it }
             check(geometry == tree.geometry) { "任务截图的方向或尺寸已变化" }
             val frame = CoordinateFrame(maa.MaaImageBufferWidth(image), maa.MaaImageBufferHeight(image))
             check(frame.width > 0 && frame.height > 0) { "任务截图尺寸无效" }

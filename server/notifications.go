@@ -197,6 +197,105 @@ func (s *server) deleteReceiver(c *gin.Context) {
 	c.Status(204)
 }
 
+func (s *server) testReceiver(c *gin.Context) {
+	noStore(c)
+	id := c.Param("receiver")
+	var r notificationReceiver
+	if report(c, s.receiverDB().First(&r, "id = ?", id).Error) {
+		return
+	}
+	switch r.Transport {
+	case "clawbot":
+		sess, err := s.loadClawbotSession(r.ID)
+		if err != nil {
+			internal(c, err)
+			return
+		}
+		if sess == nil || sess.BotToken == "" {
+			fail(c, 409, "尚未扫码绑定微信 ClawBot")
+			return
+		}
+		if sess.ContextToken == "" {
+			fail(c, 409, "尚未激活会话，请先在微信中向机器人发送任意一条消息")
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+		defer cancel()
+		if err := s.ensureClawbotManager().sendText(ctx, *sess, "【AutoHub 测试通知】微信 ClawBot 通道连接正常。"); err != nil {
+			s.setClawbotError(r.ID, err.Error())
+			fail(c, 502, err.Error())
+			return
+		}
+		if sess.LastError != "" {
+			s.setClawbotError(r.ID, "")
+		}
+		c.JSON(200, gin.H{"ok": true, "message": "测试消息已发送到微信"})
+	case "websocket":
+		s.interactive.Lock()
+		conn := s.interactive.receiverClients[r.ID]
+		s.interactive.Unlock()
+		if conn == nil {
+			fail(c, 409, "WebSocket 接收端当前未连接")
+			return
+		}
+		event := notificationEvent{
+			ID:      randomID(),
+			Type:    "test",
+			Prompt:  "AutoHub WebSocket 测试通知",
+			Expires: time.Now().Add(time.Minute),
+			Mode:    "notify",
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		if err := conn.WriteJSON(event); err != nil {
+			fail(c, 502, "推送测试消息失败，连接可能已断开")
+			return
+		}
+		c.JSON(200, gin.H{"ok": true, "message": "测试消息已推送到 WebSocket 接收端"})
+	case "webhook":
+		u, err := validateWebhookURL(r.URL)
+		if err != nil {
+			fail(c, 400, "Webhook URL 无效")
+			return
+		}
+		event := notificationEvent{
+			ID:      randomID(),
+			Type:    "test",
+			Prompt:  "AutoHub Webhook 测试通知",
+			Expires: time.Now().Add(time.Minute),
+			Mode:    "notify",
+		}
+		raw, _ := json.Marshal(event)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(raw))
+		if err != nil {
+			fail(c, 400, "无法构造 Webhook 请求")
+			return
+		}
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		secret, _ := hex.DecodeString(s.hmacCredential(r))
+		mac := hmac.New(sha256.New, secret)
+		_, _ = mac.Write([]byte(ts + "\n"))
+		_, _ = mac.Write(raw)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-AutoHub-Timestamp", ts)
+		req.Header.Set("X-AutoHub-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		resp, err := webhookClient(u).Do(req)
+		if err != nil {
+			fail(c, 502, "Webhook 请求失败："+err.Error())
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			fail(c, 502, fmt.Sprintf("Webhook 返回 HTTP %d", resp.StatusCode))
+			return
+		}
+		c.JSON(200, gin.H{"ok": true, "message": fmt.Sprintf("Webhook 响应正常（HTTP %d）", resp.StatusCode)})
+	default:
+		fail(c, 400, "不支持的通知方式")
+	}
+}
+
 type notificationEvent struct {
 	ID       string    `json:"eventId"`
 	Type     string    `json:"type"`

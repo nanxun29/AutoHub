@@ -1,0 +1,80 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNodeInvalidIncludesLabelAndNodeID(t *testing.T) {
+	node := WorkflowNode{
+		ID:          "step_9202c264-2674-466f-81bc-9396477a879a",
+		Label:       "登录检查",
+		Recognition: "OCR",
+		Action:      "DoNothing",
+		Policy:      &RecognitionPolicy{Mode: "condition", Miss: "branch"},
+	}
+	graph := Workflow{
+		Manifest: Manifest{ID: "demo", Name: "demo", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主任务", Entry: node.ID}}},
+		Nodes:    []WorkflowNode{node},
+	}
+	_, err := compileWorkflow(graph, nil)
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	var ne nodeError
+	if !errors.As(err, &ne) || ne.nodeID != node.ID {
+		t.Fatalf("expected nodeError with nodeID %q, got %#v", node.ID, err)
+	}
+	if !strings.Contains(err.Error(), "登录检查") {
+		t.Fatalf("expected human label in error, got %q", err.Error())
+	}
+}
+
+func TestSleepDisabledAndReuseCompileAndRoundTrip(t *testing.T) {
+	d := 1500
+	dMax := 3000
+	graph := Workflow{
+		Manifest: Manifest{ID: "ux", Name: "UX", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主任务", Entry: "WaitFixed"}}},
+		Nodes: []WorkflowNode{
+			{ID: "WaitFixed", Label: "等待1.5秒", Recognition: "DirectHit", Action: "Sleep", Duration: &d, Next: "WaitRand"},
+			{ID: "WaitRand", Label: "随机等待", Recognition: "DirectHit", Action: "Sleep", Duration: &d, DurationMax: &dMax, Next: "Skipped"},
+			{ID: "Skipped", Label: "临时跳过", Recognition: "OCR", Action: "Click", Disabled: true, Next: "ReuseStep"},
+			{ID: "ReuseStep", Label: "复用点击", Recognition: "OCR", Action: "Click", RecognitionOptions: RecognitionOptions{Expected: []any{"确定"}, ReuseScreen: true}},
+		},
+	}
+	pipeline, err := compileWorkflow(graph, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pipeline["WaitFixed"]["action"] != "DoNothing" || pipeline["WaitFixed"]["post_delay"] != 1500 {
+		t.Fatalf("unexpected fixed sleep: %#v", pipeline["WaitFixed"])
+	}
+	if pipeline["WaitRand"]["action"] != "Custom" || pipeline["WaitRand"]["custom_action"] != sleepAction {
+		t.Fatalf("unexpected random sleep: %#v", pipeline["WaitRand"])
+	}
+	if pipeline["Skipped"]["recognition"] != "DirectHit" || pipeline["Skipped"]["action"] != "DoNothing" {
+		t.Fatalf("unexpected disabled node: %#v", pipeline["Skipped"])
+	}
+	attach, _ := pipeline["ReuseStep"]["attach"].(map[string]any)
+	if attach["autohubReuse"] != true {
+		t.Fatalf("expected autohubReuse on ReuseStep: %#v", pipeline["ReuseStep"])
+	}
+}
+
+func TestComputeNextScheduleRun(t *testing.T) {
+	now := time.Date(2026, 12, 16, 7, 30, 0, 0, time.Local) // Wednesday (3)
+	next := computeNextScheduleRun("08:00", []int{3}, 0, now)
+	if next == nil || next.Hour() != 8 || next.Minute() != 0 || next.Day() != 16 {
+		t.Fatalf("unexpected next run: %v", next)
+	}
+	nextWeek := computeNextScheduleRun("07:00", []int{3}, 0, now)
+	if nextWeek == nil || nextWeek.Day() != 23 {
+		t.Fatalf("expected next week Wednesday, got %v", nextWeek)
+	}
+	jittered := computeNextScheduleRun("08:00", []int{3}, 10, now)
+	if jittered == nil || jittered.Before(time.Date(2026, 12, 16, 8, 0, 0, 0, time.Local)) || jittered.After(time.Date(2026, 12, 16, 8, 10, 0, 0, time.Local)) {
+		t.Fatalf("jittered run out of range: %v", jittered)
+	}
+}

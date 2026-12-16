@@ -66,6 +66,10 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
 
     @Volatile var widgetGeometry: ScreenGeometry? = null
         private set
+    @Volatile var reuseNextScreen: Boolean = false
+    private var lastPng: ByteArray? = null
+    private var lastFrame: CoordinateFrame? = null
+    private var lastWidgetGeometry: ScreenGeometry? = null
 
     val callbacks = ShellControllerCallbacks().apply {
         connect = ShellControllerCallbacks.Check { perform("初始化 Android 控制器") {
@@ -83,14 +87,25 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
             command(null, "/system/bin/am", "force-stop", name)
         } }
         screencap = ShellControllerCallbacks.Write { _, buffer -> perform("获取手机截图") {
+            val cached = if (reuseNextScreen) lastPng else null
+            if (cached != null) {
+                frame = lastFrame
+                widgetGeometry = lastWidgetGeometry
+                check(cached.isNotEmpty() && maa.MaaImageBufferSetEncoded(buffer, cached, cached.size.toLong()).toInt() != 0) { "截图解码失败" }
+                return@perform
+            }
             widgetGeometry = null
             val geometry = if (trackWidgetGeometry) runCatching { currentDisplay() }.getOrNull() else null
             val png = captureScreen(work)
-            frame = CoordinateFrame.fromPng(png)
+            val currentFrame = CoordinateFrame.fromPng(png)
+            frame = currentFrame
             if (geometry != null && geometry == runCatching { currentDisplay() }.getOrNull()) {
                 val dimensions = java.nio.ByteBuffer.wrap(png, 16, 8)
                 if (dimensions.int == geometry.width && dimensions.int == geometry.height) widgetGeometry = geometry
             }
+            lastPng = png
+            lastFrame = currentFrame
+            lastWidgetGeometry = widgetGeometry
             check(png.isNotEmpty() && maa.MaaImageBufferSetEncoded(buffer, png, png.size.toLong()).toInt() != 0) { "截图解码失败" }
         } }
         click = ShellControllerCallbacks.Point { x, y, _ -> perform("点击") { down(0, x, y, 1); up(0) } }

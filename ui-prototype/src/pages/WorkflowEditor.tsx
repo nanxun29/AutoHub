@@ -14,12 +14,12 @@ import {
   type Connection, type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Alert, App, Button, Card, Dropdown, Empty, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
+import { Alert, App, Button, Card, Dropdown, Empty, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
 import DevicePreview from './DevicePreview';
 import { compactRunEvents } from './runLogs';
-import { api, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
+import { APIError, api, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
 import { workflowEdgeTypes, type CanvasLink } from './WorkflowLink';
@@ -28,7 +28,7 @@ import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, t
 import './WorkflowEditor.css';
 import type { Receiver } from './NotificationSettings';
 
-type ActionType = 'DoNothing' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[] };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
@@ -80,6 +80,8 @@ type Step = RecognitionSpec & {
   begin?: number[];
   end?: number[];
   duration?: number;
+  durationMax?: number;
+  disabled?: boolean;
   timeout?: number;
   package?: string;
   keyCodes?: number[];
@@ -96,15 +98,19 @@ type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: 
 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
-  DoNothing: '空操作', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
+  DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
   MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码',
 };
-const keyPresets = [{ value: 4, label: '返回' }, { value: 3, label: '主页' }, { value: 66, label: '回车' }];
+const keyPresets = [
+  { value: 4, label: '返回 (4)' }, { value: 3, label: '主页 (3)' }, { value: 187, label: '多任务 (187)' },
+  { value: 66, label: '回车 (66)' }, { value: 67, label: '退格删除 (67)' }, { value: 26, label: '电源 (26)' },
+  { value: 24, label: '音量+ (24)' }, { value: 25, label: '音量- (25)' },
+];
 const optionsFor = <T extends string>(labels: Record<T, string>) =>
   (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
 const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
-  DoNothing: MinusOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
+  DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
   InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined,
 };
@@ -123,7 +129,7 @@ const appTestHints: Partial<Record<ActionType, string>> = {
 const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
-  return { action, install: undefined, intervention: action === 'WaitForOperator' || action === 'NotifyQR'
+  return { action, install: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined, intervention: action === 'WaitForOperator' || action === 'NotifyQR'
     ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined };
 }
 
@@ -290,8 +296,13 @@ const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, curre
         <Handle id="body" type="source" position={Position.Right} aria-label="循环体" isConnectable={isConnectable} />
       </div>
     </> : <>
-      <Typography.Text className="workflow-step-summary">动作 <strong>{actionLabels[step.action]}</strong>{appTestHints[step.action] && step.package && <span title={step.package}> · {step.package}</span>}</Typography.Text>
-      <Typography.Text className="workflow-step-summary">识别 <strong>{recognitionLabels[step.recognition]}</strong></Typography.Text>
+      {step.disabled && <Tag style={{ alignSelf: 'flex-start', marginBottom: 4 }}>已禁用（跳过）</Tag>}
+      <Typography.Text className="workflow-step-summary" style={step.disabled ? { opacity: 0.55, textDecoration: 'line-through' } : undefined}>
+        动作 <strong>{actionLabels[step.action]}</strong>
+        {step.action === 'Sleep' && ` ${((step.duration ?? 1000) / 1000).toFixed(step.duration && step.duration % 1000 ? 1 : 0)}${step.durationMax && step.durationMax > (step.duration ?? 1000) ? `–${(step.durationMax / 1000).toFixed(step.durationMax % 1000 ? 1 : 0)}` : ''} 秒`}
+        {appTestHints[step.action] && step.package && <span title={step.package}> · {step.package}</span>}
+      </Typography.Text>
+      {!step.disabled && <Typography.Text className="workflow-step-summary">识别 <strong>{recognitionLabels[step.recognition]}</strong></Typography.Text>}
     </>}
     {step.policy?.miss === 'branch' && <div className="workflow-step-port">未命中
       <Handle type="source" id="onMiss" position={Position.Right} aria-label="未命中" isConnectable={isConnectable} />
@@ -569,6 +580,9 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </details>}
 
     {!cases && <>
+    {!step.policy && <Field label="临时禁用（跳过此节点）">
+      <Switch aria-label="临时禁用" checked={!!step.disabled} onChange={(v) => update({ disabled: v || undefined })} />
+    </Field>}
     <details open><summary>识别配置</summary>
     <RecognitionFields uploadTemplate={uploadTemplate} spec={step} listener={listener(step)} controlled={!!step.policy} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
       models={models} nodes={references} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
@@ -581,6 +595,19 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       onChange={(action) => update({ ...actionDefaults(action),
         ...(appTestHints[action] ? { package: undefined } : {}), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
         ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined } : {}) })} /></Field>
+    {step.action === 'Sleep' && <>
+      <Field label="等待时长（毫秒）">
+        <InputNumber aria-label="等待时长" min={100} max={300000} step={500} precision={0} style={{ width: '100%' }}
+          value={step.duration ?? 1000} onChange={(duration) => update({ duration: duration ?? 1000 })} />
+        <Space wrap size={4} style={{ marginTop: 6 }}>
+          {[500, 1000, 2000, 3000, 5000].map((ms) => <Button key={ms} size="small" onClick={() => update({ duration: ms })}>{ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}</Button>)}
+        </Space>
+      </Field>
+      <Field label="随机等待上限（毫秒，可选防风控）">
+        <InputNumber aria-label="随机等待上限" placeholder="留空表示固定时长" min={step.duration ?? 100} max={300000} step={500} precision={0} style={{ width: '100%' }}
+          value={step.durationMax ?? null} onChange={(durationMax) => update({ durationMax: durationMax ?? undefined })} />
+      </Field>
+    </>}
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {step.action === 'InstallApp' && <InstallFields value={step.install} models={models} onChange={install=>update({install})}/>}
     {usesPackage(step.action) && <Field label="Android 应用包名">
@@ -718,6 +745,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [ended, setEnded] = useState('');
   const [logs, setLogs] = useState<RunEvent[]>([]);
   const [debugTask, setDebugTask] = useState<string>();
+  const [draftDebugDevice, setDraftDebugDevice] = useState<string>();
   const [debugRun, setDebugRun] = useState<Run>();
   const [rawDebugLogs, setRawDebugLogs] = useState(false);
   useEffect(() => {
@@ -741,6 +769,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [draft, setDraft] = useState<Draft | undefined>(() => id ? undefined : initialDraft());
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState('');
+  const [errorNodeId, setErrorNodeId] = useState<string>();
   const [tab, setTab] = useState<typeof sideTools[number]['key']>();
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -1024,12 +1053,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     return saved;
   }
 
+  function focusNode(nodeId: string) {
+    setMode('canvas');
+    setSelected(nodeId);
+    setSelectedEdge(undefined);
+    setGroup([]);
+    requestAnimationFrame(() => void flow.current?.fitView({ nodes: [{ id: nodeId }], duration: 300, maxZoom: 1.1, padding: 0.4 }));
+  }
+
   async function run(work: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
     setError('');
+    setErrorNodeId(undefined);
     try { await work(); }
-    catch (failure) { setError((failure as Error).message); }
+    catch (failure) {
+      setError((failure as Error).message);
+      const nodeId = failure instanceof APIError ? failure.details?.nodeId : undefined;
+      if (nodeId) {
+        setErrorNodeId(nodeId);
+        focusNode(nodeId);
+      }
+    }
     finally { setBusy(false); }
   }
 
@@ -1278,6 +1323,21 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       {unsaved && <span className="workflow-unsaved" title="未保存"><span>未保存</span></span>}
       <span style={{ flex: 1 }} />
       {mode === 'canvas' && <>
+        <Select<string>
+          showSearch
+          allowClear
+          size="small"
+          aria-label="搜索定位节点"
+          placeholder="搜索定位节点"
+          style={{ width: 170 }}
+          value={null}
+          optionFilterProp="label"
+          options={(draft?.nodes ?? []).map((n) => ({
+            value: n.id,
+            label: `${nodeName(n)}${n.expected?.length ? ` · ${n.expected.join('/')}` : ''}`,
+          }))}
+          onChange={(nodeId) => { if (nodeId) focusNode(nodeId); }}
+        />
         <Button type="text" aria-label="撤销" title="撤销 (Ctrl+Z)" icon={<UndoOutlined />} disabled={locked || !undo.current.length} onClick={() => command('undo')} />
         <Button type="text" aria-label="重做" title="重做 (Ctrl+Shift+Z)" icon={<RedoOutlined />} disabled={locked || !redo.current.length} onClick={() => command('redo')} />
         <Button type="text" aria-label={focus ? '退出专注模式' : '专注模式'} title="专注模式 (Tab)"
@@ -1304,7 +1364,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         })}><Button type="primary" disabled={locked}>发布</Button></Popconfirm>
       </Space>
     </header>
-    {error && <Alert type="error" showIcon title={error} closable onClose={() => setError('')} />}
+    {error && <Alert type="error" showIcon title={error} closable onClose={() => { setError(''); setErrorNodeId(undefined); }}
+      action={errorNodeId ? <Button size="small" onClick={() => focusNode(errorNodeId)}>定位节点</Button> : undefined} />}
     {jsonDirty && <Alert type="info" showIcon title="应用或放弃 JSON 改动后，可继续编辑画布、保存和发布。" />}
     <div className="workflow-stage" aria-busy={busy}>
       {showTools && <nav className="workflow-floating workflow-rail" aria-label="画布工具">
@@ -1443,7 +1504,23 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               <Select mode="multiple" placeholder="选择断点阶段" aria-label="断点阶段" value={breakpoints[step.id] ?? []}
                 options={['识别前', '动作前', '动作后'].map(value => ({ value, label: value }))}
                 onChange={values => setBreakpoints(prev => ({ ...prev, [step.id]: values }))} />
-              <Select placeholder="设备上的已安装任务" aria-label="调试任务" value={chosen?.id}
+              <Select placeholder="选择在线设备直接热调试当前草稿" aria-label="草稿热调试设备" value={draftDebugDevice}
+                onChange={setDraftDebugDevice} options={devices.map(d => ({ value: d.id, label: d.name }))} />
+              <Space wrap>
+                {['热调试此节点', '热调试草稿'].map((text, index) => <Button key={text} type={index === 0 ? 'primary' : 'default'}
+                  disabled={!!(debugRun && !ended) || !draftDebugDevice || (index === 0 && !!step.loop)}
+                  onClick={() => draftDebugDevice && void run(async () => {
+                    const current = dirty ? await save() : draft!;
+                    const started = await api<Run>(`/plugins/${encodeURIComponent(current.manifest.id)}/debug-run`, json('POST', {
+                      deviceId: draftDebugDevice,
+                      node: index === 0 ? step.id : undefined,
+                      breakpoints: Object.fromEntries(Object.entries(breakpoints).filter(([, phases]) => phases.length)),
+                    }));
+                    setDebugStage(''); setEnded(''); setLogs([]); setDebugRun(started);
+                  })}>{text}</Button>)}
+              </Space>
+              <Typography.Text type="secondary">草稿热调试无需发布版本号，自动保存后直接下发临时签名包试跑。</Typography.Text>
+              <Select placeholder="或选择设备上的已安装任务" aria-label="调试任务" value={chosen?.id}
                 onChange={id => { setDebugTask(id); setAppDevice(undefined); }} options={debugTasks.map(t => {
                   const device = devices.find(d => d.id === t.deviceId)!;
                   return { value: t.id, label: device.name + ' · ' + t.name + ' · ' + device.installed[id] };

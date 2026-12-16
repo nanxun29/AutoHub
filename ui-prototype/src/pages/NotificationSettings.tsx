@@ -25,6 +25,8 @@ export default function NotificationSettings() {
   const [qrStatus, setQrStatus] = useState<ClawbotQRStatus>('loading');
   const [qrError, setQrError] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [testingId, setTestingId] = useState('');
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<ReceiverInput>();
   const transport = Form.useWatch('transport', form);
@@ -108,6 +110,7 @@ export default function NotificationSettings() {
       description="流程节点通过名称选择接收端；修改名称不会改变节点绑定。使用微信 ClawBot 时无需公网 IP，扫码绑定并在微信给机器人发任意消息即可激活推送与回复。"
     />
     {error && !editing && <Alert closable type="error" title={error} onClose={() => setError('')} />}
+    {notice && <Alert closable type="success" title={notice} onClose={() => setNotice('')} />}
     <div><Button type="primary" onClick={() => open('new')}>新增接收端</Button></div>
     <Table<Receiver> rowKey="id" pagination={false} dataSource={rows} scroll={{ x: 680 }} columns={[
       { title: '名称', dataIndex: 'name' },
@@ -136,6 +139,14 @@ export default function NotificationSettings() {
       {
         title: '操作',
         render: (_, r) => <Space>
+          <Button type="link" loading={testingId === r.id} onClick={async () => {
+            setTestingId(r.id); setError(''); setNotice('');
+            try {
+              const res = await api<{ message: string }>(`/notifications/${r.id}/test`, { method: 'POST' });
+              setNotice(`${r.name}：${res.message}`);
+            } catch (e) { setError(`${r.name} 测试失败：${(e as Error).message}`); }
+            finally { setTestingId(''); void refresh(); }
+          }}>测试</Button>
           <Button type="link" onClick={() => open(r)}>编辑</Button>
           {r.transport === 'clawbot' ? <>
             <Button type="link" onClick={() => openBind(r)}>{r.status && r.status !== 'unbound' ? '重新绑定' : '扫码绑定'}</Button>

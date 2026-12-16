@@ -1,9 +1,9 @@
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
-import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Input, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Image, Input, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { ApartmentOutlined, AppstoreOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { PageContainer, ProForm, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
 import { history, Link, useLocation } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -11,6 +11,7 @@ import defaultSettings from '../../config/defaultSettings';
 import { APIError, active, api, displayTime, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
+import ScheduleSettings from './ScheduleSettings';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 import { compactRunEvents } from './runLogs';
 
@@ -19,6 +20,7 @@ const routes = [
   { path: '/devices', name: '设备管理', icon: <ApartmentOutlined /> },
   { path: '/plugins', name: '插件中心', icon: <AppstoreOutlined /> },
   { path: '/tasks', name: '任务管理', icon: <UnorderedListOutlined /> },
+  { path: '/schedules', name: '定时计划', icon: <ClockCircleOutlined /> },
   { path: '/logs', name: '执行记录', icon: <FileTextOutlined /> },
   { path: '/notifications', name: '通知接收端', icon: <ApartmentOutlined /> },
 ];
@@ -206,6 +208,11 @@ function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events
       { label: '已完成任务', children: `${completed}/${run.items.length}` },
     ]} />
     {warning && <Alert showIcon type="warning" title={warning} />}
+    {run.hasFailureImage && (
+      <Card size="small" title="失败现场截图">
+        <Image src={`/api/v1/runs/${run.id}/failure-image`} alt="失败现场截图" style={{ maxHeight: 260, objectFit: 'contain' }} />
+      </Card>
+    )}
     <Progress percent={run.progress} status={run.status === 'failed' ? 'exception' : undefined} />
     {pending && <DebugControls id={run.id} />}
     <RunInterventionNotice device={run.deviceId} runId={run.id} />
@@ -268,6 +275,8 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   const [selected, select] = useState<string[]>([]);
   const [detail, setDetail] = useState<Detail>();
   const [preview, setPreview] = useState<Device>();
+  const [logDevice, setLogDevice] = useState<string>();
+  const [logStatus, setLogStatus] = useState<string>();
   const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [debug, setDebug] = useState(false);
@@ -438,7 +447,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
       <Button key="create" type="primary" onClick={() => history.push(editorPath())}>在线新建</Button>,
     ] : undefined}>
       <Flex vertical gap="middle">
-        {page.path !== '/' && page.path !== '/notifications' && <Flex wrap align="center" justify="space-between" gap={10}>
+        {page.path !== '/' && page.path !== '/notifications' && page.path !== '/schedules' && <Flex wrap align="center" justify="space-between" gap={10}>
           <Input.Search allowClear placeholder={'搜索' + page.name} aria-label={'搜索' + page.name} style={{ width: 245, maxWidth: '100%' }}
             value={filter} onChange={e => setFilter(e.target.value)} />
           {page.path === '/tasks' && taskButtons}
@@ -458,6 +467,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
           </Row></>}
         {page.path === '/devices' && devices()}
         {page.path === '/notifications' && <NotificationSettings />}
+        {page.path === '/schedules' && <ScheduleSettings devices={data.devices} versions={data.versions} />}
         {page.path === '/plugins' && <><ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins.filter(p => matches(p.id, p.draft.name))} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },
           { title: '已发布版本', render: (_, item) => data.versions.find((version) => version.pluginId === item.id)?.version ?? '—' },
@@ -490,12 +500,48 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
             { title: '操作', valueType: 'option', render: (_, task) => [<Button key="edit" type="link" onClick={() => setDetail({ kind: 'task', task })}>编辑</Button>,
               <Popconfirm key="delete" title={`删除「${task.name}」？`} description="执行记录会保留。" onConfirm={() => action(() => api(`/tasks/${task.id}`, { method: 'DELETE' }))}><Button danger type="link">删除</Button></Popconfirm>] },
           ]} />}
-        {page.path === '/logs' && <ProTable<Run> rowKey="id" search={false} options={false} dataSource={data.runs.filter(r => matches(statusLabel[r.status], ...r.items.map(it => it.name)))} scroll={{ x: 600 }} columns={[
-          { title: '任务批次', render: (_, item) => item.items.length > 1 ? `${item.items[0]?.name}等 ${item.items.length} 项` : item.items[0]?.name },
-          { title: '状态', render: (_, item) => <Tag>{statusLabel[item.status]}</Tag> }, { title: '进度', render: (_, item) => <Progress percent={item.progress} size="small" /> },
-          { title: '启动时间', render: (_, item) => displayTime(item.createdAt) },
-          { title: '操作', valueType: 'option', render: (_, item) => <Button type="link" onClick={() => setDetail({ kind: 'run', id: item.id })}>日志</Button> },
-        ]} />}
+        {page.path === '/logs' && <>
+          <Flex wrap gap="small" align="center" style={{ marginBottom: 12 }}>
+            <Select allowClear placeholder="按设备筛选" style={{ width: 200 }} value={logDevice} onChange={setLogDevice}
+              options={data.devices.map(d => ({ value: d.id, label: d.name }))} />
+            <Select allowClear placeholder="按状态筛选" style={{ width: 150 }} value={logStatus} onChange={setLogStatus}
+              options={[
+                { value: 'running', label: '执行中' }, { value: 'queued', label: '等待设备确认' },
+                { value: 'done', label: '已完成' }, { value: 'failed', label: '失败' }, { value: 'stopped', label: '已停止' },
+              ]} />
+            <Popconfirm
+              title="清理当前筛选范围内的已结束执行记录？"
+              description="运行中的任务不会被删除，仅清理已完成/失败/已停止的记录。"
+              okText="确认清理"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => action(async () => {
+                const params = new URLSearchParams();
+                if (logDevice) params.set('deviceId', logDevice);
+                if (logStatus && ['done', 'failed', 'stopped'].includes(logStatus)) params.set('status', logStatus);
+                const query = params.toString();
+                const res = await api<{ deleted: number }>(`/runs${query ? '?' + query : ''}`, { method: 'DELETE' });
+                void message.success(`已清理 ${res.deleted} 条执行记录`);
+              })}
+            >
+              <Button danger>清理已结束记录</Button>
+            </Popconfirm>
+          </Flex>
+          <ProTable<Run> rowKey="id" search={false} options={false} dataSource={data.runs.filter(r =>
+            (!logDevice || r.deviceId === logDevice) &&
+            (!logStatus || r.status === logStatus) &&
+            matches(statusLabel[r.status], data.devices.find(d => d.id === r.deviceId)?.name ?? '', ...r.items.map(it => it.name)))} scroll={{ x: 660 }} columns={[
+            { title: '设备', render: (_, item) => data.devices.find(d => d.id === item.deviceId)?.name ?? item.deviceId.slice(0, 8) },
+            { title: '任务批次', render: (_, item) => item.items.length > 1 ? `${item.items[0]?.name}等 ${item.items.length} 项` : item.items[0]?.name },
+            { title: '状态', render: (_, item) => <Tag color={item.status === 'done' ? 'green' : item.status === 'failed' ? 'red' : item.status === 'running' ? 'processing' : undefined}>{statusLabel[item.status]}</Tag> },
+            { title: '进度', render: (_, item) => <Progress percent={item.progress} size="small" /> },
+            { title: '启动时间', render: (_, item) => displayTime(item.createdAt) },
+            { title: '操作', valueType: 'option', render: (_, item) => [
+              <Button key="log" type="link" onClick={() => setDetail({ kind: 'run', id: item.id })}>日志</Button>,
+              !active(item) && <Popconfirm key="del" title="删除此条执行记录？" okText="删除" okButtonProps={{ danger: true }}
+                onConfirm={() => action(() => api(`/runs/${item.id}`, { method: 'DELETE' }))}><Button type="link" danger>删除</Button></Popconfirm>,
+            ] },
+          ]} />
+        </>}
       </Flex>
       {preview && <DevicePreview key={preview.id} device={preview.id} name={preview.name} close={() => setPreview(undefined)} />}
       <Drawer open={!!detail} title={heading} size={520} destroyOnHidden onClose={() => setDetail(undefined)}>{drawer()}</Drawer>

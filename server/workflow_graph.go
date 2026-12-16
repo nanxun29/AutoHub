@@ -48,6 +48,8 @@ type WorkflowNode struct {
 	Begin        []int                       `json:"begin,omitempty"`
 	End          []int                       `json:"end,omitempty"`
 	Duration     *int                        `json:"duration,omitempty"`
+	DurationMax  *int                        `json:"durationMax,omitempty"`
+	Disabled     bool                        `json:"disabled,omitempty"`
 	Timeout      *int                        `json:"timeout,omitempty"`
 	Package      string                      `json:"package,omitempty"`
 	Install      *InstallSource              `json:"install,omitempty"`
@@ -139,9 +141,44 @@ func nodePipeline(n WorkflowNode, images, models map[string]bool) (map[string]an
 	return buildNodePipeline(n, images, models, false)
 }
 
+const sleepAction = "AutoHubSleep"
+
+func nodeDisplayName(n WorkflowNode) string {
+	label := strings.TrimSpace(n.Label)
+	if label == "" || label == n.ID {
+		return n.ID
+	}
+	short := n.ID
+	if len(short) > 10 {
+		short = short[:10]
+	}
+	return fmt.Sprintf("%s（%s）", label, short)
+}
+
+func nodeInvalid(n WorkflowNode, message string) error {
+	return nodeError{nodeID: n.ID, message: fmt.Sprintf("节点「%s」：%s", nodeDisplayName(n), message)}
+}
+
 func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplete bool) (map[string]any, error) {
 	invalid := func(message string) (map[string]any, error) {
-		return nil, badRequest(fmt.Sprintf("节点「%s」：%s", n.ID, message))
+		return nil, nodeInvalid(n, message)
+	}
+	if n.Disabled {
+		if n.Loop != nil || n.Policy != nil {
+			return invalid("循环与策略节点不支持临时禁用")
+		}
+		fields := map[string]any{
+			"recognition": "DirectHit",
+			"action":      "DoNothing",
+			"attach":      map[string]any{"autohubDisabled": true},
+		}
+		if next := n.nextNodes(); len(next) != 0 {
+			fields["next"] = next
+		}
+		if n.OnError != "" {
+			fields["on_error"] = []string{n.OnError}
+		}
+		return fields, nil
 	}
 	fields, err := recognitionFields(n, images, models, 0, incomplete)
 	if err != nil {
@@ -158,7 +195,7 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	if err := validateRelativePositions(n); err != nil {
 		return invalid(err.Error())
 	}
-	if n.Policy != nil || len(n.Coordinates) > 0 {
+	if n.Policy != nil || len(n.Coordinates) > 0 || n.ReuseScreen {
 		attach := map[string]any{}
 		if n.Policy != nil {
 			if err := validatePolicy(n, incomplete); err != nil {
@@ -175,6 +212,9 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		}
 		if len(n.Coordinates) > 0 {
 			attach["autohubCoordinates"] = n.Coordinates
+		}
+		if n.ReuseScreen {
+			attach["autohubReuse"] = true
 		}
 		fields["attach"] = attach
 	}
@@ -196,6 +236,27 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	fields["action"] = n.Action
 	switch n.Action {
 	case "DoNothing":
+	case "Sleep":
+		d := 1000
+		if n.Duration != nil {
+			d = *n.Duration
+		}
+		if !incomplete && (d < 100 || d > 300000) {
+			return invalid("等待时长须在 100 至 300000 毫秒")
+		}
+		if n.DurationMax != nil {
+			if !incomplete && (*n.DurationMax < d || *n.DurationMax > 300000) {
+				return invalid("随机等待上限须不小于最小时长且不超过 300000 毫秒")
+			}
+		}
+		if n.DurationMax != nil && *n.DurationMax > d {
+			fields["action"] = "Custom"
+			fields["custom_action"] = sleepAction
+			fields["custom_action_param"] = map[string]int{"minMs": d, "maxMs": *n.DurationMax}
+		} else {
+			fields["action"] = "DoNothing"
+			fields["post_delay"] = d
+		}
 	case "Click", "LongPress":
 		if len(n.Target) > 0 {
 			if !incomplete && !coordinate(n.Target) {
@@ -346,21 +407,21 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 	}
 	for _, node := range graph.Nodes {
 		if node.Action == "StopTask" && (len(node.nextNodes()) != 0 || node.OnError != "" || node.ReturnTo != "") {
-			return badRequest(fmt.Sprintf("节点「%s」：停止当前任务是终点，请清除下一步和异常连线", node.ID))
+			return nodeInvalid(node, "停止当前任务是终点，请清除下一步和异常连线")
 		}
 		seen := map[string]bool{}
 		for _, to := range node.nextNodes() {
 			if to == "" || seen[to] {
-				return badRequest(fmt.Sprintf("节点「%s」存在空白或重复的下一步", node.ID))
+				return nodeInvalid(node, "存在空白或重复的下一步")
 			}
 			seen[to] = true
 		}
 		for _, to := range node.outgoing() {
 			if nodes[to].listener() {
-				return badRequest("全局监听不能作为连线目标")
+				return nodeInvalid(node, "全局监听不能作为连线目标")
 			}
 			if _, exists := nodes[to]; !exists && to != "" {
-				return badRequest(fmt.Sprintf("节点「%s」连到不存在的节点 %q", node.ID, to))
+				return nodeInvalid(node, fmt.Sprintf("连到不存在的节点 %q", to))
 			}
 		}
 	}
@@ -379,7 +440,7 @@ func validateWorkflowLinks(graph Workflow, incomplete bool) error {
 			return nil
 		}
 		if colors[id] == 1 {
-			return badRequest(fmt.Sprintf("节点「%s」存在循环连线", id))
+			return nodeInvalid(nodes[id], "存在循环连线")
 		}
 		colors[id] = 1
 		for _, to := range nodes[id].outgoing() {

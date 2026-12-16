@@ -193,6 +193,8 @@ func (s *server) receiveEvents(c *gin.Context) {
 	device := c.GetString("device")
 	last := 0
 	var terminalStatus string
+	var finalRun Run
+	var finalMessage, lastMessage string
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var owner Device
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&owner, "id = ? AND revoked = false", device).Error; err != nil {
@@ -245,18 +247,24 @@ func (s *server) receiveEvents(c *gin.Context) {
 				run.Status = event.Status
 			}
 			run.CurrentItem, run.Progress = event.CurrentItem, event.Progress
+			lastMessage = event.Message
 		}
 		if !changed {
 			return nil
 		}
 		if terminal(run.Status) {
 			terminalStatus = run.Status
+			finalRun = run
+			finalMessage = lastMessage
 		}
 		return tx.Model(&run).Updates(map[string]any{"status": run.Status, "current_item": run.CurrentItem, "progress": run.Progress, "updated_at": time.Now()}).Error
 	})
 	if !report(c, err) {
 		if terminalStatus != "" {
 			s.interactive.cancelRun(input.RunID, terminalStatus == "stopped")
+			if finalRun.NotifyReceiverID != "" {
+				go s.notifyRunOutcome(finalRun, finalMessage)
+			}
 		}
 		c.JSON(200, gin.H{"sequence": last})
 	}

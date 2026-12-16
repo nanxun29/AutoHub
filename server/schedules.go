@@ -1,0 +1,550 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"image/jpeg"
+	"io"
+	"log"
+	"math/big"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type RunFailureImage struct {
+	RunID     string    `gorm:"primaryKey"`
+	Image     []byte
+	CreatedAt time.Time
+}
+
+type Schedule struct {
+	ID               string     `gorm:"primaryKey" json:"id"`
+	Name             string     `json:"name"`
+	Enabled          bool       `json:"enabled"`
+	DeviceIDs        JSON       `json:"deviceIds"`
+	PluginID         string     `json:"pluginId"`
+	ActionID         string     `json:"actionId"`
+	TaskName         string     `json:"taskName"`
+	Count            int        `json:"count"`
+	TimeOfDay        string     `json:"timeOfDay"`
+	Weekdays         JSON       `json:"weekdays"`
+	JitterMinutes    int        `json:"jitterMinutes"`
+	RetryLimit       int        `json:"retryLimit"`
+	NotifyReceiverID string     `json:"notifyReceiverId"`
+	NotifyOn         string     `json:"notifyOn"`
+	NextRunAt        *time.Time `json:"nextRunAt,omitempty"`
+	LastRunAt        *time.Time `json:"lastRunAt,omitempty"`
+	LastStatus       string     `json:"lastStatus"`
+	LastError        string     `json:"lastError"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+var scheduleTimePattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+
+func computeNextScheduleRun(timeOfDay string, weekdays []int, jitterMinutes int, now time.Time) *time.Time {
+	matches := scheduleTimePattern.FindStringSubmatch(timeOfDay)
+	if len(matches) != 3 || len(weekdays) == 0 {
+		return nil
+	}
+	hour, _ := strconv.Atoi(matches[1])
+	minute, _ := strconv.Atoi(matches[2])
+	allowed := map[time.Weekday]bool{}
+	for _, w := range weekdays {
+		if w >= 0 && w <= 6 {
+			allowed[time.Weekday(w)] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	loc := now.Location()
+	for offset := 0; offset <= 7; offset++ {
+		day := now.AddDate(0, 0, offset)
+		if !allowed[day.Weekday()] {
+			continue
+		}
+		candidate := time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
+		if !candidate.After(now) {
+			continue
+		}
+		if jitterMinutes > 0 {
+			n, _ := rand.Int(rand.Reader, big.NewInt(int64(jitterMinutes*60+1)))
+			if n != nil {
+				candidate = candidate.Add(time.Duration(n.Int64()) * time.Second)
+			}
+		}
+		return &candidate
+	}
+	return nil
+}
+
+func (s *server) uploadFailureImage(c *gin.Context) {
+	noStore(c)
+	runID := c.Param("id")
+	device := c.GetString("device")
+	var run Run
+	if report(c, s.db.Select("id", "device_id", "status").First(&run, "id = ? AND device_id = ?", runID, device).Error) {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 256*1024+1))
+	if err != nil || len(body) == 0 || len(body) > 256*1024 {
+		fail(c, 400, "失败截图无效或超出 256 KB 限制")
+		return
+	}
+	if _, err := jpeg.DecodeConfig(bytes.NewReader(body)); err != nil {
+		fail(c, 400, "失败截图须为有效的 JPEG 图片")
+		return
+	}
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		img := RunFailureImage{RunID: runID, Image: body, CreatedAt: time.Now()}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "run_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"image", "created_at"}),
+		}).Create(&img).Error; err != nil {
+			return err
+		}
+		return tx.Model(&Run{}).Where("id = ?", runID).Update("has_failure_image", true).Error
+	})
+	if !report(c, err) {
+		c.Status(204)
+	}
+}
+
+func (s *server) readFailureImage(c *gin.Context) {
+	noStore(c)
+	var img RunFailureImage
+	if report(c, s.db.First(&img, "run_id = ?", c.Param("id")).Error) {
+		return
+	}
+	c.Data(200, "image/jpeg", img.Image)
+}
+
+func (s *server) notifyRunOutcome(run Run, lastMessage string) {
+	if run.NotifyReceiverID == "" || run.NotifyOn == "" || run.NotifyOn == "never" {
+		return
+	}
+	if run.NotifyOn == "failed" && run.Status != "failed" {
+		return
+	}
+	if run.Status != "failed" && run.Status != "done" {
+		return
+	}
+	var r notificationReceiver
+	if s.receiverDB().First(&r, "id = ?", run.NotifyReceiverID).Error != nil {
+		return
+	}
+	var items []Item
+	_ = json.Unmarshal(run.Items, &items)
+	taskTitle := "任务批次"
+	if len(items) == 1 && items[0].Name != "" {
+		taskTitle = items[0].Name
+	} else if len(items) > 1 {
+		taskTitle = fmt.Sprintf("%s 等 %d 项任务", items[0].Name, len(items))
+	}
+	deviceName := s.deviceDisplayName(run.DeviceID)
+	durationSec := int(time.Since(run.CreatedAt).Seconds())
+	if durationSec < 0 {
+		durationSec = 0
+	}
+	statusText := "已完成"
+	eventType := "run.done"
+	if run.Status == "failed" {
+		statusText = "执行失败"
+		eventType = "run.failed"
+	}
+	var failureImg []byte
+	if run.Status == "failed" && run.HasFailureImage {
+		var img RunFailureImage
+		if s.db.First(&img, "run_id = ?", run.ID).Error == nil {
+			failureImg = img.Image
+		}
+	}
+	summary := fmt.Sprintf("【AutoHub %s】\n设备：%s\n任务：%s\n耗时：%d 秒", statusText, deviceName, taskTitle, durationSec)
+	if lastMessage != "" {
+		summary += "\n结果：" + lastMessage
+	}
+
+	switch r.Transport {
+	case "clawbot":
+		sess, err := s.loadClawbotSession(r.ID)
+		if err != nil || sess == nil || sess.BotToken == "" || sess.ContextToken == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		m := s.ensureClawbotManager()
+		if len(failureImg) > 0 {
+			_ = m.uploadAndSendImage(ctx, *sess, failureImg)
+		}
+		if err := m.sendText(ctx, *sess, summary); err != nil {
+			s.setClawbotError(r.ID, "发送任务结果通知失败："+err.Error())
+		}
+	case "webhook":
+		u, err := validateWebhookURL(r.URL)
+		if err != nil {
+			return
+		}
+		event := notificationEvent{
+			ID:      randomID(),
+			Type:    eventType,
+			Device:  run.DeviceID,
+			Run:     run.ID,
+			Prompt:  summary,
+			Expires: time.Now().Add(time.Minute),
+			Mode:    "notify",
+		}
+		raw, err := json.Marshal(event)
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(raw))
+		if err != nil {
+			return
+		}
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		secret, _ := hex.DecodeString(s.hmacCredential(r))
+		mac := hmac.New(sha256.New, secret)
+		_, _ = mac.Write([]byte(ts + "\n"))
+		_, _ = mac.Write(raw)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-AutoHub-Timestamp", ts)
+		req.Header.Set("X-AutoHub-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		if resp, err := webhookClient(u).Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	case "websocket":
+		s.interactive.Lock()
+		conn := s.interactive.receiverClients[r.ID]
+		s.interactive.Unlock()
+		if conn != nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			_ = conn.WriteJSON(notificationEvent{
+				ID:      randomID(),
+				Type:    eventType,
+				Device:  run.DeviceID,
+				Run:     run.ID,
+				Prompt:  summary,
+				Expires: time.Now().Add(time.Minute),
+				Mode:    "notify",
+			})
+		}
+	}
+}
+
+func (s *server) listSchedules(c *gin.Context) {
+	noStore(c)
+	var rows []Schedule
+	if report(c, s.db.Order("name, id").Find(&rows).Error) {
+		return
+	}
+	c.JSON(200, rows)
+}
+
+func (s *server) saveSchedule(c *gin.Context) {
+	noStore(c)
+	var input struct {
+		Name             string   `json:"name"`
+		Enabled          *bool    `json:"enabled"`
+		DeviceIDs        []string `json:"deviceIds"`
+		PluginID         string   `json:"pluginId"`
+		ActionID         string   `json:"actionId"`
+		TaskName         string   `json:"taskName"`
+		Count            int      `json:"count"`
+		TimeOfDay        string   `json:"timeOfDay"`
+		Weekdays         []int    `json:"weekdays"`
+		JitterMinutes    int      `json:"jitterMinutes"`
+		RetryLimit       int      `json:"retryLimit"`
+		NotifyReceiverID string   `json:"notifyReceiverId"`
+		NotifyOn         string   `json:"notifyOn"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || len(input.Name) > 80 {
+		fail(c, 400, "请填写有效的定时计划名称")
+		return
+	}
+	if len(input.DeviceIDs) == 0 || input.PluginID == "" || input.ActionID == "" {
+		fail(c, 400, "请选择至少一台设备和要执行的插件任务")
+		return
+	}
+	if !scheduleTimePattern.MatchString(input.TimeOfDay) {
+		fail(c, 400, "执行时间格式须为 HH:MM（24小时制）")
+		return
+	}
+	if len(input.Weekdays) == 0 {
+		fail(c, 400, "请至少选择一个重复星期")
+		return
+	}
+	if input.Count < 1 || input.Count > 5 {
+		input.Count = 1
+	}
+	if input.JitterMinutes < 0 || input.JitterMinutes > 60 {
+		fail(c, 400, "随机抖动须在 0 至 60 分钟")
+		return
+	}
+	if input.RetryLimit < 0 || input.RetryLimit > 2 {
+		fail(c, 400, "失败自动重试次数须在 0 至 2 次")
+		return
+	}
+	if input.NotifyOn == "" {
+		input.NotifyOn = "failed"
+	}
+	if input.NotifyOn != "never" && input.NotifyOn != "failed" && input.NotifyOn != "always" {
+		fail(c, 400, "无效的通知时机")
+		return
+	}
+	enabled := true
+	if input.Enabled != nil {
+		enabled = *input.Enabled
+	}
+	var nextRun *time.Time
+	if enabled {
+		nextRun = computeNextScheduleRun(input.TimeOfDay, input.Weekdays, input.JitterMinutes, time.Now())
+	}
+	id := c.Param("id")
+	sched := Schedule{
+		ID:               id,
+		Name:             input.Name,
+		Enabled:          enabled,
+		DeviceIDs:        encoded(input.DeviceIDs),
+		PluginID:         input.PluginID,
+		ActionID:         input.ActionID,
+		TaskName:         strings.TrimSpace(input.TaskName),
+		Count:            input.Count,
+		TimeOfDay:        input.TimeOfDay,
+		Weekdays:         encoded(input.Weekdays),
+		JitterMinutes:    input.JitterMinutes,
+		RetryLimit:       input.RetryLimit,
+		NotifyReceiverID: input.NotifyReceiverID,
+		NotifyOn:         input.NotifyOn,
+		NextRunAt:        nextRun,
+		UpdatedAt:        time.Now(),
+	}
+	if sched.TaskName == "" {
+		sched.TaskName = sched.Name
+	}
+	var err error
+	if id == "" {
+		sched.ID = randomID()
+		err = s.db.Create(&sched).Error
+	} else {
+		var existing Schedule
+		if report(c, s.db.First(&existing, "id = ?", id).Error) {
+			return
+		}
+		sched.LastRunAt = existing.LastRunAt
+		sched.LastStatus = existing.LastStatus
+		sched.LastError = existing.LastError
+		err = s.db.Save(&sched).Error
+	}
+	if err != nil {
+		fail(c, 409, "保存定时计划失败，请检查名称是否重复")
+		return
+	}
+	c.JSON(200, sched)
+}
+
+func (s *server) deleteSchedule(c *gin.Context) {
+	noStore(c)
+	if report(c, s.db.Delete(&Schedule{}, "id = ?", c.Param("id")).Error) {
+		return
+	}
+	c.Status(204)
+}
+
+func (s *server) triggerScheduleNow(c *gin.Context) {
+	noStore(c)
+	var sched Schedule
+	if report(c, s.db.First(&sched, "id = ?", c.Param("id")).Error) {
+		return
+	}
+	started, skipped := s.executeSchedule(sched)
+	c.JSON(200, gin.H{"started": started, "skipped": skipped})
+}
+
+func (s *server) executeSchedule(sched Schedule) (int, []string) {
+	var deviceIDs []string
+	_ = json.Unmarshal(sched.DeviceIDs, &deviceIDs)
+	var versions []Version
+	_ = s.db.Where("plugin_id = ?", sched.PluginID).Order("created_at DESC").Find(&versions).Error
+	started := 0
+	var skipped []string
+	now := time.Now()
+	for _, devID := range deviceIDs {
+		var dev Device
+		if s.db.First(&dev, "id = ? AND revoked = false", devID).Error != nil {
+			skipped = append(skipped, devID+":设备不存在")
+			continue
+		}
+		installed := map[string]string{}
+		_ = json.Unmarshal(dev.Installed, &installed)
+		ver := installed[sched.PluginID]
+		if ver == "" {
+			skipped = append(skipped, dev.Name+":未安装插件")
+			continue
+		}
+		var entry string
+		for _, v := range versions {
+			if v.Version != ver {
+				continue
+			}
+			var m Manifest
+			if json.Unmarshal(v.Manifest, &m) == nil {
+				for _, t := range m.Tasks {
+					if t.ID == sched.ActionID {
+						entry = t.Entry
+						break
+					}
+				}
+			}
+		}
+		if entry == "" {
+			skipped = append(skipped, dev.Name+":找不到插件任务入口")
+			continue
+		}
+		items := []Item{{
+			Name:          sched.TaskName,
+			PluginID:      sched.PluginID,
+			Version:       ver,
+			ActionID:      sched.ActionID,
+			Entry:         entry,
+			Configuration: Configuration{Count: sched.Count},
+		}}
+		run := Run{
+			ID:               randomID(),
+			DeviceID:         dev.ID,
+			Source:           "web",
+			Items:            encoded(items),
+			Status:           "queued",
+			NotifyReceiverID: sched.NotifyReceiverID,
+			NotifyOn:         sched.NotifyOn,
+		}
+		err := s.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&run).Error; err != nil {
+				return err
+			}
+			return tx.Create(&Command{
+				ID:       randomID(),
+				DeviceID: dev.ID,
+				Kind:     "run",
+				Payload:  encoded(gin.H{"id": run.ID, "items": items}),
+			}).Error
+		})
+		if err != nil {
+			skipped = append(skipped, dev.Name+":设备已有运行中任务")
+			continue
+		}
+		started++
+	}
+	status := "ok"
+	lastErr := ""
+	if len(skipped) > 0 {
+		lastErr = strings.Join(skipped, "；")
+		if started == 0 {
+			status = "skipped"
+		} else {
+			status = "partial"
+		}
+	}
+	_ = s.db.Model(&Schedule{}).Where("id = ?", sched.ID).Updates(map[string]any{
+		"last_run_at": now,
+		"last_status": status,
+		"last_error":  lastErr,
+		"updated_at":  now,
+	}).Error
+	return started, skipped
+}
+
+func (s *server) startBackgroundLoops(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				var due []Schedule
+				if err := s.db.Where("enabled = true AND next_run_at IS NOT NULL AND next_run_at <= ?", now).Find(&due).Error; err != nil {
+					continue
+				}
+				for _, sched := range due {
+					var weekdays []int
+					_ = json.Unmarshal(sched.Weekdays, &weekdays)
+					next := computeNextScheduleRun(sched.TimeOfDay, weekdays, sched.JitterMinutes, now.Add(time.Minute))
+					res := s.db.Model(&Schedule{}).Where("id = ? AND next_run_at = ?", sched.ID, sched.NextRunAt).
+						Updates(map[string]any{"next_run_at": next, "updated_at": now})
+					if res.Error == nil && res.RowsAffected == 1 {
+						go s.executeSchedule(sched)
+					}
+				}
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.pruneOldRuns()
+			}
+		}
+	}()
+}
+
+func (s *server) pruneOldRuns() {
+	cutoff := time.Now().AddDate(0, 0, -30)
+	_ = s.db.Transaction(func(tx *gorm.DB) error {
+		var oldIDs []string
+		if err := tx.Model(&Run{}).
+			Where("status IN ? AND updated_at < ?", []string{"done", "failed", "stopped"}, cutoff).
+			Pluck("id", &oldIDs).Error; err != nil {
+			return err
+		}
+		var excessIDs []string
+		if err := tx.Model(&Run{}).
+			Where("status IN ?", []string{"done", "failed", "stopped"}).
+			Order("created_at DESC").Offset(500).Pluck("id", &excessIDs).Error; err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		var ids []string
+		for _, id := range append(oldIDs, excessIDs...) {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Where("run_id IN ?", ids).Delete(&RunEvent{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("id IN ?", ids).Delete(&Run{}).Error; err != nil {
+			return err
+		}
+		log.Printf("pruned %d historical runs", len(ids))
+		return nil
+	})
+}

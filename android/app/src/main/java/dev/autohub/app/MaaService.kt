@@ -135,9 +135,28 @@ class MaaService : IMaaService.Stub() {
                 maa.MaaStringBufferSet(detail, "{}")
                 written
             }
+            val sleepAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                val raw = params.getString(0, "UTF-8")
+                val cfg = runCatching { org.json.JSONObject(raw) }.getOrNull()
+                val minMs = cfg?.optInt("minMs", 1000)?.coerceIn(100, 300000) ?: 1000
+                val maxMs = cfg?.optInt("maxMs", minMs)?.coerceIn(minMs, 300000) ?: minMs
+                val total = if (maxMs > minMs) kotlin.random.Random.nextInt(minMs, maxMs + 1) else minMs
+                val deadline = android.os.SystemClock.elapsedRealtime() + total
+                while (!synchronized(handles) { stopped }) {
+                    val left = deadline - android.os.SystemClock.elapsedRealtime()
+                    if (left <= 0) break
+                    android.os.SystemClock.sleep(minOf(left, 50L))
+                }
+                if (synchronized(handles) { stopped }) 0 else 1
+            }
+            val reuseNodes = mutableSetOf<String>()
             var usesCoordinates = false
             val contextSink = MaaEventSink { context, event, details, _ ->
                 if (event != null && details != null) {
+                    if (event == "Node.Recognition.Starting") {
+                        val nodeId = runCatching { org.json.JSONObject(details).optString("name") }.getOrDefault("")
+                        local.reuseNextScreen = nodeId in reuseNodes
+                    }
                     if (context != null && usesCoordinates) runCatching { adaptive.remember(context, event, details) }
                     val stage = when (event) {
                         "Node.Recognition.Starting" -> "识别前"
@@ -159,6 +178,18 @@ class MaaService : IMaaService.Stub() {
             }
             try {
                 val isolated = intervention.isolatedNode().orEmpty()
+                runCatching {
+                    val wf = File(root, "pipeline/workflow.json")
+                    if (wf.isFile) {
+                        val obj = org.json.JSONObject(wf.readText())
+                        for (k in obj.keys()) {
+                            if (obj.optJSONObject(k)?.optJSONObject("attach")?.optBoolean("autohubReuse") == true) {
+                                reuseNodes.add(k)
+                            }
+                        }
+                    }
+                }
+                widget?.reuseNodes = reuseNodes.toSet()
                 val startNodes = if (isolated.isEmpty()) listOf(policies.prepare(root, entry, resource)) else isolateNode(root, isolated)
                 usesCoordinates = adaptive.prepare(root)
                 if (usesCoordinates) adaptive.register(resource)
@@ -169,6 +200,9 @@ class MaaService : IMaaService.Stub() {
                 if (File(root, INTERACTIVE_MARKER).isFile) interactive.register(maa, resource)
                 check(maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0) {
                     "无法注册内置 Android 识别"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubSleep", sleepAction, null).toInt() != 0) {
+                    "无法注册内置等待动作"
                 }
                 val bundle = maa.MaaResourcePostBundle(resource, root.absolutePath)
                 check(bundle != 0L && maa.MaaResourceWait(resource, bundle) == SUCCEEDED) { "加载 Pipeline 失败" }
@@ -207,6 +241,7 @@ class MaaService : IMaaService.Stub() {
                 maa.MaaResourceDestroy(resource)
                 maa.close()
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
+                java.lang.ref.Reference.reachabilityFence(sleepAction)
                 java.lang.ref.Reference.reachabilityFence(contextSink)
                 java.lang.ref.Reference.reachabilityFence(adaptive)
                 java.lang.ref.Reference.reachabilityFence(policies)

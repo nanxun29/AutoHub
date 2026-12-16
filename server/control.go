@@ -20,15 +20,26 @@ import (
 type badRequest string
 
 func (e badRequest) Error() string { return string(e) }
+
+type nodeError struct {
+	nodeID  string
+	message string
+}
+
+func (e nodeError) Error() string { return e.message }
+
 func report(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
 	var invalid badRequest
+	var nodeErr nodeError
 	var conflict workflowConflict
 	switch {
 	case errors.As(err, &conflict):
 		fail(c, 409, conflict.Error())
+	case errors.As(err, &nodeErr):
+		c.AbortWithStatusJSON(400, gin.H{"error": nodeErr.message, "nodeId": nodeErr.nodeID})
 	case errors.As(err, &invalid):
 		fail(c, 400, invalid.Error())
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -441,5 +452,60 @@ func (s *server) stopRun(c *gin.Context) {
 	s.interactive.Unlock()
 	if !report(c, err) {
 		c.Status(202)
+	}
+}
+
+func (s *server) deleteRun(c *gin.Context) {
+	id := c.Param("id")
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var run Run
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", id).Error; err != nil {
+			return err
+		}
+		if run.Status == "queued" || run.Status == "running" || run.Status == "stopping" {
+			return workflowConflict("运行中的任务无法删除，请先停止")
+		}
+		if err := tx.Delete(&RunEvent{}, "run_id = ?", id).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&Run{}, "id = ?", id).Error
+	})
+	if !report(c, err) {
+		c.Status(204)
+	}
+}
+
+func (s *server) deleteRuns(c *gin.Context) {
+	deviceID := strings.TrimSpace(c.Query("deviceId"))
+	status := strings.TrimSpace(c.Query("status"))
+	if status != "" && status != "done" && status != "failed" && status != "stopped" {
+		fail(c, 400, "只能清理已结束（已完成 / 失败 / 已停止）的执行记录")
+		return
+	}
+	var deleted int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&Run{}).Where("status IN ?", []string{"done", "failed", "stopped"})
+		if deviceID != "" {
+			q = q.Where("device_id = ?", deviceID)
+		}
+		if status != "" {
+			q = q.Where("status = ?", status)
+		}
+		var ids []string
+		if err := q.Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Where("run_id IN ?", ids).Delete(&RunEvent{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id IN ?", ids).Delete(&Run{})
+		deleted = res.RowsAffected
+		return res.Error
+	})
+	if !report(c, err) {
+		c.JSON(200, gin.H{"deleted": deleted})
 	}
 }

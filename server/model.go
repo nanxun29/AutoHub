@@ -101,15 +101,18 @@ type Item struct {
 }
 
 type Run struct {
-	ID          string    `gorm:"primaryKey" json:"id"`
-	DeviceID    string    `json:"deviceId"`
-	Source      string    `json:"source"`
-	Items       JSON      `json:"items"`
-	Status      string    `json:"status"`
-	CurrentItem int       `json:"currentItem"`
-	Progress    int       `json:"progress"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID               string    `gorm:"primaryKey" json:"id"`
+	DeviceID         string    `json:"deviceId"`
+	Source           string    `json:"source"`
+	Items            JSON      `json:"items"`
+	Status           string    `json:"status"`
+	CurrentItem      int       `json:"currentItem"`
+	Progress         int       `json:"progress"`
+	HasFailureImage  bool      `json:"hasFailureImage,omitempty"`
+	NotifyReceiverID string    `json:"notifyReceiverId,omitempty"`
+	NotifyOn         string    `json:"notifyOn,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 type RunEvent struct {

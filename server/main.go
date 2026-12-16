@@ -42,6 +42,9 @@ var notificationSchema string
 //go:embed clawbot_schema.sql
 var clawbotSchema string
 
+//go:embed schedules_schema.sql
+var schedulesSchema string
+
 type server struct {
 	uninstallPeers sync.Map
 	launchers      sync.Map // device ID -> *launcherPeer
@@ -55,6 +58,7 @@ type server struct {
 	ocr            ocrSnapshotStore
 	debug          debugHub
 	clawbot        *clawbotManager
+	draftDebug     draftDebugStore
 }
 
 func main() {
@@ -107,6 +111,7 @@ func main() {
 	httpServer := &http.Server{Addr: address, Handler: app.routes(os.Getenv("AUTOHUB_WEB_DIR")), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	app.startBackgroundLoops(ctx)
 	go func() {
 		<-ctx.Done()
 		app.clawbot.stopAll()
@@ -133,7 +138,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -202,7 +207,9 @@ func (s *server) routes(web string) *gin.Engine {
 	device.GET("/socket", s.socket)
 	device.PUT("/launcher-apps/:request", s.finishLauncherApps)
 	device.GET("/plugins/:id/:version", s.download)
+	device.GET("/debug-packages/:id", s.downloadDraftDebugPackage)
 	device.POST("/events", s.receiveEvents)
+	device.PUT("/runs/:id/failure-image", s.uploadFailureImage)
 	device.PUT("/screenshots/:capture", s.finishScreenshot)
 	device.PUT("/widget-snapshots/:snapshot", s.finishWidgetSnapshot)
 	device.PUT("/ocr-snapshots/:snapshot", s.finishOcrSnapshot)
@@ -218,6 +225,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/notifications", s.saveReceiver)
 	admin.PUT("/notifications/:receiver", s.saveReceiver)
 	admin.DELETE("/notifications/:receiver", s.deleteReceiver)
+	admin.POST("/notifications/:receiver/test", s.testReceiver)
 	admin.POST("/notifications/:receiver/clawbot/qr", s.clawbotCreateQR)
 	admin.GET("/notifications/:receiver/clawbot/qr/:qrId", s.clawbotPollQR)
 	admin.DELETE("/notifications/:receiver/clawbot/session", s.clawbotUnbind)
@@ -235,6 +243,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/plugins/inspect", s.inspectPlugin)
 	admin.POST("/plugins/import", s.importPlugin)
 	admin.POST("/plugins/:id/publish", s.publish)
+	admin.POST("/plugins/:id/debug-run", s.startDraftDebugRun)
 	workflow := admin.Group("/plugins/:id/workflow")
 	admin.POST("/workflows/json/export", s.exportWorkflowJSON)
 	admin.POST("/workflows/json/apply", s.applyWorkflowJSON)
@@ -265,6 +274,14 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.PUT("/tasks/:id", s.saveTask)
 	admin.DELETE("/tasks/:id", s.deleteTask)
 	admin.POST("/runs", s.startRun)
+	admin.DELETE("/runs", s.deleteRuns)
+	admin.DELETE("/runs/:id", s.deleteRun)
+	admin.GET("/runs/:id/failure-image", s.readFailureImage)
+	admin.GET("/schedules", s.listSchedules)
+	admin.POST("/schedules", s.saveSchedule)
+	admin.PUT("/schedules/:id", s.saveSchedule)
+	admin.DELETE("/schedules/:id", s.deleteSchedule)
+	admin.POST("/schedules/:id/run", s.triggerScheduleNow)
 	admin.POST("/runs/:id/stop", s.stopRun)
 	admin.GET("/runs/:id/debug", s.debugRun)
 	admin.POST("/runs/:id/debug", s.debugRun)
