@@ -94,7 +94,7 @@ class MaaService : IMaaService.Stub() {
             check(library.isFile) { "APK 缺少 MaaFramework ARM64 原生库" }
             System.setProperty("jna.boot.library.path", libraryDirectory)
             NativeLibrary.addSearchPath("MaaFramework", libraryDirectory)
-            val maa = Native.load(library.absolutePath, Maa::class.java)
+            val maa = ReentrantSafeMaa(Native.load(library.absolutePath, Maa::class.java))
             diagnostics.stage("正在加载 Pipeline 和插件资源")
             val resource = checkNotNull(maa.MaaResourceCreate()) { "无法初始化 Maa 资源" }
             val usesWidgets = File(root, WIDGET_MARKER).isFile
@@ -183,6 +183,7 @@ class MaaService : IMaaService.Stub() {
                 widget?.close()
                 local.close()
                 maa.MaaResourceDestroy(resource)
+                maa.close()
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(contextSink)
                 java.lang.ref.Reference.reachabilityFence(adaptive)
@@ -206,6 +207,42 @@ class MaaService : IMaaService.Stub() {
     }
 
     private companion object { const val SUCCEEDED = 3000 }
+}
+
+// Re-entering MaaFramework from a JNA callback on a native C++ thread causes JNA to detach
+// the thread on inner callback return while outer Java frames are still active, aborting ART.
+// Offloading reentrant MaaContextRun* calls to a JVM-managed thread keeps JNA from detaching.
+private class ReentrantSafeMaa(private val delegate: Maa) : Maa by delegate {
+    private val pool = java.util.concurrent.Executors.newCachedThreadPool { task ->
+        Thread(task, "autohub-maa-worker").apply { isDaemon = true }
+    }
+    private val managed = ThreadLocal.withInitial { false }
+
+    private fun <T> runManaged(block: () -> T): T {
+        if (managed.get() == true) return block()
+        return try {
+            pool.submit<T> {
+                managed.set(true)
+                try {
+                    block()
+                } finally {
+                    managed.remove()
+                }
+            }.get()
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+
+    override fun MaaContextRunRecognition(context: Pointer, entry: String, override: String, image: Pointer): Long =
+        runManaged { delegate.MaaContextRunRecognition(context, entry, override, image) }
+
+    override fun MaaContextRunActionDirect(taskerContext: Pointer, type: String, params: String, box: Pointer, detail: String): Long =
+        runManaged { delegate.MaaContextRunActionDirect(taskerContext, type, params, box, detail) }
+
+    fun close() {
+        pool.shutdownNow()
+    }
 }
 
 private fun prepareOCR(ocr: AssetFileDescriptor, root: File) {
