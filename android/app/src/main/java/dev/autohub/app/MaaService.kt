@@ -127,6 +127,7 @@ class MaaService : IMaaService.Stub() {
             val loopScreen = LoopScreen(maa, root, adaptive, { synchronized(handles) { stopped } }, diagnostics::stage)
             val appTests = AppTestAction(root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
             val interactive = InteractivePipeline(local, root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
+            val aiPipeline = AiPipeline(local, root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
             var controller: Pointer? = null
             var tasker: Pointer? = null
             val checkAndroid = CustomRecognition { _, _, _, _, _, _, roi, _, box, detail ->
@@ -204,6 +205,7 @@ class MaaService : IMaaService.Stub() {
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubSleep", sleepAction, null).toInt() != 0) {
                     "无法注册内置等待动作"
                 }
+                aiPipeline.register(maa, resource)
                 val bundle = maa.MaaResourcePostBundle(resource, root.absolutePath)
                 check(bundle != 0L && maa.MaaResourceWait(resource, bundle) == SUCCEEDED) { "加载 Pipeline 失败" }
                 synchronized(handles) { check(!stopped) { "任务已停止" } }

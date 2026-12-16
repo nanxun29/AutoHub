@@ -57,7 +57,14 @@ type WorkflowNode struct {
 	InputText    string                      `json:"inputText,omitempty"`
 	Swipes       []WorkflowSwipe             `json:"swipes,omitempty"`
 	Intervention *WorkflowIntervention       `json:"intervention,omitempty"`
+	AI           *WorkflowAIAct              `json:"ai,omitempty"`
 	Coordinates  map[string]RelativePosition `json:"coordinates,omitempty"`
+}
+
+type WorkflowAIAct struct {
+	Prompt   string `json:"prompt"`
+	MaxSteps int    `json:"maxSteps,omitempty"`
+	ConfigID string `json:"configId,omitempty"`
 }
 
 type WorkflowSwipe struct {
@@ -142,6 +149,7 @@ func nodePipeline(n WorkflowNode, images, models map[string]bool) (map[string]an
 }
 
 const sleepAction = "AutoHubSleep"
+const aiActAction = "AutoHubAIAct"
 
 func nodeDisplayName(n WorkflowNode) string {
 	label := strings.TrimSpace(n.Label)
@@ -341,6 +349,28 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		fields["action"] = "Custom"
 		fields["custom_action"] = interactiveActionName
 		fields["custom_action_param"] = n.Intervention
+	case "AIAct":
+		var ai WorkflowAIAct
+		if n.AI != nil {
+			ai = *n.AI
+		}
+		ai.Prompt = strings.TrimSpace(ai.Prompt)
+		ai.ConfigID = strings.TrimSpace(ai.ConfigID)
+		if !incomplete && ai.Prompt == "" {
+			return invalid("请填写 AI 操作目标描述")
+		}
+		if len(ai.Prompt) > 1000 {
+			return invalid("AI 操作目标描述不能超过 1000 字")
+		}
+		if ai.MaxSteps == 0 {
+			ai.MaxSteps = 3
+		}
+		if ai.MaxSteps < 1 || ai.MaxSteps > 8 {
+			return invalid("AI 最大步数须在 1 至 8 步之间")
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = aiActAction
+		fields["custom_action_param"] = ai
 	case "StopTask":
 		if !incomplete && (len(n.nextNodes()) != 0 || n.OnError != "" || n.ReturnTo != "") {
 			return invalid("停止当前任务是终点，请清除下一步和异常连线")
@@ -350,6 +380,9 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	}
 	if n.Intervention != nil && n.Action != "WaitForOperator" && n.Action != "NotifyQR" {
 		return invalid("此动作不支持人工处理参数")
+	}
+	if n.AI != nil && n.Action != "AIAct" {
+		return invalid("此动作不支持 AI 操作参数")
 	}
 	if n.Timeout != nil {
 		if *n.Timeout < 0 || *n.Timeout > 120000 {

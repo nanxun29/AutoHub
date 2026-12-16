@@ -45,6 +45,9 @@ var clawbotSchema string
 //go:embed schedules_schema.sql
 var schedulesSchema string
 
+//go:embed ai_schema.sql
+var aiSchema string
+
 type server struct {
 	uninstallPeers sync.Map
 	launchers      sync.Map // device ID -> *launcherPeer
@@ -138,7 +141,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -217,6 +220,7 @@ func (s *server) routes(web string) *gin.Engine {
 	device.POST("/interventions", s.createIntervention)
 	device.GET("/interventions/:id", s.pollIntervention)
 	device.PUT("/interventions/:id", s.finishIntervention)
+	device.POST("/ai/step", s.deviceAIStep)
 	admin := api.Group("", s.requireAdmin)
 	admin.POST("/session/refresh", s.renewSession)
 	admin.DELETE("/session", func(c *gin.Context) { s.cookie(c, "", -1); c.Status(204) })
@@ -244,6 +248,12 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/plugins/import", s.importPlugin)
 	admin.POST("/plugins/:id/publish", s.publish)
 	admin.POST("/plugins/:id/debug-run", s.startDraftDebugRun)
+	admin.POST("/plugins/:id/ai-assist", s.assistWorkflowWithAI)
+	admin.GET("/ai/configs", s.listAIConfigs)
+	admin.POST("/ai/configs", s.saveAIConfig)
+	admin.PUT("/ai/configs/:id", s.saveAIConfig)
+	admin.DELETE("/ai/configs/:id", s.deleteAIConfig)
+	admin.POST("/ai/configs/:id/test", s.testAIConfig)
 	workflow := admin.Group("/plugins/:id/workflow")
 	admin.POST("/workflows/json/export", s.exportWorkflowJSON)
 	admin.POST("/workflows/json/apply", s.applyWorkflowJSON)
@@ -277,6 +287,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.DELETE("/runs", s.deleteRuns)
 	admin.DELETE("/runs/:id", s.deleteRun)
 	admin.GET("/runs/:id/failure-image", s.readFailureImage)
+	admin.POST("/runs/:id/ai-diagnose", s.diagnoseRunWithAI)
 	admin.GET("/schedules", s.listSchedules)
 	admin.POST("/schedules", s.saveSchedule)
 	admin.PUT("/schedules/:id", s.saveSchedule)

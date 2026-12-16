@@ -294,6 +294,27 @@ class Repository(private val context: Context) {
             }
             return false
         }
+
+        override fun aiStep(payload: String, image: ByteArray): String {
+            if (stopRequested.get() || activeRun != runId) return JSONObject().put("error", "任务已停止").toString()
+            if (!connected.value) return JSONObject().put("error", "设备未连接到服务端").toString()
+            return runCatching {
+                val data = JSONObject(payload)
+                if (image.isNotEmpty()) data.put("imageBase64", Base64.encodeToString(image, Base64.NO_WRAP))
+                val aiClient = interactiveClient.newBuilder()
+                    .readTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
+                    .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                aiClient.newCall(deviceRequest("/ai/step").post(data.toString().toRequestBody(JSON_TYPE)).build()).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful && text.isNotEmpty()) text
+                    else if (text.isNotEmpty() && text.trimStart().startsWith("{")) text
+                    else JSONObject().put("error", "服务端返回 HTTP ${resp.code}").toString()
+                }
+            }.getOrElse { err ->
+                JSONObject().put("error", err.message ?: "请求 AI 决策失败").toString()
+            }
+        }
     }
 
     private fun send(value: JSONObject) { socket?.send(value.toString()) }

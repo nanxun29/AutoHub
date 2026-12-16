@@ -321,10 +321,22 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
+		if name == aiActAction {
+			var ai WorkflowAIAct
+			if err := read("custom_action_param", &ai); err != nil {
+				return node, fmt.Errorf("AI 操作参数无效")
+			}
+			if ai.MaxSteps == 0 {
+				ai.MaxSteps = 3
+			}
+			node.Action = "AIAct"
+			node.AI = &ai
+			break
+		}
 		if name == sleepAction {
 			var sp struct {
 				MinMs int `json:"minMs"`

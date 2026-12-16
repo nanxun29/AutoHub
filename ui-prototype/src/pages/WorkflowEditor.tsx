@@ -3,7 +3,7 @@ import {
   DownloadOutlined, ClearOutlined, SafetyCertificateOutlined, AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
   CodeOutlined, DeploymentUnitOutlined, DragOutlined, FieldTimeOutlined,
   FontSizeOutlined, HighlightOutlined, InteractionOutlined, KeyOutlined, NodeIndexOutlined,
-  PauseCircleOutlined, PoweroffOutlined, QrcodeOutlined, ScanOutlined, SelectOutlined,
+  PauseCircleOutlined, PoweroffOutlined, QrcodeOutlined, RobotOutlined, ScanOutlined, SelectOutlined,
   SearchOutlined, SwapOutlined, ZoomInOutlined,
 } from '@ant-design/icons';
 import { arrange, box, vacant, type Point } from './workflowLayout';
@@ -27,8 +27,11 @@ import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, t
   type ModelKind, type RecognitionSpec, type WorkflowModel } from './WorkflowRecognition';
 import './WorkflowEditor.css';
 import type { Receiver } from './NotificationSettings';
+import type { AIConfigItem } from './AISettings';
+import AIAssistModal from './AIAssistModal';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct';
+type AIActSpec = { prompt: string; maxSteps?: number; configId?: string };
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[] };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
@@ -76,6 +79,7 @@ type Step = RecognitionSpec & {
   loop?: LoopSpec;
   policy?: Policy;
   intervention?: InterventionSpec;
+  ai?: AIActSpec;
   target?: number[];
   begin?: number[];
   end?: number[];
@@ -99,7 +103,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
   DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
-  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码',
+  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作',
 };
 const keyPresets = [
   { value: 4, label: '返回 (4)' }, { value: 3, label: '主页 (3)' }, { value: 187, label: '多任务 (187)' },
@@ -112,7 +116,7 @@ const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
   DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
-  InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined,
+  InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined,
 };
 const recognitionIcons: Record<RecognitionSpec['recognition'], typeof AimOutlined> = {
   DirectHit: CheckCircleOutlined, ColorMatch: HighlightOutlined, TemplateMatch: PictureOutlined, OCR: ScanOutlined,
@@ -129,8 +133,10 @@ const appTestHints: Partial<Record<ActionType, string>> = {
 const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
-  return { action, install: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined, intervention: action === 'WaitForOperator' || action === 'NotifyQR'
-    ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined };
+  return { action, install: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
+    ai: action === 'AIAct' ? { prompt: '', maxSteps: 3 } : undefined,
+    intervention: action === 'WaitForOperator' || action === 'NotifyQR'
+      ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined };
 }
 
 type Preset = Partial<Step> & { label: string };
@@ -300,6 +306,7 @@ const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, curre
       <Typography.Text className="workflow-step-summary" style={step.disabled ? { opacity: 0.55, textDecoration: 'line-through' } : undefined}>
         动作 <strong>{actionLabels[step.action]}</strong>
         {step.action === 'Sleep' && ` ${((step.duration ?? 1000) / 1000).toFixed(step.duration && step.duration % 1000 ? 1 : 0)}${step.durationMax && step.durationMax > (step.duration ?? 1000) ? `–${(step.durationMax / 1000).toFixed(step.durationMax % 1000 ? 1 : 0)}` : ''} 秒`}
+        {step.action === 'AIAct' && step.ai?.prompt && ` · ${step.ai.prompt.slice(0, 14)}${step.ai.prompt.length > 14 ? '…' : ''}`}
         {appTestHints[step.action] && step.package && <span title={step.package}> · {step.package}</span>}
       </Typography.Text>
       {!step.disabled && <Typography.Text className="workflow-step-summary">识别 <strong>{recognitionLabels[step.recognition]}</strong></Typography.Text>}
@@ -324,6 +331,49 @@ function TimeInput({ label, placeholder, value, onChange }: {
 }) {
   return <Field label={`${label}（毫秒）`}><InputNumber aria-label={label} placeholder={placeholder} min={0} max={60000} precision={0}
     value={value ?? null} onChange={(next) => onChange(next ?? undefined)} /></Field>;
+}
+
+function AIActFields({ value, update }: { value?: AIActSpec; update: (value: AIActSpec) => void }) {
+  const [configs, setConfigs] = useState<AIConfigItem[]>([]);
+  useEffect(() => {
+    api<{ configs: AIConfigItem[] }>('/ai/configs')
+      .then((res) => setConfigs((res.configs ?? []).filter((c) => c.vision)))
+      .catch(() => setConfigs([]));
+  }, []);
+  const current: AIActSpec = value ?? { prompt: '', maxSteps: 3 };
+  return <>
+    <Field label="AI 操作目标（自然语言描述）">
+      <Input.TextArea
+        aria-label="AI 操作目标"
+        rows={3}
+        maxLength={1000}
+        placeholder="例如：关闭当前屏幕上的广告或更新提示弹窗；若没有弹窗则直接结束"
+        value={current.prompt ?? ''}
+        onChange={(e) => update({ ...current, prompt: e.target.value })}
+      />
+    </Field>
+    <Field label="最大操作步数（1–8 步，超出自动走异常分支）">
+      <InputNumber
+        aria-label="最大操作步数"
+        min={1}
+        max={8}
+        precision={0}
+        style={{ width: '100%' }}
+        value={current.maxSteps ?? 3}
+        onChange={(maxSteps) => update({ ...current, maxSteps: maxSteps ?? 3 })}
+      />
+    </Field>
+    <Field label="视觉模型（可选，留空使用全局默认）">
+      <Select
+        allowClear
+        aria-label="视觉模型"
+        placeholder="使用全局默认视觉模型"
+        value={current.configId || undefined}
+        onChange={(configId) => update({ ...current, configId: configId ?? '' })}
+        options={configs.map((c) => ({ value: c.id, label: `${c.name} (${c.model})` }))}
+      />
+    </Field>
+  </>;
 }
 
 function InterventionFields({ action, value, update }: { action: ActionType; value?: InterventionSpec; update: (value: InterventionSpec) => void }) {
@@ -608,6 +658,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
           value={step.durationMax ?? null} onChange={(durationMax) => update({ durationMax: durationMax ?? undefined })} />
       </Field>
     </>}
+    {step.action === 'AIAct' && <AIActFields value={step.ai} update={(ai) => update({ ai })} />}
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {step.action === 'InstallApp' && <InstallFields value={step.install} models={models} onChange={install=>update({install})}/>}
     {usesPackage(step.action) && <Field label="Android 应用包名">
@@ -776,6 +827,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [jsonDirty, setJSONDirty] = useState(false);
   const [mode, setMode] = useState<'canvas' | 'json'>('canvas');
   const [jsonOpened, setJSONOpened] = useState(false);
+  const [aiAssistOpen, setAiAssistOpen] = useState(false);
   const [selectedEdge, setSelectedEdge] = useState<string>();
   const [group, setGroup] = useState<string[]>([]);
   const [snap, setSnap] = useState(false);
@@ -1351,6 +1403,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           if (value === 'json') setJSONOpened(true);
         }} />
       <Space size="small">
+        <Button icon={<RobotOutlined />} disabled={locked} onClick={() => setAiAssistOpen(true)}>AI 助手</Button>
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
         <Button disabled={locked} onClick={() => void run(async () => {
           const current = await save();
@@ -1554,6 +1607,20 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       </Card>}
     </div>
     {viewDevice && <DevicePreview device={viewDevice.id} name={viewDevice.name} close={() => setViewDevice(undefined)} />}
+    <AIAssistModal
+      open={aiAssistOpen}
+      pluginId={manifest.id}
+      graph={{ manifest, nodes: draft.nodes }}
+      onClose={() => setAiAssistOpen(false)}
+      onApply={(updated) => {
+        undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, viewport: draft.viewport });
+        redo.current = [];
+        setDraft((current) => current && ({ ...current, manifest: updated.manifest, nodes: updated.nodes }));
+        setSelected((current) => updated.nodes.some((node) => node.id === current) ? current : updated.nodes[0]?.id);
+        setSelectedEdge(undefined);
+        setDirty(true);
+      }}
+    />
     {debugRun && <section className="debug-dock">
       <div className="debug-actions">
         {ended ? <Typography.Text strong>调试{statusLabel[ended] ?? ended}</Typography.Text> :

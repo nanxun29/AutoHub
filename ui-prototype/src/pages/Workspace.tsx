@@ -3,12 +3,13 @@ import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
 import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Image, Input, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { ApartmentOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, RobotOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { PageContainer, ProForm, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
 import { history, Link, useLocation } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import defaultSettings from '../../config/defaultSettings';
 import { APIError, active, api, displayTime, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
+import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
 import ScheduleSettings from './ScheduleSettings';
@@ -23,6 +24,7 @@ const routes = [
   { path: '/schedules', name: '定时计划', icon: <ClockCircleOutlined /> },
   { path: '/logs', name: '执行记录', icon: <FileTextOutlined /> },
   { path: '/notifications', name: '通知接收端', icon: <ApartmentOutlined /> },
+  { path: '/ai', name: 'AI 模型', icon: <RobotOutlined /> },
 ];
 type Detail = { kind: 'distribute' | 'inventory'; id: string } | { kind: 'device'; id: string } | { kind: 'pair' } | { kind: 'plugin'; id: string } | { kind: 'publish'; id?: string }
   | { kind: 'task'; task?: Task } | { kind: 'run'; id: string } | { kind: 'convert'; id: string };
@@ -192,6 +194,22 @@ function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [pending]);
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [diagnosis, setDiagnosis] = useState<{ summary: string; rootCause: string; nodeHint?: string; suggestions?: string[]; model: string; usedImage: boolean; latencyMs: number } | null>(null);
+  const [diagnosisError, setDiagnosisError] = useState('');
+  const runDiagnose = async () => {
+    setDiagnosing(true);
+    setDiagnosisError('');
+    try {
+      const res = await api<NonNullable<typeof diagnosis>>(`/runs/${run.id}/ai-diagnose`, json('POST', {}));
+      setDiagnosis(res);
+    } catch (err) {
+      setDiagnosisError((err as Error).message);
+    } finally {
+      setDiagnosing(false);
+    }
+  };
+  useEffect(() => { setDiagnosis(null); setDiagnosisError(''); }, [run.id]);
   const latest = events.at(-1);
   const lastReport = Date.parse(latest?.createdAt ?? run.createdAt);
   const disconnected = !device || now - Date.parse(device.lastSeen) >= 18000;
@@ -218,12 +236,30 @@ function RunPanel({ run, events, device, stop, showPreview }: { run: Run; events
     <RunInterventionNotice device={run.deviceId} runId={run.id} />
     <Space wrap>
       {device && <Button onClick={showPreview}>实机画面</Button>}
+      {!active(run) && (run.status === 'failed' || run.hasFailureImage) && (
+        <Button icon={<RobotOutlined />} loading={diagnosing} onClick={runDiagnose}>AI 诊断失败原因</Button>
+      )}
       {active(run) && (run.status === 'stopping'
         ? <Popconfirm title="设备尚未回报停止结果，确认在服务端强制结束？" okText="强制结束" okButtonProps={{ danger: true }} onConfirm={() => stop(true)}>
           <Button danger>强制结束</Button>
         </Popconfirm>
         : <Button danger onClick={() => stop(false)}>停止执行</Button>)}
     </Space>
+    {diagnosisError && <Alert showIcon type="error" message={diagnosisError} />}
+    {diagnosis && (
+      <Card size="small" title={<Space size={6}><RobotOutlined /><span>AI 诊断结论</span><Tag>{diagnosis.model}</Tag>{diagnosis.usedImage && <Tag color="green">已结合截图</Tag>}</Space>}>
+        <Flex vertical gap={8}>
+          <Typography.Text strong>{diagnosis.summary}</Typography.Text>
+          {diagnosis.nodeHint && <div><Tag color="orange">重点检查节点：{diagnosis.nodeHint}</Tag></div>}
+          {diagnosis.rootCause && <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 13 }}>{diagnosis.rootCause}</Typography.Paragraph>}
+          {diagnosis.suggestions && diagnosis.suggestions.length > 0 && (
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+              {diagnosis.suggestions.map((s, idx) => <li key={idx}>{s}</li>)}
+            </ul>
+          )}
+        </Flex>
+      </Card>
+    )}
     <Typography.Title level={5}>执行顺序</Typography.Title>
     <ol>{run.items.map((item, i) => <li key={i}>{item.name} · {item.pluginId} {item.version}</li>)}</ol>
     <Flex align="center" justify="space-between">
@@ -447,7 +483,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
       <Button key="create" type="primary" onClick={() => history.push(editorPath())}>在线新建</Button>,
     ] : undefined}>
       <Flex vertical gap="middle">
-        {page.path !== '/' && page.path !== '/notifications' && page.path !== '/schedules' && <Flex wrap align="center" justify="space-between" gap={10}>
+        {page.path !== '/' && page.path !== '/notifications' && page.path !== '/schedules' && page.path !== '/ai' && <Flex wrap align="center" justify="space-between" gap={10}>
           <Input.Search allowClear placeholder={'搜索' + page.name} aria-label={'搜索' + page.name} style={{ width: 245, maxWidth: '100%' }}
             value={filter} onChange={e => setFilter(e.target.value)} />
           {page.path === '/tasks' && taskButtons}
@@ -468,6 +504,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
         {page.path === '/devices' && devices()}
         {page.path === '/notifications' && <NotificationSettings />}
         {page.path === '/schedules' && <ScheduleSettings devices={data.devices} versions={data.versions} />}
+        {page.path === '/ai' && <AISettings />}
         {page.path === '/plugins' && <><ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins.filter(p => matches(p.id, p.draft.name))} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },
           { title: '已发布版本', render: (_, item) => data.versions.find((version) => version.pluginId === item.id)?.version ?? '—' },
