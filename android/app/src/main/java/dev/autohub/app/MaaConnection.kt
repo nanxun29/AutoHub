@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +62,15 @@ class MaaConnection(private val context: Context) {
     fun setBoot(enabled: Boolean) {
         boot.value = enabled && root.value && status.value == ControllerStatus.GRANTED
         prefs.edit().putBoolean("boot", boot.value).apply()
+        if (boot.value) {
+            val pkg = context.packageName
+            Shell.cmd(
+                "cmd deviceidle whitelist +$pkg",
+                "appops set $pkg RUN_IN_BACKGROUND allow",
+                "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
+                "appops set $pkg START_FOREGROUND allow",
+            ).submit()
+        }
     }
 
     // All binding changes and callbacks run on the main thread.
@@ -100,10 +110,23 @@ class MaaConnection(private val context: Context) {
     }
 
     suspend fun restoreRoot() {
-        if (root.value && prefs.getBoolean("approved", false)) connect()
+        if (!root.value || !prefs.getBoolean("approved", false)) return
+        var lastError: Exception? = null
+        repeat(3) { attempt ->
+            try {
+                connect(userRequest = false, keepApprovedOnFailure = true)
+                return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < 2) delay(3000)
+            }
+        }
+        lastError?.let { throw it }
     }
 
-    private suspend fun connect(userRequest: Boolean = false): IMaaService = withContext(Dispatchers.Main.immediate) {
+    private suspend fun connect(userRequest: Boolean = false, keepApprovedOnFailure: Boolean = false): IMaaService = withContext(Dispatchers.Main.immediate) {
         binding.withLock {
             if (!root.value) check(shizukuStatus() == ControllerStatus.GRANTED) { "Shizuku 未连接或未授权" }
             service?.takeIf { it.asBinder().isBinderAlive }?.let { return@withLock it }
@@ -145,7 +168,7 @@ class MaaConnection(private val context: Context) {
             } catch (e: Exception) {
                 disconnect()
                 if (root.value) {
-                    prefs.edit().remove("approved").apply()
+                    if (!keepApprovedOnFailure) prefs.edit().remove("approved").apply()
                     status.value = if (e is TimeoutCancellationException) ControllerStatus.TIMEOUT else ControllerStatus.FAILED
                 }
                 if (e is TimeoutCancellationException) error("连接 $name 执行服务超时")

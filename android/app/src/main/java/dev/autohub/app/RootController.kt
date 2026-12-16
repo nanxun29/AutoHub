@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
+import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.ipc.RootService
 
 // Bound only through libsu. The application, network client and database keep their app UID.
@@ -28,11 +29,20 @@ internal val Context.bootEnabled get() = controllerPrefs.getBoolean("root", fals
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED || !context.bootEnabled) return
+        val action = intent.action
+        if ((action != Intent.ACTION_BOOT_COMPLETED && action != "android.intent.action.QUICKBOOT_POWERON") || !context.bootEnabled) return
         try {
             context.startForegroundService(Intent(context, ConnectionService::class.java))
         } catch (e: IllegalStateException) {
-            android.util.Log.w("AutoHub", "系统限制开机启动，请手动打开应用", e)
+            android.util.Log.w("AutoHub", "系统限制开机启动，尝试通过 Root 拉起保活服务", e)
+            val pkg = context.packageName
+            Shell.cmd(
+                "cmd deviceidle whitelist +$pkg",
+                "appops set $pkg RUN_IN_BACKGROUND allow",
+                "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
+                "appops set $pkg START_FOREGROUND allow",
+                "am start-foreground-service -n $pkg/${ConnectionService::class.java.name}",
+            ).submit()
         }
     }
 }

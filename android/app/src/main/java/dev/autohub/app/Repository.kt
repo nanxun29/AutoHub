@@ -129,7 +129,9 @@ class Repository(private val context: Context) {
         synchronized(connection) { enabled = true }
         scope.launch {
             ready.withLock { }
-            if (context.bootEnabled) runCatching { maa.restoreRoot() }.onFailure { notice.value = it.message.orEmpty() }
+            if (context.bootEnabled) {
+                scope.launch { runCatching { maa.restoreRoot() }.onFailure { notice.value = it.message.orEmpty() } }
+            }
             reconnect()
         }
     }
