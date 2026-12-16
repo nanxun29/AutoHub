@@ -97,8 +97,24 @@ export function PluginDelivery({ data, plugin, device, refresh }: {
       {status(d, plugin)}
     </Flex>)}
     <Button type="primary" disabled={!selected.length} onClick={() => {
+      const batchIds = selected.map(d => d.id);
       setIds([]);
-      for (const d of selected) void change(d, plugin, published.version);
-    }}>分发到 {selected.length} 台设备</Button>
+      void api<{ queued: number; skipped?: string[] }>('/devices/batch-install', json('POST', {
+        deviceIds: batchIds, pluginId: plugin, version: published.version,
+      })).then(async (res) => {
+        for (const d of selected) {
+          const skip = res.skipped?.find((s) => s.startsWith(d.name + ':'));
+          setResults((prev) => ({
+            ...prev,
+            [key(d, plugin)]: skip ? { error: true, text: skip.slice(d.name.length + 1) } : { text: `已下发 ${published.version}，等待设备安装` },
+          }));
+        }
+        await refresh();
+      }).catch((err) => {
+        for (const d of selected) {
+          setResults((prev) => ({ ...prev, [key(d, plugin)]: { error: true, text: (err as Error).message } }));
+        }
+      });
+    }}>批量下发到 {selected.length} 台设备</Button>
   </Flex>;
 }

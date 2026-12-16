@@ -86,3 +86,36 @@ func TestNewActionsCompileImportAndValidateAll(t *testing.T) {
 		t.Fatalf("expected >=2 issues from validateWorkflowAll, got %d: %#v", len(issues), issues)
 	}
 }
+
+func TestWorkflowJSONPreservesDefaultsAndNoteGroup(t *testing.T) {
+	graph := Workflow{
+		Manifest: Manifest{
+			ID:      "json-meta",
+			Name:    "JSON Meta",
+			Version: "1.0.0",
+			Tasks:   []Action{{ID: "main", Name: "主任务", Entry: "n1"}},
+		},
+		Defaults:     &WorkflowDefaults{Timeout: intPtr(12000)},
+		TaskDefaults: map[string]*WorkflowDefaults{"main": {Attempts: intPtr(3)}},
+		Nodes: []WorkflowNode{
+			{ID: "n1", Label: "步骤1", Recognition: "DirectHit", Action: "WakeUp", Note: "测试备注", Group: "初始化"},
+		},
+	}
+	docs, err := exportWorkflowJSON(graph)
+	if err != nil {
+		t.Fatalf("exportWorkflowJSON failed: %v", err)
+	}
+	applied, err := applyWorkflowJSON(graph, false, docs)
+	if err != nil {
+		t.Fatalf("applyWorkflowJSON failed: %v", err)
+	}
+	if applied.Defaults == nil || *applied.Defaults.Timeout != 12000 {
+		t.Fatalf("defaults lost after applyWorkflowJSON: %#v", applied.Defaults)
+	}
+	if applied.TaskDefaults["main"] == nil || *applied.TaskDefaults["main"].Attempts != 3 {
+		t.Fatalf("taskDefaults lost after applyWorkflowJSON: %#v", applied.TaskDefaults)
+	}
+	if applied.Nodes[0].Note != "测试备注" || applied.Nodes[0].Group != "初始化" {
+		t.Fatalf("note/group lost after applyWorkflowJSON: %#v", applied.Nodes[0])
+	}
+}

@@ -514,6 +514,7 @@ func (s *server) startBackgroundLoops(ctx context.Context) {
 				return
 			case <-ticker.C:
 				s.timeoutStaleRuns()
+				s.checkDeviceOfflineAlerts()
 			}
 		}
 	}()

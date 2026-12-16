@@ -665,13 +665,17 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
    - "AndroidWidget"（控件识别，已有节点请原样保留其 widget 字段）
 5. 常用 action：
    - "DoNothing"、"Click"（可选 target:[x,y]）、"LongPress"、"Swipe"（begin:[x,y], end:[x,y], duration:300）
-   - "InputText"（inputText:"文本"）、"ClickKey"（keyCodes:[4] 如4返回/3主页/66回车）
-   - "Sleep"（duration:1000，可选 durationMax:2000）
+   - "InputText"（inputText:"文本"，支持流程变量 {{var}} / {{var[0]}} / {{last_code}}）、"ClearInput"（清空当前输入框）、"ClickKey"（keyCodes:[4] 如4返回/3主页/66回车）
+   - "Sleep"（duration:1000，可选 durationMax:2000）、"WakeUp"（点亮并解锁屏幕）
    - "StartApp" / "StopApp"（package:"com.example.app"）
-   - "AIAct"（ai:{prompt:"自然语言目标", maxSteps:3}，用于非标准弹窗/动态页面视觉操作）
+   - "SetVariable"（variable:{name:"var_name", op:"set"|"inc", value:"..."}）
+   - "HttpRequest"（http:{method:"POST", url:"https://...", headers:{}, body:"...", saveAs:"resp"}）
+   - "AIAct"（ai:{prompt:"自然语言目标（支持 {{var}}）", maxSteps:3}，用于非标准弹窗/动态页面视觉操作）
+   - "WaitForOperator"（intervention:{mode:"code"|"manual", prompt:"...", seconds:180, saveAs:"sms_code", autoInput:true}）
    - "StopTask"（终点节点，不可有 next/onError）
-6. 连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）。不要制造环路（循环请用 loop 字段）。
-7. 保留用户原有未要求删除的节点、坐标和控件/图片配置。`
+6. 识别提取与元数据：非 DirectHit 节点可设置 saveAs（变量名）与 saveRegex（提取正则）；任意节点可设置 group（分组标签）与 note（备注）。
+7. 连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）。不要制造环路（循环请用 loop 字段）。
+8. 保留用户原有未要求删除的节点、坐标和控件/图片配置。`
 
 	var userText strings.Builder
 	fmt.Fprintf(&userText, "用户指令：%s\n可用模板图片：%v\n当前工作流 JSON：\n%s", input.Instruction, imageNames, string(graphJSON))

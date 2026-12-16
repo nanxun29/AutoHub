@@ -135,7 +135,13 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 	if err != nil {
 		return Workflow{}, failPipeline(err)
 	}
-	result := Workflow{Manifest: manifest, Viewport: previous.Viewport, Nodes: make([]WorkflowNode, 0, len(fields))}
+	result := Workflow{
+		Manifest:     manifest,
+		Viewport:     previous.Viewport,
+		Defaults:     previous.Defaults,
+		TaskDefaults: previous.TaskDefaults,
+		Nodes:        make([]WorkflowNode, 0, len(fields)),
+	}
 	if err := validateWorkflowShape(result, true); err != nil {
 		return Workflow{}, failManifest(err)
 	}
@@ -163,7 +169,7 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 			return fmt.Errorf("节点「%s」：%w", id, err)
 		}
 		if old, exists := existing[id]; exists {
-			node.X, node.Y, node.Label = old.X, old.Y, old.Label
+			node.X, node.Y, node.Label, node.Note, node.Group = old.X, old.Y, old.Label, old.Note, old.Group
 			oldFields, err := buildNodePipeline(old, nil, nil, true)
 			if err == nil {
 				newFields, _ := workflowObject(raw)

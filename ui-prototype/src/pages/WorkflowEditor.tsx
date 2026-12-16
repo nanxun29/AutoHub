@@ -101,7 +101,7 @@ type Step = RecognitionSpec & {
 
 type Resource = { name: string; width: number; height: number };
 type Draft = { manifest: Manifest; nodes: Step[]; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport; defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults> };
-type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes'>;
+type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes' | 'defaults' | 'taskDefaults'>;
 type HistoryEntry = WorkflowGraph & { viewport?: Viewport };
 type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: boolean }, 'workflowStep'>;
 

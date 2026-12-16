@@ -54,12 +54,13 @@ type Manifest struct {
 }
 
 type Device struct {
-	ID        string    `gorm:"primaryKey" json:"id"`
-	Name      string    `json:"name"`
-	TokenHash string    `json:"-"`
-	LastSeen  time.Time `json:"lastSeen"`
-	Revoked   bool      `json:"revoked"`
-	Installed JSON      `json:"installed"`
+	ID             string    `gorm:"primaryKey" json:"id"`
+	Name           string    `json:"name"`
+	TokenHash      string    `json:"-"`
+	LastSeen       time.Time `json:"lastSeen"`
+	Revoked        bool      `json:"revoked"`
+	Installed      JSON      `json:"installed"`
+	OfflineAlerted bool      `json:"-"`
 }
 
 type PairingCode struct {

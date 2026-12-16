@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, Form, Input, Modal, Popconfirm, QRCode, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Card, Flex, Form, Input, InputNumber, Modal, Popconfirm, QRCode, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, json } from '../api';
 
@@ -24,6 +24,15 @@ export default function NotificationSettings() {
   const [qr, setQr] = useState<ClawbotQR>();
   const [qrStatus, setQrStatus] = useState<ClawbotQRStatus>('loading');
   const [qrError, setQrError] = useState('');
+  const [offlineAlert, setOfflineAlert] = useState<{ enabled: boolean; receiverId: string; offlineMinutes: number; notifyRecovery: boolean }>({
+    enabled: false, receiverId: '', offlineMinutes: 3, notifyRecovery: true,
+  });
+  const [savingAlert, setSavingAlert] = useState(false);
+  const [alertSaved, setAlertSaved] = useState('');
+
+  useEffect(() => {
+    void api<typeof offlineAlert>('/alerts/offline').then(setOfflineAlert).catch(() => {});
+  }, []);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [testingId, setTestingId] = useState('');
@@ -229,5 +238,46 @@ export default function NotificationSettings() {
         </>}
       </Flex>
     </Modal>
+    <Card size="small" title="设备离线主动告警（支持微信 ClawBot / Webhook / WebSocket）">
+      <Flex wrap gap="middle" align="center">
+        <Space>
+          <span>开启告警</span>
+          <Switch checked={offlineAlert.enabled} onChange={(enabled) => setOfflineAlert((a) => ({ ...a, enabled }))} />
+        </Space>
+        <Select
+          allowClear
+          style={{ width: 220 }}
+          placeholder="选择通知接收端"
+          value={offlineAlert.receiverId || undefined}
+          onChange={(receiverId) => setOfflineAlert((a) => ({ ...a, receiverId: receiverId ?? '' }))}
+          options={rows.map((r) => ({ value: r.id, label: `${r.name}（${r.transport === 'clawbot' ? '微信 ClawBot' : r.transport === 'webhook' ? 'Webhook' : 'WebSocket'}）` }))}
+        />
+        <Space>
+          <span>持续离线超过</span>
+          <InputNumber min={1} max={1440} precision={0} style={{ width: 80 }} value={offlineAlert.offlineMinutes}
+            onChange={(v) => setOfflineAlert((a) => ({ ...a, offlineMinutes: v ?? 3 }))} />
+          <span>分钟触发</span>
+        </Space>
+        <Space>
+          <span>上线恢复通知</span>
+          <Switch checked={offlineAlert.notifyRecovery} onChange={(notifyRecovery) => setOfflineAlert((a) => ({ ...a, notifyRecovery }))} />
+        </Space>
+        <Button type="primary" loading={savingAlert} onClick={async () => {
+          setSavingAlert(true);
+          setAlertSaved('');
+          setError('');
+          try {
+            const saved = await api<typeof offlineAlert>('/alerts/offline', json('PUT', offlineAlert));
+            setOfflineAlert(saved);
+            setAlertSaved('设备离线告警配置已保存');
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setSavingAlert(false);
+          }
+        }}>保存告警配置</Button>
+      </Flex>
+      {alertSaved && <Typography.Text type="success" style={{ display: 'block', marginTop: 8 }}>{alertSaved}</Typography.Text>}
+    </Card>
   </Flex>;
 }

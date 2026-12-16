@@ -144,11 +144,22 @@ func (s *server) batchInstallPlugin(c *gin.Context) {
 		internal(c, err)
 		return
 	}
+	needsWidgetV2 := archiveHasMarker(version.Archive, widgetV2Marker)
+	needsWidget := archiveHasMarker(version.Archive, widgetMarker)
+	needsInteractive := archiveHasMarker(version.Archive, interactiveMarker)
 	queued := 0
 	var skipped []string
 	for _, dev := range devices {
 		if !available(dev) {
 			skipped = append(skipped, dev.Name+":离线")
+			continue
+		}
+		if (needsWidgetV2 && !s.widgets.advanced(dev.ID)) || (needsWidget && !s.widgets.supports(dev.ID)) {
+			skipped = append(skipped, dev.Name+":客户端版本不支持控件识别")
+			continue
+		}
+		if needsInteractive && !s.interactive.supports(dev.ID) {
+			skipped = append(skipped, dev.Name+":客户端版本不支持人工处理")
 			continue
 		}
 		err := s.db.WithContext(c.Request.Context()).Create(&Command{
@@ -571,4 +582,194 @@ func (s *server) retryFailedScheduledRuns() {
 			log.Printf("scheduled retry #%d started for schedule %s on device %s (run %s)", retryRun.RetryAttempt, sched.ID, prev.DeviceID, retryRun.ID)
 		}
 	}
+}
+
+type AlertSettings struct {
+	ID             string    `gorm:"primaryKey" json:"id"`
+	Enabled        bool      `json:"enabled"`
+	ReceiverID     string    `json:"receiverId"`
+	OfflineMinutes int       `json:"offlineMinutes"`
+	NotifyRecovery bool      `json:"notifyRecovery"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func (AlertSettings) TableName() string { return "alert_settings" }
+
+func (s *server) getOfflineAlert(c *gin.Context) {
+	noStore(c)
+	var cfg AlertSettings
+	if err := s.db.WithContext(c.Request.Context()).First(&cfg, "id = ?", "offline").Error; err != nil {
+		cfg = AlertSettings{ID: "offline", Enabled: false, OfflineMinutes: 3, NotifyRecovery: true}
+	}
+	c.JSON(200, cfg)
+}
+
+func (s *server) saveOfflineAlert(c *gin.Context) {
+	noStore(c)
+	var input struct {
+		Enabled        bool   `json:"enabled"`
+		ReceiverID     string `json:"receiverId"`
+		OfflineMinutes int    `json:"offlineMinutes"`
+		NotifyRecovery bool   `json:"notifyRecovery"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	if input.OfflineMinutes < 1 || input.OfflineMinutes > 1440 {
+		fail(c, 400, "离线判定时间须在 1 至 1440 分钟之间")
+		return
+	}
+	if input.Enabled && strings.TrimSpace(input.ReceiverID) == "" {
+		fail(c, 400, "开启设备离线告警前请先选择通知接收端")
+		return
+	}
+	cfg := AlertSettings{
+		ID:             "offline",
+		Enabled:        input.Enabled,
+		ReceiverID:     strings.TrimSpace(input.ReceiverID),
+		OfflineMinutes: input.OfflineMinutes,
+		NotifyRecovery: input.NotifyRecovery,
+		UpdatedAt:      time.Now(),
+	}
+	if report(c, s.db.WithContext(c.Request.Context()).Clauses(clause.OnConflict{UpdateAll: true}).Create(&cfg).Error) {
+		return
+	}
+	c.JSON(200, cfg)
+}
+
+func (s *server) sendSystemNotice(receiverID, eventType, deviceID, summary string) {
+	if strings.TrimSpace(receiverID) == "" {
+		return
+	}
+	var r notificationReceiver
+	if s.db.First(&r, "id = ?", receiverID).Error != nil {
+		return
+	}
+	switch r.Transport {
+	case "clawbot":
+		sess, err := s.loadClawbotSession(r.ID)
+		if err != nil || sess == nil || sess.BotToken == "" || sess.ContextToken == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = s.ensureClawbotManager().sendText(ctx, *sess, summary)
+	case "webhook":
+		u, err := validateWebhookURL(r.URL)
+		if err != nil {
+			return
+		}
+		raw, err := json.Marshal(notificationEvent{
+			ID:      randomID(),
+			Type:    eventType,
+			Device:  deviceID,
+			Prompt:  summary,
+			Expires: time.Now().Add(time.Minute),
+			Mode:    "notify",
+		})
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(raw))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		_, _ = proxyHTTPClient.Do(req)
+	case "websocket":
+		s.interactive.Lock()
+		conn := s.interactive.receiverClients[r.ID]
+		s.interactive.Unlock()
+		if conn != nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			_ = conn.WriteJSON(notificationEvent{
+				ID:      randomID(),
+				Type:    eventType,
+				Device:  deviceID,
+				Prompt:  summary,
+				Expires: time.Now().Add(time.Minute),
+				Mode:    "notify",
+			})
+		}
+	}
+}
+
+func (s *server) checkDeviceOfflineAlerts() {
+	var cfg AlertSettings
+	if err := s.db.First(&cfg, "id = ?", "offline").Error; err != nil || !cfg.Enabled || cfg.ReceiverID == "" {
+		return
+	}
+	mins := cfg.OfflineMinutes
+	if mins < 1 {
+		mins = 3
+	}
+	threshold := time.Now().Add(-time.Duration(mins) * time.Minute)
+	var devices []Device
+	if err := s.db.Where("revoked = false").Find(&devices).Error; err != nil {
+		return
+	}
+	for _, dev := range devices {
+		isOnline := available(dev)
+		if !isOnline && !dev.OfflineAlerted && !dev.LastSeen.IsZero() && dev.LastSeen.Before(threshold) {
+			if s.db.Model(&Device{}).Where("id = ? AND offline_alerted = false", dev.ID).Update("offline_alerted", true).RowsAffected == 1 {
+				msg := fmt.Sprintf("【AutoHub 设备离线告警】\n设备：%s\n最后在线：%s\n已持续离线超过 %d 分钟，请检查设备供电或网络。", dev.Name, dev.LastSeen.Format("2006-01-02 15:04:05"), mins)
+				go s.sendSystemNotice(cfg.ReceiverID, "device.offline", dev.ID, msg)
+			}
+		} else if isOnline && dev.OfflineAlerted {
+			if s.db.Model(&Device{}).Where("id = ? AND offline_alerted = true", dev.ID).Update("offline_alerted", false).RowsAffected == 1 && cfg.NotifyRecovery {
+				msg := fmt.Sprintf("【AutoHub 设备恢复上线】\n设备：%s\n状态：已重新连接在线", dev.Name)
+				go s.sendSystemNotice(cfg.ReceiverID, "device.online", dev.ID, msg)
+			}
+		}
+	}
+}
+
+func (s *server) copyTaskToDevices(c *gin.Context) {
+	noStore(c)
+	sourceID := strings.TrimSpace(c.Param("id"))
+	var input struct {
+		DeviceIDs []string `json:"deviceIds"`
+	}
+	if !bind(c, &input) || len(input.DeviceIDs) == 0 || len(input.DeviceIDs) > 100 {
+		fail(c, 400, "请选择至少一台目标设备")
+		return
+	}
+	var src Task
+	if report(c, s.db.WithContext(c.Request.Context()).First(&src, "id = ?", sourceID).Error) {
+		return
+	}
+	copied := 0
+	var skipped []string
+	for _, devID := range input.DeviceIDs {
+		if devID == src.DeviceID {
+			continue
+		}
+		var dev Device
+		if s.db.WithContext(c.Request.Context()).First(&dev, "id = ? AND revoked = false", devID).Error != nil {
+			skipped = append(skipped, devID+":设备不存在")
+			continue
+		}
+		clone := Task{
+			ID:            randomID(),
+			DeviceID:      dev.ID,
+			Name:          src.Name,
+			PluginID:      src.PluginID,
+			ActionID:      src.ActionID,
+			Configuration: src.Configuration,
+		}
+		err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			if _, err := deviceItem(tx, dev, clone); err != nil {
+				return err
+			}
+			return tx.Create(&clone).Error
+		})
+		if err != nil {
+			skipped = append(skipped, dev.Name+":"+err.Error())
+			continue
+		}
+		copied++
+	}
+	c.JSON(200, gin.H{"copied": copied, "skipped": skipped})
 }

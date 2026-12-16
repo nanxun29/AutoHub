@@ -1,7 +1,7 @@
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
-import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Image, Input, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Image, Input, Modal, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ApartmentOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, RobotOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { PageContainer, ProForm, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
@@ -341,6 +341,8 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   const [preview, setPreview] = useState<Device>();
   const [logDevice, setLogDevice] = useState<string>();
   const [logStatus, setLogStatus] = useState<string>();
+  const [copyingTask, setCopyingTask] = useState<Task>();
+  const [copyTargets, setCopyTargets] = useState<string[]>([]);
   const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [debug, setDebug] = useState(false);
@@ -580,8 +582,16 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
         {page.path === '/tasks' && <ProTable<Task> rowKey="id" search={false} options={false} pagination={false} dataSource={deviceTasks.filter(t => matches(t.name, t.pluginId))} scroll={{ x: 560 }}
           rowSelection={{ selectedRowKeys: runnable.map(({ id }) => id), onChange: (keys) => select(keys.map(String)) }} columns={[
             { title: '任务', dataIndex: 'name' }, { title: '插件', dataIndex: 'pluginId' }, { title: '执行次数', dataIndex: ['configuration', 'count'] },
-            { title: '操作', valueType: 'option', render: (_, task) => [<Button key="edit" type="link" onClick={() => setDetail({ kind: 'task', task })}>编辑</Button>,
-              <Popconfirm key="delete" title={`删除「${task.name}」？`} description="执行记录会保留。" onConfirm={() => action(() => api(`/tasks/${task.id}`, { method: 'DELETE' }))}><Button danger type="link">删除</Button></Popconfirm>] },
+            { title: '操作', valueType: 'option', render: (_, task) => [
+              <Button key="run" type="link" disabled={!device || !online(device)} onClick={() => void action(async () => {
+                const started = await api<Run>('/runs', json('POST', { deviceId: task.deviceId, taskIds: [task.id] }));
+                setDetail({ kind: 'run', id: started.id });
+                void message.success(`已启动「${task.name}」`);
+              })}>立即执行</Button>,
+              <Button key="copy" type="link" disabled={data.devices.length <= 1} onClick={() => { setCopyingTask(task); setCopyTargets([]); }}>复制到其他设备</Button>,
+              <Button key="edit" type="link" onClick={() => setDetail({ kind: 'task', task })}>编辑</Button>,
+              <Popconfirm key="delete" title={`删除「${task.name}」？`} description="执行记录会保留。" onConfirm={() => action(() => api(`/tasks/${task.id}`, { method: 'DELETE' }))}><Button danger type="link">删除</Button></Popconfirm>,
+            ] },
           ]} />}
         {page.path === '/logs' && <>
           <Flex wrap gap="small" align="center" style={{ marginBottom: 12 }}>
@@ -639,6 +649,30 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
       </Flex>
       {preview && <DevicePreview key={preview.id} device={preview.id} name={preview.name} close={() => setPreview(undefined)} />}
       <Drawer open={!!detail} title={heading} size={520} destroyOnHidden onClose={() => setDetail(undefined)}>{drawer()}</Drawer>
+      <Modal
+        open={!!copyingTask}
+        title={`复制任务「${copyingTask?.name ?? ''}」到其他设备`}
+        okText="确认复制"
+        okButtonProps={{ disabled: copyTargets.length === 0 }}
+        onCancel={() => setCopyingTask(undefined)}
+        onOk={() => copyingTask && void action(async () => {
+          const res = await api<{ copied: number; skipped?: string[] }>(`/tasks/${copyingTask.id}/copy`, json('POST', { deviceIds: copyTargets }));
+          setCopyingTask(undefined);
+          if (res.skipped?.length) void message.warning(`已复制到 ${res.copied} 台设备，跳过：${res.skipped.join('；')}`);
+          else void message.success(`已复制到 ${res.copied} 台设备`);
+        })}
+      >
+        <Flex vertical gap="small">
+          <Typography.Text type="secondary">将完整复制任务名称、执行次数与初始流程变量（目标设备需已安装对应插件）。</Typography.Text>
+          <Select
+            mode="multiple"
+            placeholder="选择一台或多台目标设备"
+            value={copyTargets}
+            onChange={setCopyTargets}
+            options={data.devices.filter((d) => d.id !== copyingTask?.deviceId).map((d) => ({ value: d.id, label: d.name }))}
+          />
+        </Flex>
+      </Modal>
     </PageContainer>
   </ProLayout></>;
 }
