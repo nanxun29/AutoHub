@@ -68,6 +68,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         private set
     @Volatile var reuseNextScreen: Boolean = false
     @Volatile var textSetter: ((String) -> Boolean)? = null
+    @Volatile var textResolver: ((String) -> String)? = null
     private var lastPng: ByteArray? = null
     private var lastFrame: CoordinateFrame? = null
     private var lastWidgetGeometry: ScreenGeometry? = null
@@ -121,7 +122,8 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         } }
         touchUp = ShellControllerCallbacks.Code { id, _ -> perform("触摸抬起") { up(id) } }
         clickKey = ShellControllerCallbacks.Code { code, _ -> perform("按键") { key(code, true); key(code, false) } }
-        inputText = ShellControllerCallbacks.Text { text, _ -> perform("输入文本") {
+        inputText = ShellControllerCallbacks.Text { rawText, _ -> perform("输入文本") {
+            val text = textResolver?.invoke(rawText) ?: rawText
             if ((textSetter ?: ::setFocusedInputText)(text)) return@perform
             if (setSystemClipboard(text)) {
                 key(KeyEvent.KEYCODE_PASTE, true)

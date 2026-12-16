@@ -1,0 +1,155 @@
+package main
+
+import (
+	"regexp"
+	"strings"
+)
+
+const setVarAction = "AutoHubSetVar"
+
+var varNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,47}$`)
+
+type WorkflowVariable struct {
+	Name  string `json:"name"`
+	Value string `json:"value,omitempty"`
+	Op    string `json:"op,omitempty"` // "set" (default) or "inc"
+}
+
+func (v *WorkflowVariable) validate(incomplete bool) error {
+	if v == nil {
+		if incomplete {
+			return nil
+		}
+		return badRequest("请填写变量配置")
+	}
+	name := strings.TrimSpace(v.Name)
+	if !incomplete && name == "" {
+		return badRequest("请填写变量名")
+	}
+	if name != "" && !varNamePattern.MatchString(name) {
+		return badRequest("变量名须以字母或下划线开头，仅含字母、数字和下划线（最多 48 位）")
+	}
+	if len(v.Value) > 2000 {
+		return badRequest("变量值不能超过 2000 字")
+	}
+	if v.Op != "" && v.Op != "set" && v.Op != "inc" {
+		return badRequest("变量操作类型仅支持 set 或 inc")
+	}
+	return nil
+}
+
+func validateWorkflowDefaults(d *WorkflowDefaults) error {
+	if d == nil {
+		return nil
+	}
+	if d.Timeout != nil && (*d.Timeout < 0 || *d.Timeout > 120000) {
+		return badRequest("默认后继识别超时须在 0 至 120000 毫秒")
+	}
+	if d.Attempts != nil && (*d.Attempts < 1 || *d.Attempts > 50) {
+		return badRequest("默认识别尝试次数须在 1 至 50 次")
+	}
+	if d.IntervalMs != nil && (*d.IntervalMs < 0 || *d.IntervalMs > 60000) {
+		return badRequest("默认重试间隔须在 0 至 60000 毫秒")
+	}
+	return nil
+}
+
+func mergeWorkflowDefaults(base, override *WorkflowDefaults) WorkflowDefaults {
+	var out WorkflowDefaults
+	if base != nil {
+		out = *base
+	}
+	if override != nil {
+		if override.Timeout != nil {
+			out.Timeout = override.Timeout
+		}
+		if override.Attempts != nil {
+			out.Attempts = override.Attempts
+		}
+		if override.IntervalMs != nil {
+			out.IntervalMs = override.IntervalMs
+		}
+	}
+	return out
+}
+
+func resolveNodeDefaults(graph Workflow) map[string]WorkflowDefaults {
+	nodes := make(map[string]WorkflowNode, len(graph.Nodes))
+	for _, n := range graph.Nodes {
+		nodes[n.ID] = n
+	}
+	owners := map[string]map[int]bool{}
+	for idx, task := range graph.Manifest.Tasks {
+		if task.Entry == "" {
+			continue
+		}
+		queue := []string{task.Entry}
+		seen := map[string]bool{}
+		for len(queue) > 0 {
+			id := queue[0]
+			queue = queue[1:]
+			if seen[id] {
+				continue
+			}
+			node, ok := nodes[id]
+			if !ok {
+				continue
+			}
+			seen[id] = true
+			if owners[id] == nil {
+				owners[id] = map[int]bool{}
+			}
+			owners[id][idx] = true
+			for _, next := range node.outgoing() {
+				if next != "" && !seen[next] {
+					queue = append(queue, next)
+				}
+			}
+		}
+	}
+	result := make(map[string]WorkflowDefaults, len(graph.Nodes))
+	for _, n := range graph.Nodes {
+		var taskDefaults *WorkflowDefaults
+		if set := owners[n.ID]; len(set) == 1 {
+			for idx := range set {
+				taskDefaults = graph.TaskDefaults[graph.Manifest.Tasks[idx].ID]
+			}
+		}
+		result[n.ID] = mergeWorkflowDefaults(graph.Defaults, taskDefaults)
+	}
+	return result
+}
+
+func applyNodeDefaults(n WorkflowNode, d WorkflowDefaults) (WorkflowNode, bool) {
+	if n.Disabled || n.Action == "StopTask" || n.Loop != nil || n.listener() {
+		return n, false
+	}
+	if n.Timeout == nil && d.Timeout != nil {
+		v := *d.Timeout
+		n.Timeout = &v
+	}
+	synthesizedPolicy := false
+	if n.Policy != nil {
+		cp := *n.Policy
+		if cp.Attempts == 0 && d.Attempts != nil {
+			cp.Attempts = *d.Attempts
+		}
+		if cp.Interval == 0 && d.IntervalMs != nil {
+			cp.Interval = *d.IntervalMs
+		}
+		n.Policy = &cp
+	} else if n.Recognition != "DirectHit" && n.Recognition != "" && d.Attempts != nil && *d.Attempts > 0 {
+		interval := 300
+		if d.IntervalMs != nil {
+			interval = *d.IntervalMs
+		}
+		n.Policy = &RecognitionPolicy{
+			Mode:     "step",
+			Miss:     "stop",
+			Attempts: *d.Attempts,
+			Interval: interval,
+		}
+		synthesizedPolicy = true
+	}
+	return n, synthesizedPolicy
+}

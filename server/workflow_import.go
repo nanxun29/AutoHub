@@ -50,7 +50,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			if err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
-			if err := workflowFields(fields, "id", "name", "version", "description", "tasks"); err != nil {
+			if err := workflowFields(fields, "id", "name", "version", "description", "tasks", "defaults", "taskDefaults"); err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
 			var tasks []json.RawMessage
@@ -66,9 +66,17 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 					return graph, assets, badRequest(fmt.Sprintf("plugin.json · tasks[%d]：%s", i, err))
 				}
 			}
-			if err := json.Unmarshal(data, &graph.Manifest); err != nil {
+			var pkg struct {
+				Manifest
+				Defaults     *WorkflowDefaults            `json:"defaults,omitempty"`
+				TaskDefaults map[string]*WorkflowDefaults `json:"taskDefaults,omitempty"`
+			}
+			if err := json.Unmarshal(data, &pkg); err != nil {
 				return graph, assets, badRequest("plugin.json：字段格式无效")
 			}
+			graph.Manifest = pkg.Manifest
+			graph.Defaults = pkg.Defaults
+			graph.TaskDefaults = pkg.TaskDefaults
 		case strings.HasPrefix(file.Name, "image/"):
 			image, err := decodeWorkflowImage(strings.TrimPrefix(file.Name, "image/"), data)
 			if err != nil {
@@ -272,6 +280,27 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			node.ReuseScreen = reuse
 			delete(attach, "autohubReuse")
 		}
+		if flag, ok := attach["autohubSaveAs"]; ok {
+			var name string
+			if json.Unmarshal(flag, &name) != nil {
+				return node, fmt.Errorf("变量名无效")
+			}
+			node.SaveAs = name
+			delete(attach, "autohubSaveAs")
+		}
+		if flag, ok := attach["autohubSaveRegex"]; ok {
+			var pattern string
+			if json.Unmarshal(flag, &pattern) != nil {
+				return node, fmt.Errorf("变量提取正则无效")
+			}
+			node.SaveRegex = pattern
+			delete(attach, "autohubSaveRegex")
+		}
+		defaultPolicy := false
+		if flag, ok := attach["autohubDefaultPolicy"]; ok {
+			_ = json.Unmarshal(flag, &defaultPolicy)
+			delete(attach, "autohubDefaultPolicy")
+		}
 		if flag, ok := attach["autohubPolicy"]; ok {
 			fields, e := workflowObject(flag)
 			if e != nil || workflowFields(fields, "mode", "miss", "onMiss", "attempts", "intervalMs", "timeoutMs", "maxHits", "cooldownMs", "cases") != nil || json.Unmarshal(flag, &node.Policy) != nil || node.Policy == nil {
@@ -281,6 +310,9 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 				if err := importCases(cases, node.Policy, incomplete); err != nil {
 					return node, err
 				}
+			}
+			if defaultPolicy {
+				node.Policy = nil
 			}
 			delete(attach, "autohubPolicy")
 		}
@@ -321,10 +353,19 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
+		if name == setVarAction {
+			var v WorkflowVariable
+			if err := read("custom_action_param", &v); err != nil || v.validate(incomplete) != nil {
+				return node, fmt.Errorf("变量设置参数无效")
+			}
+			node.Action = "SetVariable"
+			node.Variable = &v
+			break
+		}
 		if name == aiActAction {
 			var ai WorkflowAIAct
 			if err := read("custom_action_param", &ai); err != nil {

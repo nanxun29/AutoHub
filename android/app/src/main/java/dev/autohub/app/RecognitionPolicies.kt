@@ -51,23 +51,24 @@ private fun JSONObject.links(key: String): List<String> = when (val v = opt(key)
     else -> emptyList()
 }
 
-internal class ResultCase(private val op: String, private val value: String) {
-    private val pattern = if (op == "regex") runCatching { Regex(value) }.getOrNull() else null
-
-    fun matches(text: String): Boolean = when (op) {
-        "eq" -> text == value
-        "ne" -> text != value
-        "contains" -> text.contains(value)
-        "regex" -> pattern?.containsMatchIn(text) == true
-        else -> {
-            val number = decimal.find(text)?.value?.replace(",", "")?.toBigDecimalOrNull()
-            val threshold = value.toBigDecimalOrNull()
-            if (number == null || threshold == null) false else when (op) {
-                "gt" -> number > threshold
-                "ge" -> number >= threshold
-                "lt" -> number < threshold
-                "le" -> number <= threshold
-                else -> false
+internal class ResultCase(private val op: String, private val rawValue: String, private val resolve: (String) -> String = { it }) {
+    fun matches(text: String): Boolean {
+        val value = resolve(rawValue)
+        return when (op) {
+            "eq" -> text == value
+            "ne" -> text != value
+            "contains" -> text.contains(value)
+            "regex" -> runCatching { Regex(value).containsMatchIn(text) }.getOrDefault(false)
+            else -> {
+                val number = decimal.find(text)?.value?.replace(",", "")?.toBigDecimalOrNull()
+                val threshold = value.toBigDecimalOrNull()
+                if (number == null || threshold == null) false else when (op) {
+                    "gt" -> number > threshold
+                    "ge" -> number >= threshold
+                    "lt" -> number < threshold
+                    "le" -> number <= threshold
+                    else -> false
+                }
             }
         }
     }
@@ -77,7 +78,11 @@ internal class ResultCase(private val op: String, private val value: String) {
     }
 }
 
-internal class RecognitionPolicies(private val maa: Maa, private val report: (String) -> Unit) {
+internal class RecognitionPolicies(
+    private val maa: Maa,
+    private val report: (String) -> Unit,
+    private val variables: WorkflowVariables = WorkflowVariables(),
+) {
     private val windows = mutableMapOf<String, ProbeWindow>()
     private val probes = mutableMapOf<String, String>()
     private val misses = mutableMapOf<String, String>()
@@ -202,7 +207,7 @@ internal class RecognitionPolicies(private val maa: Maa, private val report: (St
                 if (p.getString("mode") == "conditions") {
                     conditions[id] = cases.map { add(it.getJSONObject("probe").put("action", "DoNothing")) }
                 } else {
-                    comparisons[id] = cases.map { ResultCase(it.getString("op"), it.getString("value")) }
+                    comparisons[id] = cases.map { ResultCase(it.getString("op"), it.getString("value")) { raw -> variables.resolve(raw) } }
                 }
                 val exits = cases.mapIndexed { index, case ->
                     val exit = add(custom(helper()).put("next", JSONArray().put(case.getString("target"))))

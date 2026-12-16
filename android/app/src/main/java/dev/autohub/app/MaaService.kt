@@ -123,12 +123,14 @@ class MaaService : IMaaService.Stub() {
             val local = ShellController(maa, root, diagnostics::stage, usesWidgets)
             val widget = if (usesWidgets) WidgetRecognition(maa, local, { synchronized(handles) { stopped } }, diagnostics::stage) else null
             local.textSetter = widget?.let { w -> { text -> w.setFocusedText(text) } }
+            val variables = WorkflowVariables()
+            local.textResolver = { raw -> variables.resolve(raw) { missing -> diagnostics.stage("变量「$missing」未设置，按空值处理") } }
             val adaptive = AdaptiveCoordinates(maa, local, diagnostics::stage)
-            val policies = RecognitionPolicies(maa, diagnostics::stage)
+            val policies = RecognitionPolicies(maa, diagnostics::stage, variables)
             val loopScreen = LoopScreen(maa, root, adaptive, { synchronized(handles) { stopped } }, diagnostics::stage)
             val appTests = AppTestAction(root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
-            val interactive = InteractivePipeline(local, root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
-            val aiPipeline = AiPipeline(local, root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
+            val interactive = InteractivePipeline(local, root, intervention, variables, { synchronized(handles) { stopped } }, diagnostics::stage)
+            val aiPipeline = AiPipeline(local, root, intervention, variables, { synchronized(handles) { stopped } }, diagnostics::stage)
             var controller: Pointer? = null
             var tasker: Pointer? = null
             val checkAndroid = CustomRecognition { _, _, _, _, _, _, roi, _, box, detail ->
@@ -151,13 +153,45 @@ class MaaService : IMaaService.Stub() {
                 }
                 if (synchronized(handles) { stopped }) 0 else 1
             }
+            val setVarAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
+                    val name = cfg.optString("name").trim()
+                    if (name.isEmpty()) return@runCatching 0.toByte()
+                    val op = cfg.optString("op", "set").trim().lowercase()
+                    val rawVal = cfg.optString("value")
+                    val resolved = if (op == "inc") variables.increment(name, variables.resolve(rawVal))
+                        else variables.resolve(rawVal).also { variables.set(name, it) }
+                    diagnostics.stage("变量「$name」已设置为「${resolved.take(30)}」")
+                    1.toByte()
+                }.getOrDefault(0.toByte())
+            }
             val reuseNodes = mutableSetOf<String>()
+            val saveAsRules = mutableMapOf<String, Pair<String, String>>()
             var usesCoordinates = false
             val contextSink = MaaEventSink { context, event, details, _ ->
                 if (event != null && details != null) {
                     if (event == "Node.Recognition.Starting") {
                         val nodeId = runCatching { org.json.JSONObject(details).optString("name") }.getOrDefault("")
                         local.reuseNextScreen = nodeId in reuseNodes
+                    }
+                    if (event == "Node.Recognition.Succeeded" && saveAsRules.isNotEmpty()) {
+                        runCatching {
+                            val obj = org.json.JSONObject(details)
+                            val nodeId = obj.optString("name")
+                            val rule = saveAsRules[nodeId]
+                            if (rule != null) {
+                                val detail = obj.optJSONObject("reco_details")?.optJSONObject("detail")
+                                    ?: obj.optJSONObject("detail")
+                                val rawText = detail?.optJSONObject("best")?.optString("text").orEmpty()
+                                    .ifEmpty { detail?.optJSONArray("all")?.optJSONObject(0)?.optString("text").orEmpty() }
+                                    .ifEmpty { detail?.optString("text").orEmpty() }
+                                val extracted = WorkflowVariables.extractText(rawText, rule.second)
+                                variables.set(rule.first, extracted)
+                                variables.set("last_text", extracted)
+                                diagnostics.stage("已提取变量「${rule.first}」= ${extracted.take(30)}")
+                            }
+                        }
                     }
                     if (context != null && usesCoordinates) runCatching { adaptive.remember(context, event, details) }
                     val stage = when (event) {
@@ -185,8 +219,13 @@ class MaaService : IMaaService.Stub() {
                     if (wf.isFile) {
                         val obj = org.json.JSONObject(wf.readText())
                         for (k in obj.keys()) {
-                            if (obj.optJSONObject(k)?.optJSONObject("attach")?.optBoolean("autohubReuse") == true) {
+                            val attach = obj.optJSONObject(k)?.optJSONObject("attach") ?: continue
+                            if (attach.optBoolean("autohubReuse")) {
                                 reuseNodes.add(k)
+                            }
+                            val saveAs = attach.optString("autohubSaveAs").trim()
+                            if (saveAs.isNotEmpty()) {
+                                saveAsRules[k] = saveAs to attach.optString("autohubSaveRegex")
                             }
                         }
                     }
@@ -205,6 +244,9 @@ class MaaService : IMaaService.Stub() {
                 }
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubSleep", sleepAction, null).toInt() != 0) {
                     "无法注册内置等待动作"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, SET_VAR_ACTION, setVarAction, null).toInt() != 0) {
+                    "无法注册内置变量设置动作"
                 }
                 aiPipeline.register(maa, resource)
                 val bundle = maa.MaaResourcePostBundle(resource, root.absolutePath)

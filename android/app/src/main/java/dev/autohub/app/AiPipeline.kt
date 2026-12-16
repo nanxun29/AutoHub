@@ -15,6 +15,7 @@ internal class AiPipeline(
     private val controller: ShellController,
     private val work: File,
     private val bridge: IMaaIntervention,
+    private val variables: WorkflowVariables,
     private val stopped: () -> Boolean,
     private val report: (String) -> Unit,
 ) {
@@ -64,7 +65,7 @@ internal class AiPipeline(
         try {
             check(!stopped()) { "任务已停止" }
             val cfg = JSONObject(config)
-            val prompt = cfg.optString("prompt").trim()
+            val prompt = variables.resolve(cfg.optString("prompt")).trim()
             check(prompt.isNotEmpty()) { "AI 操作目标为空" }
             val maxSteps = cfg.optInt("maxSteps", 3).coerceIn(1, 8)
             val configId = cfg.optString("configId").trim()

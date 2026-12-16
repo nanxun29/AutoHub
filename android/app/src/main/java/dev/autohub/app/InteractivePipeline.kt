@@ -85,6 +85,7 @@ internal class InteractivePipeline(
     private val controller: ShellController,
     private val work: File,
     private val bridge: IMaaIntervention,
+    private val variables: WorkflowVariables,
     private val stopped: () -> Boolean,
     private val report: (String) -> Unit,
 ) {
@@ -100,6 +101,12 @@ internal class InteractivePipeline(
         try {
             check(!stopped()) { "任务已停止" }
             val settings = JSONObject(config)
+            val rawPrompt = settings.optString("prompt")
+            if (rawPrompt.isNotEmpty()) {
+                settings.put("prompt", variables.resolve(rawPrompt))
+            }
+            val saveAs = settings.optString("saveAs").trim()
+            val autoInput = settings.optBoolean("autoInput", true)
             val seconds = settings.getInt("seconds").coerceIn(30, 600)
             val qr = settings.optString("mode") == "qr"
             val image = if (qr) extractQr(work, settings.optJSONArray("region")) else ByteArray(0)
@@ -123,13 +130,20 @@ internal class InteractivePipeline(
                     val kind = request.getString("kind")
                     val final = kind == "code" || kind == "continue"
                     val fresh = SystemClock.elapsedRealtime() - since < request.optLong("ttlMs")
-                    val ok = fresh && !stopped() && SystemClock.elapsedRealtime() < deadline &&
+                    val codeText = if (kind == "code") request.optString("text") else ""
+                    if (kind == "code" && fresh && !stopped()) {
+                        variables.set("last_code", codeText)
+                        if (saveAs.isNotEmpty()) variables.set(saveAs, codeText)
+                    }
+                    val ok = fresh && !stopped() && SystemClock.elapsedRealtime() < deadline && (
+                        (kind == "code" && !autoInput) ||
                         runCatching { controller.operatorInput(request) }.getOrDefault(false)
+                    )
                     val confirmed = bridge.finish(id, request.getString("id"), ok, false)
                     if (final) {
                         check(ok && confirmed && !stopped()) { "人工处理未能确认" }
                         waiting = false
-                        report("人工处理已完成，继续流程")
+                        report(if (kind == "code" && !autoInput) "已接收验证码并存入变量${if (saveAs.isNotEmpty()) "「$saveAs」" else "「last_code」"}" else "人工处理已完成，继续流程")
                         return 1
                     }
                 }

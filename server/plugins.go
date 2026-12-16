@@ -206,6 +206,7 @@ func validateArchive(data []byte) (Manifest, error) {
 						usesInstall = usesInstall || authored.Install != nil
 					} else if authored.Intervention != nil {
 						usesInteractive = true
+					} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" {
 					} else {
 						return manifest, errors.New("不支持的自定义动作")
 					}

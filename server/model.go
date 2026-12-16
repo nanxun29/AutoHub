@@ -33,6 +33,12 @@ func encoded(value any) JSON {
 	return data
 }
 
+type WorkflowDefaults struct {
+	Timeout    *int `json:"timeout,omitempty"`
+	Attempts   *int `json:"attempts,omitempty"`
+	IntervalMs *int `json:"intervalMs,omitempty"`
+}
+
 type Action struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`

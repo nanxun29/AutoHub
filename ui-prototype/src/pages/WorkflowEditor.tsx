@@ -30,9 +30,11 @@ import type { Receiver } from './NotificationSettings';
 import type { AIConfigItem } from './AISettings';
 import AIAssistModal from './AIAssistModal';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable';
 type AIActSpec = { prompt: string; maxSteps?: number; configId?: string };
-type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[] };
+type VariableSpec = { name: string; value?: string; op?: 'set' | 'inc' };
+type WorkflowDefaults = { timeout?: number; attempts?: number; intervalMs?: number };
+type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[]; saveAs?: string; autoInput?: boolean };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
 const newCase = (result: boolean): SwitchCase => result ? {op:'eq',value:''} : {spec:{recognition:'OCR'}};
@@ -80,6 +82,9 @@ type Step = RecognitionSpec & {
   policy?: Policy;
   intervention?: InterventionSpec;
   ai?: AIActSpec;
+  variable?: VariableSpec;
+  saveAs?: string;
+  saveRegex?: string;
   target?: number[];
   begin?: number[];
   end?: number[];
@@ -95,7 +100,7 @@ type Step = RecognitionSpec & {
 };
 
 type Resource = { name: string; width: number; height: number };
-type Draft = { manifest: Manifest; nodes: Step[]; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport };
+type Draft = { manifest: Manifest; nodes: Step[]; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport; defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults> };
 type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes'>;
 type HistoryEntry = WorkflowGraph & { viewport?: Viewport };
 type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: boolean }, 'workflowStep'>;
@@ -103,7 +108,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
   DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
-  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作',
+  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量',
 };
 const keyPresets = [
   { value: 4, label: '返回 (4)' }, { value: 3, label: '主页 (3)' }, { value: 187, label: '多任务 (187)' },
@@ -116,7 +121,7 @@ const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
   DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
-  InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined,
+  InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined,
 };
 const recognitionIcons: Record<RecognitionSpec['recognition'], typeof AimOutlined> = {
   DirectHit: CheckCircleOutlined, ColorMatch: HighlightOutlined, TemplateMatch: PictureOutlined, OCR: ScanOutlined,
@@ -135,6 +140,7 @@ const usesPackage = (action: ActionType) => action === 'StartApp' || action === 
 function actionDefaults(action: ActionType): Partial<Step> {
   return { action, install: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
     ai: action === 'AIAct' ? { prompt: '', maxSteps: 3 } : undefined,
+    variable: action === 'SetVariable' ? { name: '', value: '', op: 'set' } : undefined,
     intervention: action === 'WaitForOperator' || action === 'NotifyQR'
       ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined };
 }
@@ -307,6 +313,7 @@ const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, curre
         动作 <strong>{actionLabels[step.action]}</strong>
         {step.action === 'Sleep' && ` ${((step.duration ?? 1000) / 1000).toFixed(step.duration && step.duration % 1000 ? 1 : 0)}${step.durationMax && step.durationMax > (step.duration ?? 1000) ? `–${(step.durationMax / 1000).toFixed(step.durationMax % 1000 ? 1 : 0)}` : ''} 秒`}
         {step.action === 'AIAct' && step.ai?.prompt && ` · ${step.ai.prompt.slice(0, 14)}${step.ai.prompt.length > 14 ? '…' : ''}`}
+        {step.action === 'SetVariable' && step.variable?.name && ` · ${step.variable.name}${step.variable.op === 'inc' ? ' +=' : ' ='} ${step.variable.value ?? (step.variable.op === 'inc' ? '1' : '')}`}
         {appTestHints[step.action] && step.package && <span title={step.package}> · {step.package}</span>}
       </Typography.Text>
       {!step.disabled && <Typography.Text className="workflow-step-summary">识别 <strong>{recognitionLabels[step.recognition]}</strong></Typography.Text>}
@@ -333,6 +340,54 @@ function TimeInput({ label, placeholder, value, onChange }: {
     value={value ?? null} onChange={(next) => onChange(next ?? undefined)} /></Field>;
 }
 
+function DefaultsFields({ value, inherited, onChange }: {
+  value?: WorkflowDefaults;
+  inherited?: WorkflowDefaults;
+  onChange: (next?: WorkflowDefaults) => void;
+}) {
+  const cur = value ?? {};
+  const patch = (delta: Partial<WorkflowDefaults>) => {
+    const merged: WorkflowDefaults = { ...cur, ...delta };
+    if (merged.timeout == null && merged.attempts == null && merged.intervalMs == null) onChange(undefined);
+    else onChange(merged);
+  };
+  return <>
+    <Field label="默认后继识别超时（毫秒）">
+      <InputNumber min={0} max={120000} step={1000} precision={0} style={{ width: '100%' }}
+        placeholder={inherited?.timeout != null ? `继承插件默认 ${inherited.timeout}ms` : '系统默认（20000）'}
+        value={cur.timeout ?? null} onChange={(v) => patch({ timeout: v ?? undefined })} />
+    </Field>
+    <Field label="默认识别尝试次数（1–50）">
+      <InputNumber min={1} max={50} precision={0} style={{ width: '100%' }}
+        placeholder={inherited?.attempts != null ? `继承插件默认 ${inherited.attempts} 次` : '留空不限制'}
+        value={cur.attempts ?? null} onChange={(v) => patch({ attempts: v ?? undefined })} />
+    </Field>
+    <Field label="默认重试间隔（毫秒）">
+      <InputNumber min={0} max={60000} step={100} precision={0} style={{ width: '100%' }}
+        placeholder={inherited?.intervalMs != null ? `继承插件默认 ${inherited.intervalMs}ms` : '默认 300ms'}
+        value={cur.intervalMs ?? null} onChange={(v) => patch({ intervalMs: v ?? undefined })} />
+    </Field>
+  </>;
+}
+
+function SetVariableFields({ value, update }: { value?: VariableSpec; update: (value: VariableSpec) => void }) {
+  const cur: VariableSpec = value ?? { name: '', value: '', op: 'set' };
+  return <>
+    <Field label="变量名（字母/下划线开头）">
+      <Input aria-label="变量名" placeholder="例如 sms_code / retry_cnt" value={cur.name}
+        onChange={(e) => update({ ...cur, name: e.target.value.trim() })} />
+    </Field>
+    <Field label="操作方式">
+      <Select aria-label="变量操作" value={cur.op ?? 'set'} onChange={(op) => update({ ...cur, op })}
+        options={[{ value: 'set', label: '赋值（支持 {{变量}} 拼接）' }, { value: 'inc', label: '数值递增（如 +1）' }]} />
+    </Field>
+    <Field label={cur.op === 'inc' ? '递增步长（默认 1）' : '变量值（支持 {{last_code}} 等插值）'}>
+      <Input aria-label="变量值" placeholder={cur.op === 'inc' ? '1' : '例如：验证码 {{last_code}}'} value={cur.value ?? ''}
+        onChange={(e) => update({ ...cur, value: e.target.value })} />
+    </Field>
+  </>;
+}
+
 function AIActFields({ value, update }: { value?: AIActSpec; update: (value: AIActSpec) => void }) {
   const [configs, setConfigs] = useState<AIConfigItem[]>([]);
   useEffect(() => {
@@ -342,7 +397,7 @@ function AIActFields({ value, update }: { value?: AIActSpec; update: (value: AIA
   }, []);
   const current: AIActSpec = value ?? { prompt: '', maxSteps: 3 };
   return <>
-    <Field label="AI 操作目标（自然语言描述）">
+    <Field label="AI 操作目标（自然语言描述，支持 {{变量}}）">
       <Input.TextArea
         aria-label="AI 操作目标"
         rows={3}
@@ -395,7 +450,17 @@ function InterventionFields({ action, value, update }: { action: ActionType; val
         : <Select value={config.mode} onChange={(mode) => update({ ...config, mode })}
           options={[{ value: 'manual', label: '手动操作后确认' }, { value: 'code', label: '人工提交验证码' }]} />}
     </Field>
-    <Field label="人工处理提示"><Input value={config.prompt ?? ''} maxLength={350} onChange={(e) => update({ ...config, prompt: e.target.value })} /></Field>
+    <Field label="人工处理提示（支持 {{变量}}）"><Input value={config.prompt ?? ''} maxLength={350} onChange={(e) => update({ ...config, prompt: e.target.value })} /></Field>
+    {!qr && config.mode === 'code' && <>
+      <Field label="验证码存入变量名（可选，同时自动写入 last_code）">
+        <Input placeholder="例如 sms_code（后续可用 {{sms_code}} 或 {{sms_code[0]}}）" value={config.saveAs ?? ''}
+          onChange={(e) => update({ ...config, saveAs: e.target.value.trim() || undefined })} />
+      </Field>
+      <Field label="收到验证码后立即输入到当前焦点框">
+        <Switch checked={config.autoInput !== false} checkedChildren="自动输入" unCheckedChildren="仅存变量"
+          onChange={(checked) => update({ ...config, autoInput: checked ? undefined : false })} />
+      </Field>
+    </>}
     <Field label={qr ? '通知接收端（必选）' : '通知接收端（可选）'}><Select allowClear={!qr} value={config.receiverId} options={options}
       placeholder={loadError ? '无法加载接收端' : '在「通知接收端」配置'} onChange={(receiverId) => update({ ...config, receiverId })} /></Field>
     <Field label="有效期（秒）"><InputNumber min={30} max={600} precision={0} value={config.seconds} onChange={(seconds) => update({ ...config, seconds: seconds ?? 180 })} /></Field>
@@ -638,6 +703,16 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       models={models} nodes={references} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
       relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)}
       clearRelativeRegion={() => clearPosition('roi')} />
+    {step.recognition !== 'DirectHit' && <>
+      <Field label="提取识别文字存入变量（可选）">
+        <Input placeholder="例如 title（后续用 {{title}} 引用）" value={step.saveAs ?? ''}
+          onChange={(e) => update({ saveAs: e.target.value.trim() || undefined })} />
+      </Field>
+      {step.saveAs && <Field label="提取正则（可选，优先取括号捕获组 1）">
+        <Input placeholder="例如 (\\d{6})" value={step.saveRegex ?? ''}
+          onChange={(e) => update({ saveRegex: e.target.value || undefined })} />
+      </Field>}
+    </>}
     </details>
 
     <details open><summary>动作配置</summary>
@@ -659,6 +734,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       </Field>
     </>}
     {step.action === 'AIAct' && <AIActFields value={step.ai} update={(ai) => update({ ai })} />}
+    {step.action === 'SetVariable' && <SetVariableFields value={step.variable} update={(variable) => update({ variable })} />}
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {step.action === 'InstallApp' && <InstallFields value={step.install} models={models} onChange={install=>update({install})}/>}
     {usesPackage(step.action) && <Field label="Android 应用包名">
@@ -717,8 +793,8 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         <Button icon={<PlusOutlined />} onClick={() => update({ keyCodes: [...(step.keyCodes ?? []), 0] })}>添加键码</Button>
       </Flex>
     </Field>}
-    {step.action === 'InputText' && <Field label="要输入的文本">
-      <Input.TextArea aria-label="要输入的文本" rows={3} value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
+    {step.action === 'InputText' && <Field label="要输入的文本（支持 {{last_code}} / {{var}} / {{var[0]}}）">
+      <Input.TextArea aria-label="要输入的文本" rows={3} placeholder="支持中文与流程变量，例如 {{sms_code}} 或 {{sms_code[0]}}" value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
     </Field>}
     </details>
     <details><summary>连线配置</summary>
@@ -1096,6 +1172,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     }
     const saved = await api<Draft>(workflowPath(pluginId), json('PUT', {
       manifest: { ...manifest, id: pluginId, name: manifest.name.trim(), version: manifest.version.trim() }, nodes, revision, viewport,
+      defaults: draft.defaults, taskDefaults: draft.taskDefaults,
     }));
     if (!draft.revision) { undo.current = []; redo.current = []; }
     setDraft(saved);
@@ -1292,6 +1369,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     <Field label="插件名称"><Input aria-label="插件名称" value={manifest.name} maxLength={80} onChange={(event) => updateManifest({ name: event.target.value })} /></Field>
     <Field label="版本"><Input aria-label="版本" placeholder="1.0.0" value={manifest.version} onChange={(event) => updateManifest({ version: event.target.value })} /></Field>
     <Field label="说明"><Input.TextArea aria-label="说明" rows={2} maxLength={1000} value={manifest.description} onChange={(event) => updateManifest({ description: event.target.value })} /></Field>
+    <details style={{ marginTop: 8 }}>
+      <summary style={{ cursor: 'pointer', fontWeight: 500, marginBottom: 8 }}>插件级默认配置（超时 / 尝试次数）</summary>
+      <DefaultsFields value={draft.defaults} onChange={(defaults) => {
+        setDraft((cur) => cur && ({ ...cur, defaults }));
+        setDirty(true);
+      }} />
+    </details>
   </Form>;
   const tasks = <Flex vertical gap="small">
     {manifest.tasks.map((task, index) => <Card size="small" key={index} title={task.name || '未命名任务'} extra={
@@ -1301,6 +1385,22 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       <Field label="任务标识"><Input aria-label={`任务标识 ${index + 1}`} value={task.id} onChange={(event) => updateTask(index, { id: event.target.value })} /></Field>
       <Field label="任务名称"><Input aria-label={`任务名称 ${index + 1}`} value={task.name} onChange={(event) => updateTask(index, { name: event.target.value })} /></Field>
       <Field label="入口节点"><Select aria-label={`入口节点 ${index + 1}`} allowClear placeholder="选择入口节点" options={nodeOptions} value={task.entry || undefined} onChange={(entry) => updateTask(index, { entry: entry ?? '' })} /></Field>
+      {task.id && <details style={{ marginTop: 6 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 12, marginBottom: 6 }}>任务级默认配置（覆盖插件默认）</summary>
+        <DefaultsFields
+          value={draft.taskDefaults?.[task.id]}
+          inherited={draft.defaults}
+          onChange={(next) => {
+            setDraft((cur) => {
+              if (!cur) return cur;
+              const copy = { ...(cur.taskDefaults ?? {}) };
+              if (next) copy[task.id] = next; else delete copy[task.id];
+              return { ...cur, taskDefaults: Object.keys(copy).length ? copy : undefined };
+            });
+            setDirty(true);
+          }}
+        />
+      </details>}
     </Form></Card>)}
     <Button icon={<PlusOutlined />} disabled={locked} onClick={() => updateManifest({ tasks: [...manifest.tasks, { id: '', name: '', entry: '' }] })}>添加任务</Button>
   </Flex>;

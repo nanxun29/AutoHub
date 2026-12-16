@@ -13,9 +13,11 @@ import (
 )
 
 type Workflow struct {
-	Manifest Manifest          `json:"manifest"`
-	Nodes    []WorkflowNode    `json:"nodes"`
-	Viewport *WorkflowViewport `json:"viewport,omitempty"`
+	Manifest     Manifest                     `json:"manifest"`
+	Nodes        []WorkflowNode               `json:"nodes"`
+	Viewport     *WorkflowViewport            `json:"viewport,omitempty"`
+	Defaults     *WorkflowDefaults            `json:"defaults,omitempty"`
+	TaskDefaults map[string]*WorkflowDefaults `json:"taskDefaults,omitempty"`
 }
 
 type WorkflowViewport struct {
@@ -58,6 +60,9 @@ type WorkflowNode struct {
 	Swipes       []WorkflowSwipe             `json:"swipes,omitempty"`
 	Intervention *WorkflowIntervention       `json:"intervention,omitempty"`
 	AI           *WorkflowAIAct              `json:"ai,omitempty"`
+	Variable     *WorkflowVariable           `json:"variable,omitempty"`
+	SaveAs       string                      `json:"saveAs,omitempty"`
+	SaveRegex    string                      `json:"saveRegex,omitempty"`
 	Coordinates  map[string]RelativePosition `json:"coordinates,omitempty"`
 }
 
@@ -123,6 +128,14 @@ func validateWorkflowShape(graph Workflow, incomplete bool) error {
 	}
 	if len(graph.Nodes) > 250 || len(m.Tasks) > 100 {
 		return badRequest("节点或任务数量超限")
+	}
+	if err := validateWorkflowDefaults(graph.Defaults); err != nil {
+		return err
+	}
+	for _, td := range graph.TaskDefaults {
+		if err := validateWorkflowDefaults(td); err != nil {
+			return err
+		}
 	}
 	ids := map[string]bool{}
 	for _, node := range graph.Nodes {
@@ -203,7 +216,18 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	if err := validateRelativePositions(n); err != nil {
 		return invalid(err.Error())
 	}
-	if n.Policy != nil || len(n.Coordinates) > 0 || n.ReuseScreen {
+	if n.SaveAs != "" && !varNamePattern.MatchString(n.SaveAs) {
+		return invalid("存入变量名须以字母或下划线开头，仅含字母、数字和下划线（最多 48 位）")
+	}
+	if n.SaveRegex != "" {
+		if len(n.SaveRegex) > 300 {
+			return invalid("变量提取正则不能超过 300 字符")
+		}
+		if _, err := regexp.Compile(n.SaveRegex); err != nil {
+			return invalid("变量提取正则无效：" + err.Error())
+		}
+	}
+	if n.Policy != nil || len(n.Coordinates) > 0 || n.ReuseScreen || n.SaveAs != "" || n.SaveRegex != "" {
 		attach := map[string]any{}
 		if n.Policy != nil {
 			if err := validatePolicy(n, incomplete); err != nil {
@@ -223,6 +247,12 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		}
 		if n.ReuseScreen {
 			attach["autohubReuse"] = true
+		}
+		if n.SaveAs != "" {
+			attach["autohubSaveAs"] = n.SaveAs
+		}
+		if n.SaveRegex != "" {
+			attach["autohubSaveRegex"] = n.SaveRegex
 		}
 		fields["attach"] = attach
 	}
@@ -371,6 +401,21 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		fields["action"] = "Custom"
 		fields["custom_action"] = aiActAction
 		fields["custom_action_param"] = ai
+	case "SetVariable":
+		if err := n.Variable.validate(incomplete); err != nil {
+			return invalid(err.Error())
+		}
+		var v WorkflowVariable
+		if n.Variable != nil {
+			v = *n.Variable
+		}
+		v.Name = strings.TrimSpace(v.Name)
+		if v.Op == "" {
+			v.Op = "set"
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = setVarAction
+		fields["custom_action_param"] = v
 	case "StopTask":
 		if !incomplete && (len(n.nextNodes()) != 0 || n.OnError != "" || n.ReturnTo != "") {
 			return invalid("停止当前任务是终点，请清除下一步和异常连线")
@@ -383,6 +428,9 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	}
 	if n.AI != nil && n.Action != "AIAct" {
 		return invalid("此动作不支持 AI 操作参数")
+	}
+	if n.Variable != nil && n.Action != "SetVariable" {
+		return invalid("此动作不支持变量设置参数")
 	}
 	if n.Timeout != nil {
 		if *n.Timeout < 0 || *n.Timeout > 120000 {
@@ -531,7 +579,16 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		_, err = file.Write(data)
 		return err
 	}
-	if err := write("plugin.json", encoded(graph.Manifest)); err != nil {
+	type packagedManifest struct {
+		Manifest
+		Defaults     *WorkflowDefaults            `json:"defaults,omitempty"`
+		TaskDefaults map[string]*WorkflowDefaults `json:"taskDefaults,omitempty"`
+	}
+	if err := write("plugin.json", encoded(packagedManifest{
+		Manifest:     graph.Manifest,
+		Defaults:     graph.Defaults,
+		TaskDefaults: graph.TaskDefaults,
+	})); err != nil {
 		return nil, err
 	}
 	needsInstall := false
@@ -565,12 +622,26 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
+	needsPolicy := false
 	for _, node := range graph.Nodes {
 		if node.Policy != nil {
-			if err := write(policyMarker, []byte(`{"version":1}`)); err != nil {
-				return nil, err
-			}
+			needsPolicy = true
 			break
+		}
+	}
+	if !needsPolicy {
+		for _, compiled := range pipeline {
+			if attach, ok := compiled["attach"].(map[string]any); ok {
+				if _, has := attach["autohubPolicy"]; has {
+					needsPolicy = true
+					break
+				}
+			}
+		}
+	}
+	if needsPolicy {
+		if err := write(policyMarker, []byte(`{"version":1}`)); err != nil {
+			return nil, err
 		}
 	}
 	for _, node := range graph.Nodes {

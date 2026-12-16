@@ -190,11 +190,22 @@ func loopBodyExcept(entry, excluded string, nodes map[string]WorkflowNode) []str
 func buildWorkflowPipeline(graph Workflow, images, models map[string]bool, incomplete bool) (map[string]map[string]any, error) {
 	pipeline := make(map[string]map[string]any, len(graph.Nodes))
 	nodes := make(map[string]WorkflowNode, len(graph.Nodes))
+	defaultsByNode := resolveNodeDefaults(graph)
 	for _, node := range graph.Nodes {
 		nodes[node.ID] = node
-		fields, err := buildNodePipeline(node, images, models, incomplete)
+		effective := node
+		synthesizedPolicy := false
+		if !incomplete {
+			effective, synthesizedPolicy = applyNodeDefaults(node, defaultsByNode[node.ID])
+		}
+		fields, err := buildNodePipeline(effective, images, models, incomplete)
 		if err != nil {
 			return nil, err
+		}
+		if synthesizedPolicy {
+			if attach, ok := fields["attach"].(map[string]any); ok {
+				attach["autohubDefaultPolicy"] = true
+			}
 		}
 		if node.ReturnTo != "" {
 			fields["next"] = append(node.nextNodes(), loopHelper(node.ReturnTo, "return"))
