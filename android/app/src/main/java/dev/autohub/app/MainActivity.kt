@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.ceil
@@ -224,7 +224,7 @@ class MainActivity : ComponentActivity() {
                                             delay(1000)
                                         }
                                     }
-                                    val elapsed = runCatching { (now - Instant.parse(lastTime).toEpochMilli()) / 1000 }.getOrDefault(0)
+                                    val elapsed = runCatching { (now - OffsetDateTime.parse(lastTime).toInstant().toEpochMilli()) / 1000 }.getOrDefault(0)
                                     val total = latest.optJSONArray("items")?.length() ?: 0
                                     val done = ceil(progress * total / 100.0).toInt()
                                     Text("${runStatus(latest.optString("status"))} · 已完成 $done/$total 项任务")
@@ -344,7 +344,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private val runTimeFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
-private fun runTime(value: String): String = runCatching { runTimeFormat.format(Instant.parse(value)) }.getOrDefault(value)
+private fun runTime(value: String): String = runCatching { runTimeFormat.format(OffsetDateTime.parse(value).toInstant()) }.getOrDefault(value)
 
 @Composable
 private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {

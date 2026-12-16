@@ -31,6 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -341,7 +342,7 @@ class Repository(private val context: Context) {
                 }
                 "run", "debugRun" -> {
                     payload.put("debug", message.getString("kind") == "debugRun")
-                    val stale = Instant.parse(message.getString("createdAt")).plusSeconds(30).isBefore(Instant.now())
+                    val stale = OffsetDateTime.parse(message.getString("createdAt")).toInstant().plusSeconds(30).isBefore(Instant.now())
                     start(payload, if (stale) "远程请求已过期" else null)
                 }
                 "stop" -> if (activeRun == payload.getString("runId")) stop()
