@@ -458,7 +458,7 @@ internal class WidgetRecognition(private val maa: Maa, private val local: ShellC
                 0
             } else {
                 issues.remove(id)
-                val widgetText = target.attributes["text"].orEmpty().ifEmpty { target.attributes["description"].orEmpty() }
+                val widgetText = target.identity["text"].orEmpty().ifEmpty { target.identity["description"].orEmpty() }
                 maa.MaaStringBufferSet(detail, JSONObject().put("text", widgetText).toString())
                 maa.MaaRectSet(box, hit.x, hit.y, hit.width, hit.height)
             }

@@ -250,11 +250,13 @@ class MaaService : IMaaService.Stub() {
                             val recoId = obj.optLong("reco_id", 0L)
                             if (rule != null && recoId != 0L) {
                                 val buf = maa.MaaStringBufferCreate()
+                                val box = maa.MaaRectCreate()
                                 try {
-                                    if (buf != null && maa.MaaTaskerGetRecognitionDetail(
-                                            maa.MaaContextGetTasker(context), recoId, null, null, null, null, buf, null, null
+                                    val hit = ByteByReference()
+                                    if (buf != null && box != null && maa.MaaTaskerGetRecognitionDetail(
+                                            maa.MaaContextGetTasker(context), recoId, null, null, hit, box, buf, null, null
                                         ).toInt() != 0) {
-                                        val detailStr = maa.MaaStringBufferGet(buf) ?: "{}"
+                                        val detailStr = maa.MaaStringBufferGet(buf)?.getString(0, "UTF-8").orEmpty().ifEmpty { "{}" }
                                         val detail = org.json.JSONObject(detailStr)
                                         val rawText = detail.optJSONObject("best")?.optString("text").orEmpty()
                                             .ifEmpty { detail.optJSONArray("all")?.optJSONObject(0)?.optString("text").orEmpty() }
@@ -265,6 +267,7 @@ class MaaService : IMaaService.Stub() {
                                         diagnostics.stage("已提取变量「${rule.first}」= ${extracted.take(30)}")
                                     }
                                 } finally {
+                                    if (box != null) maa.MaaRectDestroy(box)
                                     if (buf != null) maa.MaaStringBufferDestroy(buf)
                                 }
                             }
