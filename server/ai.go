@@ -322,7 +322,12 @@ func callChatCompletion(ctx context.Context, cfg AIConfig, messages []aiChatMess
 	}
 }
 
-var aiStreamHTTPClient = &http.Client{}
+var aiStreamHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:              http.ProxyFromEnvironment,
+		DisableCompression: true,
+	},
+}
 
 func extractContentString(content any) string {
 	switch v := content.(type) {
@@ -350,6 +355,7 @@ func callChatCompletionStream(
 	maxTokens int,
 	temperature float64,
 	onDelta func(chunk string),
+	onReasoning func(chunk string),
 ) (string, error) {
 	payload := map[string]any{
 		"model":       cfg.Model,
@@ -370,6 +376,7 @@ func callChatCompletionStream(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Accept-Encoding", "identity")
 	if key := strings.TrimSpace(cfg.APIKey); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -398,7 +405,9 @@ func callChatCompletionStream(
 		var parsed struct {
 			Choices []struct {
 				Message struct {
-					Content any `json:"content"`
+					Content          any `json:"content"`
+					ReasoningContent any `json:"reasoning_content"`
+					Reasoning        any `json:"reasoning"`
 				} `json:"message"`
 			} `json:"choices"`
 			Error *struct {
@@ -413,6 +422,13 @@ func callChatCompletionStream(
 		}
 		if len(parsed.Choices) == 0 {
 			return "", errors.New("模型未返回任何候选内容")
+		}
+		reasoning := extractContentString(parsed.Choices[0].Message.ReasoningContent)
+		if reasoning == "" {
+			reasoning = extractContentString(parsed.Choices[0].Message.Reasoning)
+		}
+		if reasoning != "" && onReasoning != nil {
+			onReasoning(reasoning)
 		}
 		full := extractContentString(parsed.Choices[0].Message.Content)
 		if full != "" && onDelta != nil {
@@ -439,10 +455,14 @@ func callChatCompletionStream(
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content any `json:"content"`
+					Content          any `json:"content"`
+					ReasoningContent any `json:"reasoning_content"`
+					Reasoning        any `json:"reasoning"`
 				} `json:"delta"`
 				Message struct {
-					Content any `json:"content"`
+					Content          any `json:"content"`
+					ReasoningContent any `json:"reasoning_content"`
+					Reasoning        any `json:"reasoning"`
 				} `json:"message"`
 			} `json:"choices"`
 			Error *struct {
@@ -457,6 +477,13 @@ func callChatCompletionStream(
 		}
 		if len(chunk.Choices) == 0 {
 			continue
+		}
+		reasoningDelta := extractContentString(chunk.Choices[0].Delta.ReasoningContent)
+		if reasoningDelta == "" {
+			reasoningDelta = extractContentString(chunk.Choices[0].Delta.Reasoning)
+		}
+		if reasoningDelta != "" && onReasoning != nil {
+			onReasoning(reasoningDelta)
 		}
 		delta := extractContentString(chunk.Choices[0].Delta.Content)
 		if delta == "" {
@@ -772,14 +799,25 @@ type aiAssistHistoryItem struct {
 	Content string `json:"content"`
 }
 
+type aiToolStep struct {
+	ID          string `json:"id"`
+	Tool        string `json:"tool"`
+	Label       string `json:"label"`
+	OK          bool   `json:"ok"`
+	Summary     string `json:"summary"`
+	ImageBase64 string `json:"imageBase64,omitempty"`
+}
+
 type aiAssistResult struct {
-	Reply           string    `json:"reply"`
-	Summary         string    `json:"summary"`
-	Workflow        *Workflow `json:"workflow"`
-	Valid           bool      `json:"valid"`
-	ValidationError string    `json:"validationError,omitempty"`
-	Repaired        bool      `json:"repaired,omitempty"`
-	Model           string    `json:"model"`
+	Reply           string       `json:"reply"`
+	Reasoning       string       `json:"reasoning,omitempty"`
+	Summary         string       `json:"summary"`
+	Workflow        *Workflow    `json:"workflow"`
+	Valid           bool         `json:"valid"`
+	ValidationError string       `json:"validationError,omitempty"`
+	Repaired        bool         `json:"repaired,omitempty"`
+	Model           string       `json:"model"`
+	ToolSteps       []aiToolStep `json:"toolSteps,omitempty"`
 }
 
 func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) ([]aiAssistHistoryItem, error) {
@@ -820,42 +858,63 @@ func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) 
 	return cleaned, nil
 }
 
-const workflowFenceMarker = "```autohub-workflow"
+const (
+	workflowFenceMarker = "```autohub-workflow"
+	toolFenceMarker     = "```autohub-tool"
+	maxAssistToolRounds = 8
+)
 
 type assistStreamSplitter struct {
-	pending    string
-	inWorkflow bool
-	onText     func(chunk string)
-	onStage    func(stage string)
+	pending  string
+	inHidden bool
+	onText   func(chunk string)
+	onStage  func(stage string)
 }
 
 func (s *assistStreamSplitter) Write(chunk string) {
-	if chunk == "" || s.inWorkflow {
+	if chunk == "" || s.inHidden {
 		return
 	}
 	s.pending += chunk
-	if idx := strings.Index(s.pending, workflowFenceMarker); idx >= 0 {
-		if idx > 0 && s.onText != nil {
-			s.onText(s.pending[:idx])
+
+	wfIdx := strings.Index(s.pending, workflowFenceMarker)
+	toolIdx := strings.Index(s.pending, toolFenceMarker)
+	hitIdx := -1
+	hitStage := ""
+	if wfIdx >= 0 && (toolIdx < 0 || wfIdx < toolIdx) {
+		hitIdx = wfIdx
+		hitStage = "generating_workflow"
+	} else if toolIdx >= 0 {
+		hitIdx = toolIdx
+		hitStage = "calling_tool"
+	}
+
+	if hitIdx >= 0 {
+		if hitIdx > 0 && s.onText != nil {
+			s.onText(s.pending[:hitIdx])
 		}
 		s.pending = ""
-		s.inWorkflow = true
-		if s.onStage != nil {
-			s.onStage("generating_workflow")
+		s.inHidden = true
+		if s.onStage != nil && hitStage != "" {
+			s.onStage(hitStage)
 		}
 		return
 	}
+
 	keep := 0
-	maxCheck := len(workflowFenceMarker) - 1
-	if len(s.pending) < maxCheck {
-		maxCheck = len(s.pending)
-	}
-	for n := maxCheck; n > 0; n-- {
-		if strings.HasSuffix(s.pending, workflowFenceMarker[:n]) {
-			keep = n
-			break
+	for _, marker := range []string{workflowFenceMarker, toolFenceMarker} {
+		maxCheck := len(marker) - 1
+		if len(s.pending) < maxCheck {
+			maxCheck = len(s.pending)
+		}
+		for n := maxCheck; n > keep; n-- {
+			if strings.HasSuffix(s.pending, marker[:n]) {
+				keep = n
+				break
+			}
 		}
 	}
+
 	emitLen := len(s.pending) - keep
 	if emitLen > 0 {
 		if s.onText != nil {
@@ -866,12 +925,49 @@ func (s *assistStreamSplitter) Write(chunk string) {
 }
 
 func (s *assistStreamSplitter) Flush() {
-	if !s.inWorkflow && s.pending != "" {
+	if !s.inHidden && s.pending != "" {
 		if s.onText != nil {
 			s.onText(s.pending)
 		}
 		s.pending = ""
 	}
+}
+
+type aiToolCall struct {
+	Tool       string `json:"tool"`
+	Keyword    string `json:"keyword,omitempty"`
+	Action     string `json:"action,omitempty"`
+	X          int    `json:"x,omitempty"`
+	Y          int    `json:"y,omitempty"`
+	EndX       int    `json:"endX,omitempty"`
+	EndY       int    `json:"endY,omitempty"`
+	Text       string `json:"text,omitempty"`
+	KeyCode    int    `json:"keyCode,omitempty"`
+	Package    string `json:"package,omitempty"`
+	DurationMs int    `json:"durationMs,omitempty"`
+}
+
+func parseAssistToolCall(raw string) (prefixText string, call *aiToolCall, found bool) {
+	trimmed := strings.TrimSpace(raw)
+	idx := strings.Index(trimmed, toolFenceMarker)
+	if idx < 0 {
+		return "", nil, false
+	}
+	prefixText = strings.TrimSpace(trimmed[:idx])
+	block := trimmed[idx+len(toolFenceMarker):]
+	if nl := strings.Index(block, "\n"); nl >= 0 {
+		block = block[nl+1:]
+	}
+	if end := strings.Index(block, "```"); end >= 0 {
+		block = block[:end]
+	}
+	extracted := extractJSONObject(block)
+	var parsed aiToolCall
+	if err := json.Unmarshal([]byte(extracted), &parsed); err != nil || strings.TrimSpace(parsed.Tool) == "" {
+		return prefixText, nil, true
+	}
+	parsed.Tool = strings.ToLower(strings.TrimSpace(parsed.Tool))
+	return prefixText, &parsed, true
 }
 
 func parseAssistReply(raw string) (replyText string, summary string, wf *Workflow, brokenWorkflow bool) {
@@ -952,6 +1048,226 @@ func preserveWorkflowNodePositions(existing []WorkflowNode, updated []WorkflowNo
 	}
 }
 
+type aiToolOutput struct {
+	OK          bool
+	Summary     string
+	TextForLLM  string
+	ImageBase64 string
+}
+
+type aiAssistCallbacks struct {
+	OnText       func(chunk string)
+	OnReasoning  func(chunk string)
+	OnStage      func(stage string)
+	OnToolCall   func(step aiToolStep)
+	OnToolResult func(step aiToolStep)
+}
+
+type aiAssistDeviceContext struct {
+	DeviceID         string
+	DeviceName       string
+	AllowControl     bool
+	SupportsControl  bool
+	ExecuteTool      func(ctx context.Context, call aiToolCall) aiToolOutput
+}
+
+func describeToolCall(call aiToolCall) string {
+	switch call.Tool {
+	case "capture_widgets":
+		return "抓取真机画面与控件树"
+	case "capture_ocr":
+		return "抓取真机画面与 OCR 文字"
+	case "list_apps":
+		if strings.TrimSpace(call.Keyword) != "" {
+			return fmt.Sprintf("查询真机应用（%s）", strings.TrimSpace(call.Keyword))
+		}
+		return "读取真机已安装应用列表"
+	case "device_action":
+		switch strings.ToLower(strings.TrimSpace(call.Action)) {
+		case "click":
+			return fmt.Sprintf("真机点击 (%d, %d)", call.X, call.Y)
+		case "swipe":
+			return fmt.Sprintf("真机滑动 (%d,%d)→(%d,%d)", call.X, call.Y, call.EndX, call.EndY)
+		case "input":
+			return fmt.Sprintf("真机输入文本「%s」", call.Text)
+		case "key":
+			return fmt.Sprintf("真机按键 keyCode=%d", call.KeyCode)
+		case "startapp":
+			return fmt.Sprintf("真机打开应用 %s", call.Package)
+		case "stopapp":
+			return fmt.Sprintf("真机停止应用 %s", call.Package)
+		case "sleep":
+			return fmt.Sprintf("等待 %dms", call.DurationMs)
+		default:
+			return "执行真机操作"
+		}
+	default:
+		return "调用工具 " + call.Tool
+	}
+}
+
+func formatWidgetSnapshotForLLM(data *widgetSnapshotData) (summary string, text string) {
+	type compactWidget struct {
+		PackageName string `json:"packageName,omitempty"`
+		ResourceID  string `json:"resourceId,omitempty"`
+		Text        string `json:"text,omitempty"`
+		Description string `json:"description,omitempty"`
+		ClassName   string `json:"className,omitempty"`
+		Clickable   bool   `json:"clickable,omitempty"`
+		Bounds      []int  `json:"bounds"`
+		Center      [2]int `json:"center"`
+	}
+	items := make([]compactWidget, 0, 80)
+	for _, w := range data.Widgets {
+		if len(w.Bounds) != 4 {
+			continue
+		}
+		hasInfo := strings.TrimSpace(w.Text) != "" ||
+			strings.TrimSpace(w.Description) != "" ||
+			strings.TrimSpace(w.ResourceID) != "" ||
+			w.Clickable == "true"
+		if !hasInfo {
+			continue
+		}
+		cx := (w.Bounds[0] + w.Bounds[2]) / 2
+		cy := (w.Bounds[1] + w.Bounds[3]) / 2
+		items = append(items, compactWidget{
+			PackageName: w.Package,
+			ResourceID:  w.ResourceID,
+			Text:        w.Text,
+			Description: w.Description,
+			ClassName:   w.Class,
+			Clickable:   w.Clickable == "true",
+			Bounds:      w.Bounds,
+			Center:      [2]int{cx, cy},
+		})
+		if len(items) >= 80 {
+			break
+		}
+	}
+	encoded, _ := json.Marshal(items)
+	summary = fmt.Sprintf("分辨率 %dx%d，提取到 %d 个关键控件（总计 %d）", data.Width, data.Height, len(items), len(data.Widgets))
+	text = fmt.Sprintf("真机控件树快照结果：\n- 屏幕分辨率：%dx%d（旋转=%d）\n- 关键控件列表（共 %d 个）：\n%s",
+		data.Width, data.Height, data.Rotation, len(items), string(encoded))
+	return summary, text
+}
+
+func formatOcrSnapshotForLLM(data *ocrSnapshotData) (summary string, text string) {
+	type compactOCR struct {
+		Text   string  `json:"text"`
+		Score  float64 `json:"score"`
+		Bounds []int   `json:"bounds"`
+		Center [2]int  `json:"center"`
+	}
+	items := make([]compactOCR, 0, 80)
+	for _, it := range data.Items {
+		if len(it.Bounds) != 4 || strings.TrimSpace(it.Text) == "" {
+			continue
+		}
+		items = append(items, compactOCR{
+			Text:   it.Text,
+			Score:  math.Round(it.Score*100) / 100,
+			Bounds: it.Bounds,
+			Center: [2]int{(it.Bounds[0] + it.Bounds[2]) / 2, (it.Bounds[1] + it.Bounds[3]) / 2},
+		})
+		if len(items) >= 80 {
+			break
+		}
+	}
+	encoded, _ := json.Marshal(items)
+	summary = fmt.Sprintf("分辨率 %dx%d，OCR 识别到 %d 条文字", data.Width, data.Height, len(items))
+	text = fmt.Sprintf("真机 OCR 快照结果：\n- 屏幕分辨率：%dx%d\n- 识别文字（共 %d 条）：\n%s",
+		data.Width, data.Height, len(items), string(encoded))
+	return summary, text
+}
+
+func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool) func(ctx context.Context, call aiToolCall) aiToolOutput {
+	return func(ctx context.Context, call aiToolCall) aiToolOutput {
+		switch call.Tool {
+		case "capture_widgets":
+			data, err := s.captureWidgetSnapshotSync(ctx, deviceID)
+			if err != nil {
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "工具执行失败：" + err.Error()}
+			}
+			summary, text := formatWidgetSnapshotForLLM(data)
+			imgB64 := ""
+			if len(data.Image) > 0 {
+				imgB64 = base64.StdEncoding.EncodeToString(data.Image)
+			}
+			return aiToolOutput{OK: true, Summary: summary, TextForLLM: text, ImageBase64: imgB64}
+
+		case "capture_ocr":
+			data, err := s.captureOcrSnapshotSync(ctx, deviceID)
+			if err != nil {
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "工具执行失败：" + err.Error()}
+			}
+			summary, text := formatOcrSnapshotForLLM(data)
+			imgB64 := ""
+			if len(data.Image) > 0 {
+				imgB64 = base64.StdEncoding.EncodeToString(data.Image)
+			}
+			return aiToolOutput{OK: true, Summary: summary, TextForLLM: text, ImageBase64: imgB64}
+
+		case "list_apps":
+			res, err := s.listLauncherAppsSync(ctx, deviceID)
+			if err != nil {
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "工具执行失败：" + err.Error()}
+			}
+			kw := strings.ToLower(strings.TrimSpace(call.Keyword))
+			type compactApp struct {
+				Name    string `json:"name"`
+				Package string `json:"package"`
+			}
+			matched := make([]compactApp, 0, 80)
+			for _, app := range res.Apps {
+				if kw != "" && !strings.Contains(strings.ToLower(app.Name), kw) && !strings.Contains(strings.ToLower(app.Package), kw) {
+					continue
+				}
+				matched = append(matched, compactApp{Name: app.Name, Package: app.Package})
+				if len(matched) >= 80 {
+					break
+				}
+			}
+			encoded, _ := json.Marshal(matched)
+			summary := fmt.Sprintf("找到 %d 个应用", len(matched))
+			return aiToolOutput{
+				OK:         true,
+				Summary:    summary,
+				TextForLLM: fmt.Sprintf("真机已安装应用（共 %d 个）：\n%s", len(matched), string(encoded)),
+			}
+
+		case "device_action":
+			if !allowControl {
+				msg := "用户未开启「允许 AI 操控真机」，无法执行点击/滑动/启停应用等操作，请先向用户说明或仅基于画面分析。"
+				return aiToolOutput{OK: false, Summary: "未授权操控真机", TextForLLM: msg}
+			}
+			payload := remoteActionPayload{
+				Action:     call.Action,
+				X:          call.X,
+				Y:          call.Y,
+				EndX:       call.EndX,
+				EndY:       call.EndY,
+				Text:       call.Text,
+				KeyCode:    call.KeyCode,
+				Package:    call.Package,
+				DurationMs: call.DurationMs,
+			}
+			if err := s.executeRemoteActionSync(ctx, deviceID, payload); err != nil {
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "真机操作失败：" + err.Error()}
+			}
+			return aiToolOutput{
+				OK:         true,
+				Summary:    "执行成功",
+				TextForLLM: fmt.Sprintf("真机操作已成功执行（%s）。如需确认页面变化，可继续调用 capture_widgets 或 capture_ocr 查看最新画面。", describeToolCall(call)),
+			}
+
+		default:
+			msg := fmt.Sprintf("未知工具：%s", call.Tool)
+			return aiToolOutput{OK: false, Summary: msg, TextForLLM: msg}
+		}
+	}
+}
+
 func runWorkflowAssist(
 	ctx context.Context,
 	cfg AIConfig,
@@ -961,7 +1277,7 @@ func runWorkflowAssist(
 	history []aiAssistHistoryItem,
 	imageBase64 string,
 ) (aiAssistResult, error) {
-	return runWorkflowAssistStream(ctx, cfg, graph, images, models, history, imageBase64, nil, nil)
+	return runWorkflowAssistAgent(ctx, cfg, graph, images, models, history, imageBase64, nil, aiAssistCallbacks{})
 }
 
 func runWorkflowAssistStream(
@@ -975,11 +1291,51 @@ func runWorkflowAssistStream(
 	onText func(chunk string),
 	onStage func(stage string),
 ) (aiAssistResult, error) {
+	return runWorkflowAssistAgent(ctx, cfg, graph, images, models, history, imageBase64, nil, aiAssistCallbacks{
+		OnText:  onText,
+		OnStage: onStage,
+	})
+}
+
+func runWorkflowAssistAgent(
+	ctx context.Context,
+	cfg AIConfig,
+	graph Workflow,
+	images []WorkflowImage,
+	models []WorkflowModel,
+	history []aiAssistHistoryItem,
+	imageBase64 string,
+	deviceCtx *aiAssistDeviceContext,
+	cb aiAssistCallbacks,
+) (aiAssistResult, error) {
 	imageNames := make([]string, 0, len(images))
 	for _, im := range images {
 		imageNames = append(imageNames, im.Name)
 	}
 	graphJSON, _ := json.Marshal(graph)
+
+	var toolDoc strings.Builder
+	if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
+		toolDoc.WriteString("\n\n真机联动工具（当前已关联在线真机")
+		if deviceCtx.DeviceName != "" {
+			toolDoc.WriteString("「" + deviceCtx.DeviceName + "」")
+		}
+		toolDoc.WriteString("）：\n当你需要查看当前手机真实画面、获取控件 resourceId/text/坐标、查询包名，或在用户允许下操作真机切页探索时，可以在回复末尾输出一个工具调用代码块（每次只调用一个工具，调用后会立即收到结果再继续回复）：\n")
+		toolDoc.WriteString("```autohub-tool\n{\"tool\":\"capture_widgets\"}\n```\n")
+		toolDoc.WriteString("可用工具：\n")
+		toolDoc.WriteString("- `{\"tool\":\"capture_widgets\"}`：抓取真机当前截图、分辨率和关键无障碍控件树（含 resourceId / text / contentDesc / package / bounds / center）。优先用它获取精准的 AndroidWidget 控件选择器。\n")
+		toolDoc.WriteString("- `{\"tool\":\"capture_ocr\"}`：抓取真机当前截图与全屏 OCR 文字及坐标。\n")
+		toolDoc.WriteString("- `{\"tool\":\"list_apps\",\"keyword\":\"可选关键词\"}`：读取真机已安装应用名称与包名。\n")
+		if deviceCtx.AllowControl {
+			if deviceCtx.SupportsControl {
+				toolDoc.WriteString("- `{\"tool\":\"device_action\",\"action\":\"click|swipe|input|key|startApp|stopApp|sleep\", ...}`：操控真机（click: x,y；swipe: x,y,endX,endY,durationMs；input: text,可选x,y；key: keyCode如4返回/3主页/66回车；startApp/stopApp: package；sleep: durationMs）。操控后建议调用 capture_widgets 观察新界面。\n")
+			} else {
+				toolDoc.WriteString("- 注意：当前设备 APK 版本暂不支持 `device_action` 远程操控，仅可使用只读采集工具（capture_widgets / capture_ocr / list_apps）。\n")
+			}
+		} else {
+			toolDoc.WriteString("- 注意：用户当前关闭了「允许 AI 操控真机」，仅可使用只读采集工具，禁止调用 `device_action`。\n")
+		}
+	}
 
 	systemPrompt := fmt.Sprintf(`你是 AutoHub 可视化工作流编排助手，以多轮对话的方式协助用户分析、讨论和修改 Android 自动化流程。
 
@@ -990,7 +1346,7 @@ func runWorkflowAssistStream(
    先用中文 Markdown 简要说明修改思路和改动点，然后在回复的**最末尾**附加一个专门的代码块（标签必须严格为 `+"`"+`autohub-workflow`+"`"+`）：
 `+"```"+`autohub-workflow
 {"summary":"一句话修改摘要","workflow":{...完整Workflow对象...}}
-`+"```"+`
+`+"```"+`%s
 
 生成 workflow 时必须严格遵守以下 AutoHub 规范：
 1. workflow.manifest.id 必须保持原值，workflow.manifest.tasks 至少包含一个 {id,name,entry} 且 entry 必须是 nodes 中存在的节点 id。
@@ -999,7 +1355,7 @@ func runWorkflowAssistStream(
    - "DirectHit"（直接命中，无需额外参数）
    - "OCR"（需 expected: ["文字1"]，可选 threshold: 0.3）
    - "TemplateMatch"（需 template 为已有图片名）
-   - "AndroidWidget"（控件识别，已有节点请原样保留其 widget 字段）
+   - "AndroidWidget"（控件识别，可用 widgetSelector:{resourceId,text,description,className,packageName}，已有节点请原样保留其 widgetSelector 字段）
 4. 常用 action：
    - "DoNothing"、"Click"（可选 target:[x,y]）、"LongPress"、"Swipe"（begin:[x,y], end:[x,y], duration:300）
    - "InputText"（inputText:"文本"）、"ClickKey"（keyCodes:[4] 如4返回/3主页/66回车）
@@ -1013,9 +1369,9 @@ func runWorkflowAssistStream(
 当前画布上下文（最新状态）：
 - 可用模板图片：%v
 - 当前工作流 JSON：
-%s`, imageNames, string(graphJSON))
+%s`, toolDoc.String(), imageNames, string(graphJSON))
 
-	messages := make([]aiChatMessage, 0, len(history)+3)
+	messages := make([]aiChatMessage, 0, len(history)+8)
 	messages = append(messages, aiChatMessage{Role: "system", Content: systemPrompt})
 
 	lastUserIdx := -1
@@ -1044,18 +1400,37 @@ func runWorkflowAssistStream(
 		}
 	}
 
-	var outReply string
+	var replyParts []string
+	var reasoningAcc strings.Builder
+	var toolSteps []aiToolStep
 	var outSummary string
 	var outWorkflow *Workflow
 	var compileErr error
 	repaired := false
 
-	for attempt := 0; attempt < 2; attempt++ {
+	streaming := cb.OnText != nil || cb.OnReasoning != nil || cb.OnStage != nil
+	onReasoning := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		reasoningAcc.WriteString(chunk)
+		if cb.OnReasoning != nil {
+			cb.OnReasoning(chunk)
+		}
+	}
+
+	toolRounds := 0
+	repairAttempted := false
+
+	for {
 		var reply string
 		var err error
-		if attempt == 0 && (onText != nil || onStage != nil) {
-			splitter := &assistStreamSplitter{onText: onText, onStage: onStage}
-			reply, err = callChatCompletionStream(ctx, cfg, messages, 4096, 0.2, splitter.Write)
+		if streaming && !repairAttempted {
+			if len(replyParts) > 0 && cb.OnText != nil {
+				cb.OnText("\n\n")
+			}
+			splitter := &assistStreamSplitter{onText: cb.OnText, onStage: cb.OnStage}
+			reply, err = callChatCompletionStream(ctx, cfg, messages, 4096, 0.2, splitter.Write, onReasoning)
 			splitter.Flush()
 		} else {
 			reply, err = callChatCompletion(ctx, cfg, messages, 4096, 0.2)
@@ -1063,16 +1438,66 @@ func runWorkflowAssistStream(
 		if err != nil {
 			return aiAssistResult{}, err
 		}
+
+		// Check if LLM requested a real-device tool call
+		if !repairAttempted && deviceCtx != nil && deviceCtx.ExecuteTool != nil && toolRounds < maxAssistToolRounds {
+			if prefixText, call, found := parseAssistToolCall(reply); found {
+				if prefixText != "" {
+					replyParts = append(replyParts, prefixText)
+				}
+				toolRounds++
+				messages = append(messages, aiChatMessage{Role: "assistant", Content: reply})
+				if call == nil {
+					messages = append(messages, aiChatMessage{
+						Role:    "user",
+						Content: "工具调用 JSON 格式无法解析，请按 ```autohub-tool {\"tool\":\"...\"} ``` 格式重新调用，或直接给出回复。",
+					})
+					continue
+				}
+				step := aiToolStep{
+					ID:    randomID(),
+					Tool:  call.Tool,
+					Label: describeToolCall(*call),
+				}
+				if cb.OnToolCall != nil {
+					cb.OnToolCall(step)
+				}
+				toolOut := deviceCtx.ExecuteTool(ctx, *call)
+				step.OK = toolOut.OK
+				step.Summary = toolOut.Summary
+				step.ImageBase64 = toolOut.ImageBase64
+				toolSteps = append(toolSteps, step)
+				if cb.OnToolResult != nil {
+					cb.OnToolResult(step)
+				}
+
+				// Feed tool result (plus screenshot if Vision enabled) back as next user turn
+				if toolOut.ImageBase64 != "" && cfg.Vision {
+					messages = append(messages, aiChatMessage{
+						Role: "user",
+						Content: []map[string]any{
+							{"type": "text", "text": toolOut.TextForLLM},
+							{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64," + toolOut.ImageBase64}},
+						},
+					})
+				} else {
+					messages = append(messages, aiChatMessage{Role: "user", Content: toolOut.TextForLLM})
+				}
+				continue
+			}
+		}
+
 		replyText, summary, wf, brokenWorkflow := parseAssistReply(reply)
-		if replyText != "" && (attempt == 0 || outReply == "") {
-			outReply = replyText
+		if replyText != "" && (!repairAttempted || len(replyParts) == 0) {
+			replyParts = append(replyParts, replyText)
 		}
 		if brokenWorkflow {
 			compileErr = errors.New("模型输出的工作流 JSON 格式不完整，无法解析")
-			if attempt == 0 {
+			if !repairAttempted {
+				repairAttempted = true
 				repaired = true
-				if onStage != nil {
-					onStage("repairing_workflow")
+				if cb.OnStage != nil {
+					cb.OnStage("repairing_workflow")
 				}
 				messages = append(messages,
 					aiChatMessage{Role: "assistant", Content: reply},
@@ -1080,15 +1505,12 @@ func runWorkflowAssistStream(
 				)
 				continue
 			}
-			if outReply == "" {
-				outReply = "本次生成的修改方案 JSON 格式异常，请尝试重新描述需求。"
+			if len(replyParts) == 0 {
+				replyParts = append(replyParts, "本次生成的修改方案 JSON 格式异常，请尝试重新描述需求。")
 			}
 			break
 		}
 		if wf == nil {
-			if replyText != "" {
-				outReply = replyText
-			}
 			outSummary = ""
 			outWorkflow = nil
 			compileErr = nil
@@ -1108,18 +1530,22 @@ func runWorkflowAssistStream(
 		if compileErr == nil {
 			break
 		}
-		if attempt == 0 {
+		if !repairAttempted {
+			repairAttempted = true
 			repaired = true
-			if onStage != nil {
-				onStage("repairing_workflow")
+			if cb.OnStage != nil {
+				cb.OnStage("repairing_workflow")
 			}
 			messages = append(messages,
 				aiChatMessage{Role: "assistant", Content: reply},
 				aiChatMessage{Role: "user", Content: fmt.Sprintf("你生成的 workflow 未通过 AutoHub 校验，报错如下：\n%s\n请修复后重新输出完整的 ```autohub-workflow 代码块（包含 {\"summary\":\"...\",\"workflow\":{...}}）。", compileErr.Error())},
 			)
+			continue
 		}
+		break
 	}
 
+	outReply := strings.TrimSpace(strings.Join(replyParts, "\n\n"))
 	if outWorkflow != nil {
 		preserveWorkflowNodePositions(graph.Nodes, outWorkflow.Nodes)
 		if outSummary == "" {
@@ -1139,12 +1565,14 @@ func runWorkflowAssistStream(
 	}
 	return aiAssistResult{
 		Reply:           outReply,
+		Reasoning:       strings.TrimSpace(reasoningAcc.String()),
 		Summary:         outSummary,
 		Workflow:        outWorkflow,
 		Valid:           compileErr == nil,
 		ValidationError: validationError,
 		Repaired:        repaired,
 		Model:           cfg.Model,
+		ToolSteps:       toolSteps,
 	}, nil
 }
 
@@ -1162,12 +1590,14 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	c.Request.Body = httpMax(c, 2<<20)
 	pluginID := strings.TrimSpace(c.Param("id"))
 	var input struct {
-		ConfigID    string                `json:"configId"`
-		Instruction string                `json:"instruction"`
-		Messages    []aiAssistHistoryItem `json:"messages"`
-		Graph       Workflow              `json:"graph"`
-		ImageBase64 string                `json:"imageBase64"`
-		Stream      bool                  `json:"stream"`
+		ConfigID           string                `json:"configId"`
+		Instruction        string                `json:"instruction"`
+		Messages           []aiAssistHistoryItem `json:"messages"`
+		Graph              Workflow              `json:"graph"`
+		ImageBase64        string                `json:"imageBase64"`
+		Stream             bool                  `json:"stream"`
+		DeviceID           string                `json:"deviceId"`
+		AllowDeviceControl bool                  `json:"allowDeviceControl"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "AI 编排请求格式无效")
@@ -1187,22 +1617,39 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	_ = s.db.WithContext(c.Request.Context()).Where("plugin_id = ?", pluginID).Find(&models).Error
 
 	hasImg := strings.TrimSpace(input.ImageBase64) != ""
-	cfg, err := s.resolveAIConfig(c.Request.Context(), input.ConfigID, hasImg)
+	deviceID := strings.TrimSpace(input.DeviceID)
+	cfg, err := s.resolveAIConfig(c.Request.Context(), input.ConfigID, hasImg || deviceID != "")
 	if report(c, err) {
 		return
+	}
+
+	var deviceCtx *aiAssistDeviceContext
+	if deviceID != "" {
+		var dev Device
+		if err := s.db.WithContext(c.Request.Context()).First(&dev, "id = ? AND revoked = false", deviceID).Error; err == nil && available(dev) {
+			deviceCtx = &aiAssistDeviceContext{
+				DeviceID:        dev.ID,
+				DeviceName:      dev.Name,
+				AllowControl:    input.AllowDeviceControl,
+				SupportsControl: s.remoteActions.supports(dev.ID),
+				ExecuteTool:     s.makeDeviceToolExecutor(dev.ID, input.AllowDeviceControl),
+			}
+		}
 	}
 
 	if input.Stream {
 		c.Header("Content-Type", "text/event-stream; charset=utf-8")
 		c.Header("Cache-Control", "no-cache")
+		c.Header("Content-Encoding", "identity")
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(200)
+		_, _ = fmt.Fprint(c.Writer, ": open\n\n")
 		c.Writer.Flush()
 
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
 		defer cancel()
 
-		res, err := runWorkflowAssistStream(
+		res, err := runWorkflowAssistAgent(
 			ctx,
 			cfg,
 			input.Graph,
@@ -1210,11 +1657,23 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 			models,
 			history,
 			input.ImageBase64,
-			func(chunk string) {
-				writeSSEEvent(c.Writer, "delta", gin.H{"text": chunk})
-			},
-			func(stage string) {
-				writeSSEEvent(c.Writer, "status", gin.H{"stage": stage})
+			deviceCtx,
+			aiAssistCallbacks{
+				OnText: func(chunk string) {
+					writeSSEEvent(c.Writer, "delta", gin.H{"text": chunk})
+				},
+				OnReasoning: func(chunk string) {
+					writeSSEEvent(c.Writer, "reasoning", gin.H{"text": chunk})
+				},
+				OnStage: func(stage string) {
+					writeSSEEvent(c.Writer, "status", gin.H{"stage": stage})
+				},
+				OnToolCall: func(step aiToolStep) {
+					writeSSEEvent(c.Writer, "tool_call", step)
+				},
+				OnToolResult: func(step aiToolStep) {
+					writeSSEEvent(c.Writer, "tool_result", step)
+				},
 			},
 		)
 		if err != nil {
@@ -1227,10 +1686,10 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
 	defer cancel()
 
-	res, err := runWorkflowAssist(ctx, cfg, input.Graph, images, models, history, input.ImageBase64)
+	res, err := runWorkflowAssistAgent(ctx, cfg, input.Graph, images, models, history, input.ImageBase64, deviceCtx, aiAssistCallbacks{})
 	if err != nil {
 		fail(c, 502, err.Error())
 		return

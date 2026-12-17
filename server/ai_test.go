@@ -373,6 +373,136 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 			t.Fatalf("expected existing node position preserved, got (%v,%v)", res.Workflow.Nodes[0].X, res.Workflow.Nodes[0].Y)
 		}
 	})
+
+	t.Run("streaming forwards reasoning_content and disables upstream gzip", func(t *testing.T) {
+		var gotAcceptEncoding string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAcceptEncoding = r.Header.Get("Accept-Encoding")
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先分析流程结构\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"再给建议\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"建议增加等待节点。\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer ts.Close()
+
+		var gotReasoning, gotContent strings.Builder
+		cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "deepseek-r1"}
+		res, err := runWorkflowAssistAgent(
+			context.Background(),
+			cfg,
+			baseGraph,
+			nil,
+			nil,
+			[]aiAssistHistoryItem{{Role: "user", Content: "分析一下"}},
+			"",
+			nil,
+			aiAssistCallbacks{
+				OnText:      func(c string) { gotContent.WriteString(c) },
+				OnReasoning: func(c string) { gotReasoning.WriteString(c) },
+			},
+		)
+		if err != nil {
+			t.Fatalf("runWorkflowAssistAgent failed: %v", err)
+		}
+		if gotAcceptEncoding != "identity" {
+			t.Fatalf("Accept-Encoding = %q, want identity", gotAcceptEncoding)
+		}
+		if gotReasoning.String() != "先分析流程结构再给建议" || res.Reasoning != "先分析流程结构再给建议" {
+			t.Fatalf("unexpected reasoning: stream=%q final=%q", gotReasoning.String(), res.Reasoning)
+		}
+		if gotContent.String() != "建议增加等待节点。" || res.Reply != "建议增加等待节点。" {
+			t.Fatalf("unexpected content: stream=%q final=%q", gotContent.String(), res.Reply)
+		}
+	})
+
+	t.Run("agent tool loop captures widgets then generates validated workflow", func(t *testing.T) {
+		round := 0
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			round++
+			w.Header().Set("Content-Type", "text/event-stream")
+			var content string
+			if round == 1 {
+				content = "我先抓取真机画面查看签到按钮。\n```autohub-tool\n{\"tool\":\"capture_widgets\"}\n```"
+			} else {
+				content = "已定位到签到按钮，为你生成节点：\n```autohub-workflow\n{\"summary\":\"新增点击签到节点\",\"workflow\":{\"manifest\":{\"id\":\"demo\",\"tasks\":[{\"id\":\"main\",\"name\":\"主任务\",\"entry\":\"start\"}]},\"nodes\":[{\"id\":\"start\",\"label\":\"开始\",\"x\":120,\"y\":200,\"recognition\":\"DirectHit\",\"action\":\"DoNothing\",\"next\":\"click_checkin\"},{\"id\":\"click_checkin\",\"label\":\"点击签到\",\"x\":0,\"y\":0,\"recognition\":\"AndroidWidget\",\"action\":\"Click\",\"widgetSelector\":{\"resourceId\":\"com.demo:id/btn_checkin\",\"text\":\"立即签到\"}}]}}\n```"
+			}
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{
+					{"delta": map[string]any{"content": content}},
+				},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer ts.Close()
+
+		var streamed strings.Builder
+		var calledTools []string
+		deviceCtx := &aiAssistDeviceContext{
+			DeviceID:        "dev-1",
+			DeviceName:      "Pixel 8",
+			AllowControl:    true,
+			SupportsControl: true,
+			ExecuteTool: func(ctx context.Context, call aiToolCall) aiToolOutput {
+				calledTools = append(calledTools, call.Tool)
+				return aiToolOutput{
+					OK:         true,
+					Summary:    "提取到 1 个控件",
+					TextForLLM: `控件列表：[{"resourceId":"com.demo:id/btn_checkin","text":"立即签到","bounds":[100,200,300,280]}]`,
+				}
+			},
+		}
+		cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-agent", Vision: false}
+		res, err := runWorkflowAssistAgent(
+			context.Background(),
+			cfg,
+			baseGraph,
+			nil,
+			nil,
+			[]aiAssistHistoryItem{{Role: "user", Content: "结合真机画面加个点击签到节点"}},
+			"",
+			deviceCtx,
+			aiAssistCallbacks{
+				OnText: func(c string) { streamed.WriteString(c) },
+			},
+		)
+		if err != nil {
+			t.Fatalf("runWorkflowAssistAgent failed: %v", err)
+		}
+		if round != 2 {
+			t.Fatalf("expected 2 LLM rounds, got %d", round)
+		}
+		if len(calledTools) != 1 || calledTools[0] != "capture_widgets" {
+			t.Fatalf("unexpected called tools: %v", calledTools)
+		}
+		if strings.Contains(streamed.String(), "autohub-tool") || strings.Contains(streamed.String(), "autohub-workflow") {
+			t.Fatalf("fence leaked into streamed text: %q", streamed.String())
+		}
+		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 || len(res.ToolSteps) != 1 {
+			t.Fatalf("unexpected final agent result: %#v", res)
+		}
+	})
 }
+
+func TestValidateRemoteAction(t *testing.T) {
+	a := remoteActionPayload{Action: "click", X: 540, Y: 1200}
+	if err := validateRemoteAction(&a); err != nil {
+		t.Fatalf("valid click failed: %v", err)
+	}
+	badCoord := remoteActionPayload{Action: "click", X: -1, Y: 100}
+	if err := validateRemoteAction(&badCoord); err == nil {
+		t.Fatal("expected error for negative coordinate")
+	}
+	app := remoteActionPayload{Action: "startApp", Package: "com.example.demo"}
+	if err := validateRemoteAction(&app); err != nil || app.Action != "startApp" {
+		t.Fatalf("valid startApp failed: %v (%#v)", err, app)
+	}
+	badApp := remoteActionPayload{Action: "startApp", Package: "bad;rm -rf /"}
+	if err := validateRemoteAction(&badApp); err == nil {
+		t.Fatal("expected error for invalid package name")
+	}
+}
+
 
 

@@ -1,22 +1,69 @@
-import { CheckCircleOutlined, DeleteOutlined, RobotOutlined, SendOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Drawer, Flex, Input, Popconfirm, Select, Space, Spin, Tag, Tooltip, Typography, theme } from 'antd';
+import {
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  DeleteOutlined,
+  DownOutlined,
+  MobileOutlined,
+  RightOutlined,
+  RobotOutlined,
+  SendOutlined,
+  StopOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
+import {
+  Alert,
+  App,
+  Button,
+  Drawer,
+  Flex,
+  Image,
+  Input,
+  Popconfirm,
+  Select,
+  Space,
+  Spin,
+  Switch,
+  Tag,
+  Tooltip,
+  Typography,
+  theme,
+} from 'antd';
 import type { CSSProperties, KeyboardEvent } from 'react';
-import { useEffect, useRef, useState } from 'react';
-import { api, type Manifest } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, online, type Device, type Manifest } from '../api';
 import './AIAssistModal.css';
 import type { AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
 
 type WorkflowPayload = { manifest: Manifest; nodes: any[] };
 
+type ToolStep = {
+  id: string;
+  tool: string;
+  label: string;
+  status: 'running' | 'done';
+  ok?: boolean;
+  summary?: string;
+  imageBase64?: string;
+};
+
 type AssistResponse = {
   reply: string;
+  reasoning?: string;
   summary?: string;
   workflow?: WorkflowPayload | null;
   valid: boolean;
   validationError?: string;
   repaired?: boolean;
   model: string;
+  toolSteps?: Array<{
+    id: string;
+    tool: string;
+    label: string;
+    ok: boolean;
+    summary: string;
+    imageBase64?: string;
+  }>;
 };
 
 type ChatProposal = {
@@ -32,7 +79,9 @@ type ChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  reasoning?: string;
   model?: string;
+  toolSteps?: ToolStep[];
   proposal?: ChatProposal;
   createdAt: number;
 };
@@ -40,13 +89,14 @@ type ChatMessage = {
 const MAX_STORED_MESSAGES = 40;
 
 const STAGE_LABEL: Record<string, string> = {
+  calling_tool: '正在调用真机工具…',
   generating_workflow: '正在生成并校验修改方案…',
   repairing_workflow: '方案校验未通过，正在自动修正…',
 };
 
 const STARTER_PROMPTS = [
   '帮我梳理一下当前流程的执行逻辑，有没有容易卡住的地方？',
-  '如果运行中途弹出广告或更新弹窗，怎么设计兜底分支比较稳妥？',
+  '抓取当前真机画面和控件树，帮我看看可以怎么设计下一步节点',
   '在当前流程末尾加一个「AI 视觉操作」节点，用来关闭可能弹出的广告或更新提示弹窗',
   '帮我检查当前流程结构，把缺少的等待或返回操作补齐',
 ];
@@ -74,9 +124,16 @@ function loadMessages(pluginId: string): ChatMessage[] {
   }
 }
 
+function stripHeavyFields(messages: ChatMessage[]): ChatMessage[] {
+  return messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
+    ...m,
+    toolSteps: m.toolSteps?.map(({ imageBase64: _img, ...rest }) => rest),
+  }));
+}
+
 function saveMessages(pluginId: string, messages: ChatMessage[]): void {
   if (!pluginId) return;
-  const trimmed = messages.slice(-MAX_STORED_MESSAGES);
+  const trimmed = stripHeavyFields(messages);
   try {
     if (trimmed.length === 0) {
       window.localStorage.removeItem(storageKey(pluginId));
@@ -99,10 +156,29 @@ function makeMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="ai-chat-reasoning">
+      <button
+        type="button"
+        className="ai-chat-reasoning-toggle"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        {expanded ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
+        {streaming && <Spin size="small" />}
+        <span>{streaming ? '正在深度思考…（点击展开）' : `思考过程（${text.length} 字，点击${expanded ? '收起' : '展开'}）`}</span>
+      </button>
+      {expanded && <div className="ai-chat-reasoning-body">{text}</div>}
+    </div>
+  );
+}
+
 export default function AIAssistModal({
   open,
   pluginId,
   graph,
+  devices = [],
   locked = false,
   onClose,
   onApply,
@@ -110,6 +186,7 @@ export default function AIAssistModal({
   open: boolean;
   pluginId: string;
   graph: WorkflowPayload;
+  devices?: Device[];
   locked?: boolean;
   onClose: () => void;
   onApply: (workflow: WorkflowPayload) => void;
@@ -118,6 +195,8 @@ export default function AIAssistModal({
   const { token } = theme.useToken();
   const [configs, setConfigs] = useState<AIConfigItem[]>([]);
   const [configId, setConfigId] = useState<string | undefined>(undefined);
+  const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
+  const [allowControl, setAllowControl] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(pluginId));
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -127,6 +206,16 @@ export default function AIAssistModal({
   const listRef = useRef<HTMLDivElement | null>(null);
   const loadedPluginRef = useRef<string>(pluginId);
   const abortRef = useRef<AbortController | null>(null);
+
+  const onlineDevices = useMemo(() => devices.filter((d) => online(d)), [devices]);
+
+  useEffect(() => {
+    if (!deviceId && onlineDevices.length === 1) {
+      setDeviceId(onlineDevices[0].id);
+    } else if (deviceId && !onlineDevices.some((d) => d.id === deviceId)) {
+      setDeviceId(undefined);
+    }
+  }, [onlineDevices, deviceId]);
 
   useEffect(() => {
     if (loadedPluginRef.current !== pluginId) {
@@ -183,7 +272,7 @@ export default function AIAssistModal({
       { id: assistantId, role: 'assistant', content: '', createdAt: Date.now() },
     ]);
 
-    let receivedAnyText = false;
+    let receivedAnyData = false;
     let finished = false;
 
     const applyFinalResult = (res: AssistResponse) => {
@@ -199,10 +288,26 @@ export default function AIAssistModal({
             applied: false,
           }
         : undefined;
+      const finalTools: ToolStep[] | undefined = res.toolSteps?.map((t) => ({
+        id: t.id,
+        tool: t.tool,
+        label: t.label,
+        status: 'done',
+        ok: t.ok,
+        summary: t.summary,
+        imageBase64: t.imageBase64,
+      }));
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantId
-            ? { ...m, content: replyText, model: res.model, proposal }
+            ? {
+                ...m,
+                content: replyText,
+                reasoning: res.reasoning || m.reasoning,
+                model: res.model,
+                toolSteps: finalTools ?? m.toolSteps,
+                proposal,
+              }
             : m,
         ),
       );
@@ -227,6 +332,8 @@ export default function AIAssistModal({
           messages: historyPayload,
           graph,
           stream: true,
+          deviceId: deviceId ?? '',
+          allowDeviceControl: Boolean(deviceId && allowControl),
         }),
         signal: controller.signal,
       });
@@ -271,12 +378,54 @@ export default function AIAssistModal({
           return;
         }
         if (eventName === 'delta' && typeof parsed.text === 'string' && parsed.text) {
-          receivedAnyText = true;
+          receivedAnyData = true;
+          setStreamingStage('');
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + parsed.text } : m)),
           );
+        } else if (eventName === 'reasoning' && typeof parsed.text === 'string' && parsed.text) {
+          receivedAnyData = true;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, reasoning: (m.reasoning ?? '') + parsed.text } : m,
+            ),
+          );
         } else if (eventName === 'status' && typeof parsed.stage === 'string') {
           setStreamingStage(parsed.stage);
+        } else if (eventName === 'tool_call' && parsed?.id) {
+          receivedAnyData = true;
+          setStreamingStage('');
+          const step: ToolStep = {
+            id: parsed.id,
+            tool: parsed.tool,
+            label: parsed.label || parsed.tool,
+            status: 'running',
+          };
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, toolSteps: [...(m.toolSteps ?? []), step] } : m,
+            ),
+          );
+        } else if (eventName === 'tool_result' && parsed?.id) {
+          receivedAnyData = true;
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== assistantId) return m;
+              const existing = m.toolSteps ?? [];
+              const updated = existing.map((s) =>
+                s.id === parsed.id
+                  ? {
+                      ...s,
+                      status: 'done' as const,
+                      ok: Boolean(parsed.ok),
+                      summary: parsed.summary,
+                      imageBase64: parsed.imageBase64,
+                    }
+                  : s,
+              );
+              return { ...m, toolSteps: updated };
+            }),
+          );
         } else if (eventName === 'done') {
           applyFinalResult(parsed as AssistResponse);
         } else if (eventName === 'error') {
@@ -300,17 +449,17 @@ export default function AIAssistModal({
       if (buffer.trim()) {
         handleEventBlock(buffer);
       }
-      if (!finished && !receivedAnyText) {
+      if (!finished && !receivedAnyData) {
         setMessages((prev) => prev.filter((m) => m.id !== assistantId));
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
-        if (!receivedAnyText) {
+        if (!receivedAnyData) {
           setMessages((prev) => prev.filter((m) => m.id !== assistantId));
         }
         return;
       }
-      if (!receivedAnyText) {
+      if (!receivedAnyData) {
         setMessages((prev) => prev.filter((m) => m.id !== assistantId));
       }
       setError((err as Error).message);
@@ -390,7 +539,7 @@ export default function AIAssistModal({
     <Drawer
       open={open}
       placement="right"
-      size={480}
+      size={500}
       mask={false}
       onClose={onClose}
       title={
@@ -424,11 +573,38 @@ export default function AIAssistModal({
       styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}
     >
       <div className="ai-chat-container" style={themeVars}>
+        <div className="ai-chat-device-bar">
+          <Space size={6}>
+            <MobileOutlined />
+            <Select
+              allowClear
+              size="small"
+              placeholder={onlineDevices.length > 0 ? '选择联动真机' : '暂无在线真机'}
+              disabled={onlineDevices.length === 0 || loading}
+              style={{ width: 170 }}
+              value={deviceId}
+              onChange={setDeviceId}
+              options={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
+            />
+          </Space>
+          <Tooltip title="开启后，AI 可在对话中自主点击、滑动、打开应用切换页面，边探索真机边设计流程；关闭时仅允许查看画面与控件树。">
+            <Space size={6}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>允许操控真机</Typography.Text>
+              <Switch
+                size="small"
+                checked={Boolean(deviceId && allowControl)}
+                disabled={!deviceId || loading}
+                onChange={setAllowControl}
+              />
+            </Space>
+          </Tooltip>
+        </div>
+
         <div className="ai-chat-messages" ref={listRef}>
           {messages.length === 0 ? (
             <div className="ai-chat-empty">
               <Typography.Text type="secondary">
-                可以直接提问、分析当前流程逻辑或讨论优化思路；当你明确要求改流程时，我会自动附带可一键应用的修改方案。
+                可以直接提问、分析当前流程逻辑，或关联在线真机让 AI 抓取真实画面/控件树甚至边操作手机边设计节点。
               </Typography.Text>
               <div className="ai-chat-starter-list">
                 {STARTER_PROMPTS.map((prompt) => (
@@ -446,6 +622,7 @@ export default function AIAssistModal({
           ) : (
             messages.map((msg) => {
               const isStreaming = msg.id === streamingId;
+              const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && !msg.content && !(msg.toolSteps?.length);
               return (
                 <div
                   key={msg.id}
@@ -456,11 +633,44 @@ export default function AIAssistModal({
                       msg.role === 'user' ? 'ai-chat-bubble-user' : 'ai-chat-bubble-assistant'
                     }`}
                   >
+                    {msg.role === 'assistant' && msg.reasoning && (
+                      <ReasoningBlock text={msg.reasoning} streaming={isReasoningOnly} />
+                    )}
+
+                    {msg.role === 'assistant' && msg.toolSteps && msg.toolSteps.length > 0 && (
+                      <div className="ai-chat-tools">
+                        {msg.toolSteps.map((step) => (
+                          <div key={step.id} className="ai-chat-tool-item">
+                            <Space size={6}>
+                              {step.status === 'running' ? (
+                                <Spin size="small" />
+                              ) : step.ok ? (
+                                <CheckCircleOutlined style={{ color: token.colorSuccess }} />
+                              ) : (
+                                <CloseCircleOutlined style={{ color: token.colorError }} />
+                              )}
+                              <span>{step.label}</span>
+                            </Space>
+                            {step.summary && <div className="ai-chat-tool-summary">{step.summary}</div>}
+                            {step.imageBase64 && (
+                              <div className="ai-chat-tool-thumb">
+                                <Image
+                                  src={`data:image/jpeg;base64,${step.imageBase64}`}
+                                  width={108}
+                                  alt="真机画面"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {msg.role === 'user' ? (
                       <div>{msg.content}</div>
                     ) : msg.content ? (
                       <MarkdownView content={msg.content} />
-                    ) : isStreaming ? (
+                    ) : isStreaming && !msg.reasoning && !(msg.toolSteps?.length) ? (
                       <Space size={8}>
                         <Spin size="small" />
                         <Typography.Text type="secondary">AI 正在思考…</Typography.Text>
@@ -535,7 +745,7 @@ export default function AIAssistModal({
         <div className="ai-chat-composer">
           <Input.TextArea
             autoSize={{ minRows: 2, maxRows: 5 }}
-            placeholder="和 AI 聊聊当前流程，或直接描述想新增/修改的节点…（Enter 发送，Shift+Enter 换行）"
+            placeholder="和 AI 聊聊当前流程，或让 AI 结合真机画面设计节点…（Enter 发送，Shift+Enter 换行）"
             value={input}
             disabled={loading}
             onChange={(e) => setInput(e.target.value)}
@@ -544,6 +754,7 @@ export default function AIAssistModal({
           <div className="ai-chat-composer-footer">
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               当前画布 {graph.nodes?.length ?? 0} 个节点
+              {deviceId ? ` · 已联动真机` : ''}
             </Typography.Text>
             {loading ? (
               <Button size="small" danger icon={<StopOutlined />} onClick={handleStop}>

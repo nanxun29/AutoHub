@@ -59,6 +59,7 @@ type server struct {
 	interactive    interactiveStore
 	widgets        widgetSnapshotStore
 	ocr            ocrSnapshotStore
+	remoteActions  remoteActionStore
 	debug          debugHub
 	clawbot        *clawbotManager
 	draftDebug     draftDebugStore
@@ -216,6 +217,7 @@ func (s *server) routes(web string) *gin.Engine {
 	device.PUT("/screenshots/:capture", s.finishScreenshot)
 	device.PUT("/widget-snapshots/:snapshot", s.finishWidgetSnapshot)
 	device.PUT("/ocr-snapshots/:snapshot", s.finishOcrSnapshot)
+	device.PUT("/remote-actions/:id", s.finishRemoteAction)
 	device.PUT("/previews/:preview", s.finishPreview)
 	device.POST("/interventions", s.createIntervention)
 	device.GET("/interventions/:id", s.pollIntervention)
