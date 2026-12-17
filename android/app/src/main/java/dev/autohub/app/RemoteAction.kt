@@ -64,11 +64,16 @@ internal fun executeRemoteAction(payloadJson: String) {
             if (x > 0 || y > 0) {
                 check(x in 0..8192 && y in 0..8192) { "输入框坐标无效" }
                 runShellCommand("/system/bin/input", "tap", x.toString(), y.toString())
-                Thread.sleep(250)
+                Thread.sleep(300)
             }
-            val escaped = escapeInputText(text)
-            check(escaped.isNotEmpty()) { "输入文本无效" }
-            runShellCommand("/system/bin/input", "text", escaped)
+            if (!setFocusedInputText(text)) {
+                check(text.all { it.code in 0x20..0x7E || it == '\n' || it == '\r' }) {
+                    "无法向当前输入框写入中文或特殊字符，请先确认已点击并聚焦输入框"
+                }
+                val escaped = escapeInputText(text)
+                check(escaped.isNotEmpty()) { "输入文本无效" }
+                runShellCommand("/system/bin/input", "text", escaped)
+            }
         }
         "key" -> {
             val keyCode = obj.optInt("keyCode", -1)

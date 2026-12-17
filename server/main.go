@@ -51,6 +51,9 @@ var aiSchema string
 //go:embed ops_schema.sql
 var opsSchema string
 
+//go:embed ai_sessions_schema.sql
+var aiSessionsSchema string
+
 type server struct {
 	uninstallPeers sync.Map
 	launchers      sync.Map // device ID -> *launcherPeer
@@ -145,7 +148,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -256,6 +259,9 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/plugins/:id/versions/:version/download", s.downloadPluginVersion)
 	admin.POST("/plugins/:id/debug-run", s.startDraftDebugRun)
 	admin.POST("/plugins/:id/ai-assist", s.assistWorkflowWithAI)
+	admin.GET("/plugins/:id/ai-session", s.getAIChatSession)
+	admin.PUT("/plugins/:id/ai-session", s.saveAIChatSession)
+	admin.DELETE("/plugins/:id/ai-session", s.deleteAIChatSession)
 	admin.GET("/ai/configs", s.listAIConfigs)
 	admin.POST("/ai/configs", s.saveAIConfig)
 	admin.PUT("/ai/configs/:id", s.saveAIConfig)

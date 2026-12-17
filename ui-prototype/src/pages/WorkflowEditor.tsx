@@ -1736,7 +1736,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     <AIAssistModal
       open={aiAssistOpen}
       pluginId={manifest.id}
+      saved={draft.revision > 0}
       graph={{ manifest, nodes: draft.nodes }}
+      selectedNodeId={selected}
       devices={devices}
       locked={locked}
       onClose={() => setAiAssistOpen(false)}

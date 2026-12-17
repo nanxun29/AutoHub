@@ -1,7 +1,9 @@
 import {
+  AppstoreOutlined,
   BugOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
+  CloseOutlined,
   CompassOutlined,
   DeleteOutlined,
   DownOutlined,
@@ -9,6 +11,8 @@ import {
   EyeOutlined,
   FileTextOutlined,
   MobileOutlined,
+  PictureOutlined,
+  QuestionCircleOutlined,
   RightOutlined,
   RobotOutlined,
   SendOutlined,
@@ -20,6 +24,7 @@ import {
   App,
   Button,
   Drawer,
+  Dropdown,
   Flex,
   Image,
   Input,
@@ -32,10 +37,11 @@ import {
   Tooltip,
   Typography,
   theme,
+  type MenuProps,
 } from 'antd';
-import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
+import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, online, type Device, type Manifest } from '../api';
+import { api, json, online, type Device, type Manifest } from '../api';
 import './AIAssistModal.css';
 import type { AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
@@ -98,6 +104,20 @@ type ChatPart =
   | { type: 'text'; text: string }
   | { type: 'tool'; step: ToolStep };
 
+type ChatQuestionOption = {
+  label: string;
+  description?: string;
+};
+
+type ChatQuestion = {
+  id: string;
+  question: string;
+  options?: ChatQuestionOption[];
+  multiSelect?: boolean;
+  allowCustom?: boolean;
+  answered?: string;
+};
+
 type AssistResponse = {
   reply: string;
   reasoning?: string;
@@ -115,6 +135,7 @@ type AssistResponse = {
     summary: string;
     imageBase64?: string;
   }>;
+  question?: ChatQuestion | null;
 };
 
 type ChatProposal = {
@@ -132,13 +153,54 @@ type ChatMessage = {
   role: 'user' | 'assistant';
   content: string;
   action?: SlashActionKey;
+  imageBase64?: string;
   parts?: ChatPart[];
   reasoning?: string;
   model?: string;
   toolSteps?: ToolStep[];
   proposal?: ChatProposal;
+  question?: ChatQuestion;
   createdAt: number;
 };
+
+function compressImageFileToDataURL(file: File, maxEdge = 1600): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        reject(new Error('图片内容为空'));
+        return;
+      }
+      const img = new window.Image();
+      img.onerror = () => reject(new Error('无法解析该图片格式'));
+      img.onload = () => {
+        const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function imageDataSrc(raw: string): string {
+  if (raw.startsWith('data:image/')) return raw;
+  const mime = raw.startsWith('iVBORw0KGgo') ? 'image/png' : 'image/jpeg';
+  return `data:${mime};base64,${raw}`;
+}
 
 const MAX_STORED_MESSAGES = 40;
 
@@ -155,14 +217,35 @@ const STARTER_PROMPTS = [
   '/plan 我想给这个流程加一个自动处理广告弹窗的分支，先聊聊方案',
 ];
 
-function storageKey(pluginId: string): string {
-  return `autohub:ai-chat:${pluginId}`;
+type PermissionMode = 'edit' | 'readonly';
+
+const UNSAVED_SESSION_KEY = 'autohub:ai-chat:__unsaved__';
+const PERMISSION_MODE_KEY = 'autohub:ai-permission-mode';
+
+function loadPermissionMode(): PermissionMode {
+  try {
+    return window.localStorage.getItem(PERMISSION_MODE_KEY) === 'readonly' ? 'readonly' : 'edit';
+  } catch {
+    return 'edit';
+  }
 }
 
-function loadMessages(pluginId: string): ChatMessage[] {
-  if (!pluginId) return [];
+function savePermissionMode(mode: PermissionMode): void {
   try {
-    const raw = window.localStorage.getItem(storageKey(pluginId));
+    window.localStorage.setItem(PERMISSION_MODE_KEY, mode);
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+function storageKey(pluginId: string, saved: boolean): string {
+  if (!saved || !pluginId.trim()) return UNSAVED_SESSION_KEY;
+  return `autohub:ai-chat:${pluginId.trim()}`;
+}
+
+function loadMessages(pluginId: string, saved: boolean): ChatMessage[] {
+  try {
+    const raw = window.localStorage.getItem(storageKey(pluginId, saved));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -179,7 +262,7 @@ function loadMessages(pluginId: string): ChatMessage[] {
 }
 
 function stripHeavyFields(messages: ChatMessage[]): ChatMessage[] {
-  return messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
+  return messages.slice(-MAX_STORED_MESSAGES).map(({ imageBase64: _uImg, ...m }) => ({
     ...m,
     toolSteps: m.toolSteps?.map(({ imageBase64: _img, ...rest }) => rest),
     parts: m.parts?.map((p) =>
@@ -190,21 +273,21 @@ function stripHeavyFields(messages: ChatMessage[]): ChatMessage[] {
   }));
 }
 
-function saveMessages(pluginId: string, messages: ChatMessage[]): void {
-  if (!pluginId) return;
+function saveMessages(pluginId: string, saved: boolean, messages: ChatMessage[]): void {
+  const key = storageKey(pluginId, saved);
   const trimmed = stripHeavyFields(messages);
   try {
     if (trimmed.length === 0) {
-      window.localStorage.removeItem(storageKey(pluginId));
+      window.localStorage.removeItem(key);
       return;
     }
-    window.localStorage.setItem(storageKey(pluginId), JSON.stringify(trimmed));
+    window.localStorage.setItem(key, JSON.stringify(trimmed));
   } catch {
     try {
       const compact = trimmed.map((msg, idx) =>
         idx < trimmed.length - 3 && msg.proposal ? { ...msg, proposal: undefined } : msg,
       );
-      window.localStorage.setItem(storageKey(pluginId), JSON.stringify(compact));
+      window.localStorage.setItem(key, JSON.stringify(compact));
     } catch {
       // Ignore storage failures in restricted environments
     }
@@ -273,10 +356,121 @@ function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean 
   );
 }
 
+function QuestionCard({
+  question,
+  disabled,
+  onSubmit,
+}: {
+  question: ChatQuestion;
+  disabled: boolean;
+  onSubmit: (answer: string) => void;
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [custom, setCustom] = useState('');
+
+  if (question.answered) {
+    return (
+      <div className="ai-chat-question">
+        <div className="ai-chat-question-title">
+          <CheckCircleOutlined style={{ color: '#52c41a' }} />
+          <span>{question.question}</span>
+        </div>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          已回复：{question.answered}
+        </Typography.Text>
+      </div>
+    );
+  }
+
+  const options = question.options ?? [];
+  const allowCustom = question.allowCustom !== false || options.length === 0;
+
+  const toggleOption = (label: string) => {
+    if (disabled) return;
+    if (!question.multiSelect) {
+      onSubmit(label);
+      return;
+    }
+    setSelected((prev) => (prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label]));
+  };
+
+  const submitCombined = () => {
+    const parts = [...selected];
+    if (custom.trim()) parts.push(custom.trim());
+    const answer = parts.join('；');
+    if (!answer) return;
+    onSubmit(answer);
+  };
+
+  return (
+    <div className="ai-chat-question">
+      <div className="ai-chat-question-title">
+        <QuestionCircleOutlined />
+        <span>{question.question}</span>
+      </div>
+      {options.length > 0 && (
+        <div className="ai-chat-question-options">
+          {options.map((opt) => {
+            const isSelected = selected.includes(opt.label);
+            return (
+              <button
+                key={opt.label}
+                type="button"
+                disabled={disabled}
+                className={`ai-chat-question-option ${isSelected ? 'ai-chat-question-option-selected' : ''}`}
+                onClick={() => toggleOption(opt.label)}
+              >
+                <span>{opt.label}</span>
+                {opt.description && <span className="ai-chat-question-desc">{opt.description}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {allowCustom && (
+        <Flex gap={6}>
+          <Input
+            size="small"
+            placeholder={options.length > 0 ? '或输入自定义回复…' : '输入回复内容…'}
+            value={custom}
+            disabled={disabled}
+            onChange={(e) => setCustom(e.target.value)}
+            onPressEnter={() => {
+              if (!disabled) submitCombined();
+            }}
+          />
+          <Button
+            size="small"
+            type="primary"
+            disabled={disabled || (!custom.trim() && selected.length === 0)}
+            onClick={submitCombined}
+          >
+            提交
+          </Button>
+        </Flex>
+      )}
+      {!allowCustom && question.multiSelect && (
+        <Flex justify="flex-end">
+          <Button
+            size="small"
+            type="primary"
+            disabled={disabled || selected.length === 0}
+            onClick={submitCombined}
+          >
+            确认所选（{selected.length}）
+          </Button>
+        </Flex>
+      )}
+    </div>
+  );
+}
+
 export default function AIAssistModal({
   open,
   pluginId,
+  saved = true,
   graph,
+  selectedNodeId,
   devices = [],
   locked = false,
   onClose,
@@ -284,7 +478,9 @@ export default function AIAssistModal({
 }: {
   open: boolean;
   pluginId: string;
+  saved?: boolean;
   graph: WorkflowPayload;
+  selectedNodeId?: string;
   devices?: Device[];
   locked?: boolean;
   onClose: () => void;
@@ -297,18 +493,37 @@ export default function AIAssistModal({
   const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
   const [allowControl, setAllowControl] = useState(true);
   const [liveSync, setLiveSync] = useState(true);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => loadPermissionMode());
   const [selectedAction, setSelectedAction] = useState<SlashActionKey | undefined>(undefined);
   const [slashMenuForceOpen, setSlashMenuForceOpen] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(pluginId));
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(pluginId, saved));
   const [input, setInput] = useState('');
+  const [attachedImage, setAttachedImage] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [streamingStage, setStreamingStage] = useState('');
   const [error, setError] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
-  const loadedPluginRef = useRef<string>(pluginId);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sessionKeyRef = useRef<string>(storageKey(pluginId, saved));
+  const prevSavedRef = useRef<boolean>(saved);
+  const serverHydratedKeyRef = useRef<string>('');
+  const serverSyncTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const effectiveReadOnly = locked || permissionMode === 'readonly';
+
+  const handlePermissionChange = (mode: PermissionMode) => {
+    setPermissionMode(mode);
+    savePermissionMode(mode);
+  };
+
+  const selectedNodeLabel = useMemo(() => {
+    if (!selectedNodeId) return '';
+    const found = (graph.nodes ?? []).find((n: any) => n?.id === selectedNodeId);
+    return found?.label || selectedNodeId;
+  }, [graph.nodes, selectedNodeId]);
 
   const onlineDevices = useMemo(() => devices.filter((d) => online(d)), [devices]);
 
@@ -338,24 +553,105 @@ export default function AIAssistModal({
     }
   }, [onlineDevices, deviceId]);
 
+  // Handle plugin switches & unsaved -> saved first-save migration.
   useEffect(() => {
-    if (loadedPluginRef.current !== pluginId) {
+    const nextKey = storageKey(pluginId, saved);
+    const wasUnsaved = !prevSavedRef.current;
+    prevSavedRef.current = saved;
+
+    if (wasUnsaved && saved && pluginId.trim()) {
+      sessionKeyRef.current = nextKey;
+      serverHydratedKeyRef.current = nextKey;
+      const toMigrate = stripHeavyFields(messages);
+      saveMessages(pluginId, true, toMigrate);
+      try {
+        window.localStorage.removeItem(UNSAVED_SESSION_KEY);
+      } catch {
+        // Ignore storage failures
+      }
+      if (toMigrate.length > 0) {
+        void api(`/plugins/${encodeURIComponent(pluginId.trim())}/ai-session`, json('PUT', { messages: toMigrate })).catch(() => undefined);
+      }
+      return;
+    }
+
+    if (sessionKeyRef.current !== nextKey) {
       abortRef.current?.abort();
       abortRef.current = null;
-      loadedPluginRef.current = pluginId;
-      setMessages(loadMessages(pluginId));
+      sessionKeyRef.current = nextKey;
+      serverHydratedKeyRef.current = '';
+      setMessages(loadMessages(pluginId, saved));
+      setAttachedImage(undefined);
       setStreamingId(null);
       setStreamingStage('');
       setLoading(false);
       setError('');
     }
-  }, [pluginId]);
+  }, [pluginId, saved, messages]);
 
+  // Hydrate saved plugin session from server when drawer opens.
   useEffect(() => {
-    if (!streamingId) {
-      saveMessages(pluginId, messages);
+    const trimmedId = pluginId.trim();
+    if (!open || !saved || !trimmedId) return;
+    const key = storageKey(trimmedId, true);
+    if (serverHydratedKeyRef.current === key) return;
+    let canceled = false;
+    api<{ messages?: ChatMessage[] }>(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`)
+      .then((res) => {
+        if (canceled) return;
+        serverHydratedKeyRef.current = key;
+        const remote = Array.isArray(res?.messages)
+          ? res.messages.filter(
+              (item): item is ChatMessage =>
+                Boolean(item) &&
+                typeof item === 'object' &&
+                (item.role === 'user' || item.role === 'assistant') &&
+                typeof item.content === 'string',
+            )
+          : [];
+        if (remote.length > 0) {
+          setMessages(remote);
+          saveMessages(trimmedId, true, remote);
+        } else {
+          const local = loadMessages(trimmedId, true);
+          if (local.length > 0) {
+            void api(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`, json('PUT', { messages: stripHeavyFields(local) })).catch(() => undefined);
+          }
+        }
+      })
+      .catch(() => {
+        if (!canceled) {
+          serverHydratedKeyRef.current = key;
+        }
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [open, saved, pluginId]);
+
+  // Persist messages locally and sync to server when saved & not streaming.
+  useEffect(() => {
+    if (streamingId) return;
+    saveMessages(pluginId, saved, messages);
+    const trimmedId = pluginId.trim();
+    const key = storageKey(trimmedId, true);
+    if (!saved || !trimmedId || serverHydratedKeyRef.current !== key) return;
+
+    if (serverSyncTimerRef.current !== null) {
+      window.clearTimeout(serverSyncTimerRef.current);
     }
-  }, [pluginId, messages, streamingId]);
+    const payload = stripHeavyFields(messages);
+    serverSyncTimerRef.current = window.setTimeout(() => {
+      serverSyncTimerRef.current = null;
+      void api(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`, json('PUT', { messages: payload })).catch(() => undefined);
+    }, 350);
+    return () => {
+      if (serverSyncTimerRef.current !== null) {
+        window.clearTimeout(serverSyncTimerRef.current);
+        serverSyncTimerRef.current = null;
+      }
+    };
+  }, [pluginId, saved, messages, streamingId]);
 
   useEffect(() => {
     return () => {
@@ -378,7 +674,11 @@ export default function AIAssistModal({
     }
   }, [open, messages, loading, streamingStage]);
 
-  const sendHistory = async (historyMessages: ChatMessage[], action?: SlashActionKey) => {
+  const sendHistory = async (
+    historyMessages: ChatMessage[],
+    action?: SlashActionKey,
+    imageBase64?: string,
+  ) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -458,6 +758,7 @@ export default function AIAssistModal({
             model: res.model,
             toolSteps: finalToolMap.size > 0 ? Array.from(finalToolMap.values()) : m.toolSteps,
             proposal,
+            question: res.question ?? m.question,
           };
         }),
       );
@@ -470,7 +771,8 @@ export default function AIAssistModal({
           ? `${m.content}\n[已提供修改方案：${m.proposal.summary}]`
           : m.content,
       }));
-      const response = await fetch(`/api/v1/plugins/${encodeURIComponent(pluginId)}/ai-assist`, {
+      const effectivePluginId = saved && pluginId.trim() ? pluginId.trim() : '_unsaved';
+      const response = await fetch(`/api/v1/plugins/${encodeURIComponent(effectivePluginId)}/ai-assist`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -481,9 +783,12 @@ export default function AIAssistModal({
           configId: configId ?? '',
           messages: historyPayload,
           graph,
+          imageBase64: imageBase64 ?? '',
+          selectedNodeId: selectedNodeId ?? '',
+          readOnly: effectiveReadOnly,
           stream: true,
           deviceId: deviceId ?? '',
-          allowDeviceControl: Boolean(deviceId && allowControl),
+          allowDeviceControl: Boolean(deviceId && allowControl && !effectiveReadOnly),
           action: action ?? '',
         }),
         signal: controller.signal,
@@ -608,6 +913,12 @@ export default function AIAssistModal({
           setMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, proposal: liveProposal } : m)),
           );
+        } else if (eventName === 'ask_user' && parsed?.question) {
+          receivedAnyData = true;
+          const q = parsed as ChatQuestion;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, question: q } : m)),
+          );
         } else if (eventName === 'done') {
           applyFinalResult(parsed as AssistResponse);
         } else if (eventName === 'error') {
@@ -663,29 +974,70 @@ export default function AIAssistModal({
     }
   };
 
+  const handleAttachFile = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      message.warning('仅支持上传图片文件');
+      return;
+    }
+    try {
+      const dataUrl = await compressImageFileToDataURL(file);
+      setAttachedImage(dataUrl);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '读取图片失败');
+    }
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) {
+      void handleAttachFile(file);
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          void handleAttachFile(file);
+          return;
+        }
+      }
+    }
+  };
+
   const handleSend = async (overrideText?: string) => {
     const rawText = (overrideText ?? input).trim();
-    if ((!rawText && !selectedAction) || loading) return;
+    const imgToSend = overrideText === undefined ? attachedImage : undefined;
+    if ((!rawText && !selectedAction && !imgToSend) || loading) return;
 
     const extracted = extractLeadingSlashAction(rawText);
     const effectiveAction = selectedAction ?? extracted.action;
-    const effectiveText = extracted.action ? (extracted.rest || `/${extracted.action}`) : rawText;
+    const effectiveText = extracted.action
+      ? (extracted.rest || `/${extracted.action}`)
+      : (rawText || '请结合这张截图帮我分析当前页面并给出流程建议。');
 
     const userMsg: ChatMessage = {
       id: makeMessageId(),
       role: 'user',
       content: effectiveText,
       action: effectiveAction,
+      imageBase64: imgToSend,
       createdAt: Date.now(),
     };
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
     if (overrideText === undefined) {
       setInput('');
+      setAttachedImage(undefined);
     }
     setSelectedAction(undefined);
     setSlashMenuForceOpen(false);
-    await sendHistory(nextMessages, effectiveAction);
+    await sendHistory(nextMessages, effectiveAction, imgToSend);
   };
 
   const handleStop = () => {
@@ -695,14 +1047,18 @@ export default function AIAssistModal({
   const handleRetry = () => {
     if (loading || messages.length === 0) return;
     const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-    void sendHistory(messages, lastUser?.action);
+    void sendHistory(messages, lastUser?.action, lastUser?.imageBase64);
   };
 
   const handleClear = () => {
     abortRef.current?.abort();
     setMessages([]);
     setError('');
-    saveMessages(pluginId, []);
+    saveMessages(pluginId, saved, []);
+    const trimmedId = pluginId.trim();
+    if (saved && trimmedId) {
+      void api(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`, { method: 'DELETE' }).catch(() => undefined);
+    }
   };
 
   const handleApplyProposal = (msgId: string, proposal: ChatProposal) => {
@@ -715,6 +1071,25 @@ export default function AIAssistModal({
       ),
     );
     message.success('已应用到画布（可按 Ctrl+Z 撤销，也可继续对话微调）');
+  };
+
+  const handleAnswerQuestion = async (msgId: string, answer: string) => {
+    const trimmed = answer.trim();
+    if (!trimmed || loading) return;
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    const updatedHistory = messages.map((m) =>
+      m.id === msgId && m.question ? { ...m, question: { ...m.question, answered: trimmed } } : m,
+    );
+    const userMsg: ChatMessage = {
+      id: makeMessageId(),
+      role: 'user',
+      content: trimmed,
+      action: lastUser?.action,
+      createdAt: Date.now(),
+    };
+    const nextMessages = [...updatedHistory, userMsg];
+    setMessages(nextMessages);
+    await sendHistory(nextMessages, lastUser?.action);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -813,24 +1188,24 @@ export default function AIAssistModal({
             />
           </Space>
           <Space size={10}>
-            <Tooltip title="开启后，AI 可在对话中自主点击、滑动、打开应用切换页面。">
+            <Tooltip title={effectiveReadOnly ? '当前为只读权限，已禁止操控真机' : '开启后，AI 可在对话中自主点击、滑动、打开应用切换页面。'}>
               <Space size={4}>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>操控真机</Typography.Text>
                 <Switch
                   size="small"
-                  checked={Boolean(deviceId && allowControl)}
-                  disabled={!deviceId || loading}
+                  checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
+                  disabled={!deviceId || effectiveReadOnly || loading}
                   onChange={setAllowControl}
                 />
               </Space>
             </Tooltip>
-            <Tooltip title="开启后，AI 每写入或修改一个节点会实时同步到左侧画布（可按一次 Ctrl+Z 整轮撤销）。">
+            <Tooltip title={effectiveReadOnly ? '当前为只读权限，不会修改画布' : '开启后，AI 每写入或修改一个节点会实时同步到左侧画布（可按一次 Ctrl+Z 整轮撤销）。'}>
               <Space size={4}>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>实时同步画布</Typography.Text>
                 <Switch
                   size="small"
-                  checked={!locked && liveSync}
-                  disabled={locked || loading}
+                  checked={!effectiveReadOnly && liveSync}
+                  disabled={effectiveReadOnly || loading}
                   onChange={setLiveSync}
                 />
               </Space>
@@ -884,6 +1259,15 @@ export default function AIAssistModal({
                           </Tag>
                         )}
                         <span>{msg.content}</span>
+                        {msg.imageBase64 && (
+                          <div className="ai-chat-user-thumb">
+                            <Image
+                              src={imageDataSrc(msg.imageBase64)}
+                              width={120}
+                              alt="附带截图"
+                            />
+                          </div>
+                        )}
                       </div>
                     ) : renderParts.length > 0 ? (
                       <div className="ai-chat-segments">
@@ -908,7 +1292,7 @@ export default function AIAssistModal({
                               {part.step.imageBase64 && (
                                 <div className="ai-chat-tool-thumb">
                                   <Image
-                                    src={`data:image/jpeg;base64,${part.step.imageBase64}`}
+                                    src={imageDataSrc(part.step.imageBase64)}
                                     width={108}
                                     alt="真机画面"
                                   />
@@ -928,7 +1312,7 @@ export default function AIAssistModal({
                     {isStreaming && streamingStage && (
                       <div className="ai-chat-stage">
                         <Spin size="small" />
-                        <span>{STAGE_LABEL[streamingStage] ?? '处理中…'}</span>
+                        <span>{STAGE_LABEL[streamingStage] ?? streamingStage}</span>
                       </div>
                     )}
 
@@ -968,6 +1352,14 @@ export default function AIAssistModal({
                           </Typography.Text>
                         )}
                       </div>
+                    )}
+
+                    {msg.role === 'assistant' && msg.question && (
+                      <QuestionCard
+                        question={msg.question}
+                        disabled={loading}
+                        onSubmit={(answer) => void handleAnswerQuestion(msg.id, answer)}
+                      />
                     )}
                   </div>
                   {msg.role === 'assistant' && msg.model && (
@@ -1017,22 +1409,46 @@ export default function AIAssistModal({
             </div>
           )}
 
-          {activeActionMeta && (
-            <div>
-              <Tag
-                color="processing"
-                closable
-                onClose={() => setSelectedAction(undefined)}
-                icon={activeActionMeta.icon}
-              >
-                /{activeActionMeta.key} · {activeActionMeta.label}
-              </Tag>
-            </div>
+          {(activeActionMeta || attachedImage) && (
+            <Flex align="center" gap={8} wrap>
+              {activeActionMeta && (
+                <Tag
+                  color="processing"
+                  closable
+                  onClose={() => setSelectedAction(undefined)}
+                  icon={activeActionMeta.icon}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  /{activeActionMeta.key} · {activeActionMeta.label}
+                </Tag>
+              )}
+              {attachedImage && (
+                <div className="ai-chat-attach-preview">
+                  <img src={attachedImage} alt="待发送截图" />
+                  <span>已附带截图</span>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<CloseOutlined style={{ fontSize: 11 }} />}
+                    onClick={() => setAttachedImage(undefined)}
+                    disabled={loading}
+                    style={{ width: 20, height: 20, minWidth: 20, padding: 0 }}
+                  />
+                </div>
+              )}
+            </Flex>
           )}
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={handleFileChange}
+          />
           <Input.TextArea
             autoSize={{ minRows: 2, maxRows: 5 }}
-            placeholder="输入问题，或敲 / 选择指令（如 /explore 边探索真机边建节点）…"
+            placeholder="输入问题，可粘贴截图，或敲 / 选择指令（如 /explore 边探索真机边建节点）…"
             value={input}
             disabled={loading}
             onChange={(e) => {
@@ -1041,22 +1457,79 @@ export default function AIAssistModal({
                 setSlashMenuForceOpen(false);
               }
             }}
+            onPaste={handlePaste}
             onKeyDown={handleKeyDown}
           />
           <div className="ai-chat-composer-footer">
-            <Space size={6}>
-              <Tooltip title="选择快捷指令（也可直接输入 /）">
+            <Space size={6} wrap>
+              <Tooltip title="快捷指令（也可直接输入 /）">
                 <Button
                   size="small"
+                  icon={<AppstoreOutlined />}
                   type={slashMenuOpen ? 'primary' : 'default'}
                   disabled={loading}
+                  aria-label="快捷指令"
                   onClick={() => setSlashMenuForceOpen((prev) => !prev)}
-                >
-                  /
-                </Button>
+                />
+              </Tooltip>
+              <Dropdown
+                trigger={['click']}
+                disabled={loading || locked}
+                menu={{
+                  selectable: true,
+                  selectedKeys: [effectiveReadOnly ? 'readonly' : 'edit'],
+                  onClick: ({ key }) => handlePermissionChange(key === 'readonly' ? 'readonly' : 'edit'),
+                  items: [
+                    {
+                      key: 'edit',
+                      icon: <EditOutlined />,
+                      label: (
+                        <div className="ai-perm-option">
+                          <span className="ai-perm-title">允许编辑</span>
+                          <span className="ai-perm-desc">可修改画布节点、裁剪模板并按开关操控真机</span>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: 'readonly',
+                      icon: <EyeOutlined />,
+                      label: (
+                        <div className="ai-perm-option">
+                          <span className="ai-perm-title">只读</span>
+                          <span className="ai-perm-desc">仅对话分析与只读采集，禁止改画布与操控真机</span>
+                        </div>
+                      ),
+                    },
+                  ] satisfies MenuProps['items'],
+                }}
+              >
+                <Tooltip title={locked ? '当前草稿已锁定，仅允许只读模式' : '切换 AI 操作权限（允许编辑 / 只读）'}>
+                  <Button
+                    size="small"
+                    type={effectiveReadOnly ? 'default' : 'default'}
+                    disabled={loading || locked}
+                    icon={effectiveReadOnly ? <EyeOutlined /> : <EditOutlined />}
+                  >
+                    <Space size={4}>
+                      <span>{effectiveReadOnly ? '只读' : '允许编辑'}</span>
+                      <DownOutlined style={{ fontSize: 10 }} />
+                    </Space>
+                  </Button>
+                </Tooltip>
+              </Dropdown>
+              <Tooltip title="上传或直接 Ctrl+V 粘贴截图">
+                <Button
+                  size="small"
+                  icon={<PictureOutlined />}
+                  type={attachedImage ? 'primary' : 'default'}
+                  disabled={loading}
+                  aria-label="上传截图"
+                  onClick={() => fileInputRef.current?.click()}
+                />
               </Tooltip>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 画布 {graph.nodes?.length ?? 0} 节点
+                {selectedNodeLabel ? ` · 选中「${selectedNodeLabel}」` : ''}
                 {deviceId ? ' · 已联动真机' : ''}
               </Typography.Text>
             </Space>
@@ -1069,7 +1542,7 @@ export default function AIAssistModal({
                 type="primary"
                 size="small"
                 icon={<SendOutlined />}
-                disabled={!input.trim() && !selectedAction}
+                disabled={!input.trim() && !selectedAction && !attachedImage}
                 onClick={() => void handleSend()}
               >
                 发送

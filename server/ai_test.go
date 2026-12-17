@@ -340,8 +340,8 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		if len(receivedRoles) != 4 || receivedRoles[0] != "system" || receivedRoles[1] != "user" || receivedRoles[2] != "assistant" || receivedRoles[3] != "user" {
 			t.Fatalf("unexpected forwarded roles: %v", receivedRoles)
 		}
-		if len(receivedTools) != 4 {
-			t.Fatalf("expected 4 canvas tools registered, got %v", receivedTools)
+		if len(receivedTools) != 6 {
+			t.Fatalf("expected 6 tools registered, got %v", receivedTools)
 		}
 		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 {
 			t.Fatalf("expected valid 2-node workflow, got %#v", res)
@@ -896,13 +896,464 @@ func TestAssistActionAndLiveMutations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan run failed: %v", err)
 	}
-	if planToolCount != 0 {
-		t.Fatalf("expected 0 tools exposed in /plan without device, got %d", planToolCount)
+	if planToolCount != 2 {
+		t.Fatalf("expected 2 read-only/Q&A tools (ask_user, validate_workflow) exposed in /plan without device, got %d", planToolCount)
 	}
 	if planUpdates != 0 || planRes.Workflow != nil {
 		t.Fatalf("expected no workflow mutation in /plan mode, updates=%d wf=%#v", planUpdates, planRes.Workflow)
 	}
 }
+
+func TestAskUserAndReadOnlyTools(t *testing.T) {
+	baseGraph := Workflow{
+		Manifest: Manifest{
+			ID:      "demo",
+			Name:    "Demo",
+			Version: "1.0.0",
+			Tasks:   []Action{{ID: "main", Name: "主任务", Entry: "start"}},
+		},
+		Nodes: []WorkflowNode{
+			{ID: "start", Label: "开始", X: 100, Y: 150, Recognition: "DirectHit", Action: "DoNothing"},
+		},
+	}
+
+	round := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch round {
+		case 1:
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{
+							{
+								"index": 0,
+								"id":    "call_runs",
+								"type":  "function",
+								"function": map[string]any{
+									"name":      "get_recent_runs",
+									"arguments": `{"limit":2}`,
+								},
+							},
+							{
+								"index": 1,
+								"id":    "call_val",
+								"type":  "function",
+								"function": map[string]any{
+									"name":      "validate_workflow",
+									"arguments": `{}`,
+								},
+							},
+						},
+					},
+				}},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		default:
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"content": "我查了最近日志，超时策略有两种处理方式，请确认：",
+						"tool_calls": []map[string]any{
+							{
+								"index": 0,
+								"id":    "call_ask",
+								"type":  "function",
+								"function": map[string]any{
+									"name":      "ask_user",
+									"arguments": `{"question":"超时后希望如何处理？","options":[{"label":"延长超时到 30 秒"},{"label":"改走异常重试分支"}],"multiSelect":false}`,
+								},
+							},
+						},
+					},
+				}},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	var asked *aiUserQuestion
+	runsCalled := false
+	res, err := runWorkflowAssistAgent(
+		context.Background(),
+		AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-ask"},
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{{Role: "user", Content: "/fix 帮我看看为什么老失败"}},
+		"",
+		nil,
+		aiAssistCallbacks{
+			OnText: func(string) {},
+			OnAskUser: func(q aiUserQuestion) {
+				asked = &q
+			},
+			FetchRecentRuns: func(ctx context.Context, limit int) aiToolOutput {
+				runsCalled = true
+				return aiToolOutput{OK: true, Summary: "读取到 1 条失败记录", TextForLLM: "Run 1: failed at node start (timeout)"}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("runWorkflowAssistAgent failed: %v", err)
+	}
+	if !runsCalled {
+		t.Fatal("expected get_recent_runs to be called")
+	}
+	if asked == nil || res.Question == nil || len(res.Question.Options) != 2 {
+		t.Fatalf("expected ask_user question with 2 options, got asked=%#v res.Question=%#v", asked, res.Question)
+	}
+	if round != 2 {
+		t.Fatalf("expected loop to stop immediately after ask_user (2 rounds), got %d", round)
+	}
+}
+
+func TestContextPruningAndOverflowCompaction(t *testing.T) {
+	// 1. Image pruning keeps only newest 2 tool screenshots and leaves user-uploaded image intact.
+	msgs := []aiChatMessage{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: []map[string]any{
+			{"type": "text", "text": "用户上传的参考图"},
+			{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64,userimg"}},
+		}},
+		{Role: "user", Content: []map[string]any{
+			{"type": "text", "text": "以上工具调用返回的真机当前画面截图如下："},
+			{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64,img1"}},
+		}},
+		{Role: "user", Content: []map[string]any{
+			{"type": "text", "text": "以上工具调用返回的真机当前画面截图如下："},
+			{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64,img2"}},
+		}},
+		{Role: "user", Content: []map[string]any{
+			{"type": "text", "text": "以上工具调用返回的真机当前画面截图如下："},
+			{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64,img3"}},
+		}},
+	}
+	if pruned := pruneAssistMessagesImages(msgs, 2); pruned != 1 {
+		t.Fatalf("expected 1 pruned tool screenshot, got %d", pruned)
+	}
+	if _, ok := msgs[1].Content.([]map[string]any); !ok {
+		t.Fatal("user uploaded image should not be pruned")
+	}
+	if _, ok := msgs[2].Content.(string); !ok {
+		t.Fatal("oldest tool screenshot should be replaced with text placeholder")
+	}
+	if _, ok := msgs[3].Content.([]map[string]any); !ok {
+		t.Fatal("second newest tool screenshot should be kept")
+	}
+	if _, ok := msgs[4].Content.([]map[string]any); !ok {
+		t.Fatal("newest tool screenshot should be kept")
+	}
+
+	// 2. Reactive overflow compaction retries cleanly when upstream returns context_length_exceeded.
+	baseGraph := Workflow{
+		Manifest: Manifest{ID: "demo", Name: "Demo", Tasks: []Action{{ID: "main", Name: "主流程", Entry: "start"}}},
+		Nodes:    []WorkflowNode{{ID: "start", Label: "起点", Recognition: "DirectHit", Action: "DoNothing"}},
+	}
+	callCount := 0
+	var stages []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		if callCount == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_big", "type": "function",
+							"function": map[string]any{"name": "validate_workflow", "arguments": "{}"},
+						}},
+					},
+				}},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\ndata: [DONE]\n\n"))
+			return
+		}
+		if callCount == 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"This model's maximum context length is 32768 tokens (context_length_exceeded)"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"压缩上下文后已继续完成。\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	res, err := runWorkflowAssistAgent(
+		context.Background(),
+		AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-compact"},
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{
+			{Role: "user", Content: "第一轮问题"},
+			{Role: "assistant", Content: "第一轮回复"},
+			{Role: "user", Content: "第二轮问题"},
+		},
+		"",
+		nil,
+		aiAssistCallbacks{
+			OnText:  func(string) {},
+			OnStage: func(s string) { stages = append(stages, s) },
+		},
+	)
+	if err != nil {
+		t.Fatalf("expected auto-compaction retry to succeed, got err: %v", err)
+	}
+	if callCount != 3 {
+		t.Fatalf("expected 3 upstream calls (1 tool + 1 overflow + 1 retry), got %d", callCount)
+	}
+	if !strings.Contains(res.Reply, "压缩上下文后已继续完成") {
+		t.Fatalf("unexpected reply: %q", res.Reply)
+	}
+	if len(stages) == 0 {
+		t.Fatal("expected compaction stage notification")
+	}
+}
+
+func TestDraftDebugCropTemplateAndSelectedNode(t *testing.T) {
+	baseGraph := Workflow{
+		Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主流程", Entry: "start"}}},
+		Nodes:    []WorkflowNode{{ID: "start", Label: "打开首页", Recognition: "DirectHit", Action: "DoNothing"}},
+	}
+
+	round := 0
+	var sawSelectedNodeInPrompt bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		var reqBody struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		if round == 1 && len(reqBody.Messages) > 0 {
+			if sys, ok := reqBody.Messages[0].Content.(string); ok {
+				sawSelectedNodeInPrompt = strings.Contains(sys, `id="start"`) && strings.Contains(sys, "打开首页")
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch round {
+		case 1:
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_crop", "type": "function",
+							"function": map[string]any{
+								"name":      "crop_template_image",
+								"arguments": `{"name":"sign_icon.png","x":10,"y":20,"width":64,"height":64}`,
+							},
+						}},
+					},
+				}},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		case 2:
+			argsBytes, _ := json.Marshal(map[string]any{
+				"afterNodeId": "start",
+				"node": map[string]any{
+					"id":          "click_icon",
+					"label":       "点击签到图标",
+					"recognition": "TemplateMatch",
+					"template":    "sign_icon.png",
+					"action":      "Click",
+				},
+			})
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_upsert", "type": "function",
+							"function": map[string]any{"name": "upsert_node", "arguments": string(argsBytes)},
+						}},
+					},
+				}},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		case 3:
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_dbg", "type": "function",
+							"function": map[string]any{"name": "run_draft_debug", "arguments": `{"timeoutSec":30}`},
+						}},
+					},
+				}},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		default:
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"已裁剪模板图、写入节点并在真机试跑通过。\"}}]}\n\n"))
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	cropped := false
+	debugRan := false
+	deviceCtx := &aiAssistDeviceContext{
+		DeviceID:        "dev-1",
+		DeviceName:      "Pixel 8",
+		AllowControl:    true,
+		SupportsControl: true,
+		ExecuteTool: func(ctx context.Context, call aiToolCall) aiToolOutput {
+			return aiToolOutput{OK: true}
+		},
+	}
+
+	res, err := runWorkflowAssistAgent(
+		context.Background(),
+		AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-e2e", Vision: true},
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{{Role: "user", Content: "帮我裁剪签到图标并试跑这个节点"}},
+		"",
+		deviceCtx,
+		aiAssistCallbacks{
+			SelectedNodeID: "start",
+			OnText:         func(string) {},
+			CropTemplateImage: func(ctx context.Context, name string, x, y, width, height int, overwrite bool) (WorkflowImage, aiToolOutput) {
+				cropped = true
+				img := WorkflowImage{PluginID: "demo", Name: name, Width: width, Height: height, Content: []byte("fake")}
+				return img, aiToolOutput{OK: true, Summary: "已保存 " + name, TextForLLM: "已保存模板图 " + name}
+			},
+			RunDraftDebug: func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput {
+				debugRan = true
+				if len(images) != 1 || images[0].Name != "sign_icon.png" {
+					t.Errorf("expected cropped template image to be available in run_draft_debug, got %#v", images)
+				}
+				return aiToolOutput{OK: true, Summary: "试跑成功", TextForLLM: "最终状态：done"}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("runWorkflowAssistAgent failed: %v", err)
+	}
+	if !sawSelectedNodeInPrompt {
+		t.Fatal("expected selectedNodeId to be injected into system prompt")
+	}
+	if !cropped || !debugRan {
+		t.Fatalf("expected both crop_template_image (%v) and run_draft_debug (%v) to run", cropped, debugRan)
+	}
+	if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 {
+		t.Fatalf("expected valid 2-node workflow, got valid=%v err=%q nodes=%d", res.Valid, res.ValidationError, len(res.Workflow.Nodes))
+	}
+}
+
+func TestReadOnlyPermissionAndSessionSanitize(t *testing.T) {
+	// 1. ReadOnly: true hides mutation & device-control tools and blocks any attempted write.
+	baseGraph := Workflow{
+		Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主流程", Entry: "start"}}},
+		Nodes:    []WorkflowNode{{ID: "start", Label: "起点", Recognition: "DirectHit", Action: "DoNothing"}},
+	}
+	var sentToolNames []string
+	round := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		var reqBody struct {
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		if round == 1 {
+			for _, tool := range reqBody.Tools {
+				sentToolNames = append(sentToolNames, tool.Function.Name)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Even if the model hallucinates calling upsert_node, runtime guard must block it.
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0, "id": "call_ro_1", "type": "function",
+							"function": map[string]any{
+								"name":      "upsert_node",
+								"arguments": `{"node":{"id":"n2","label":"非法写入","recognition":"DirectHit","action":"DoNothing"}}`,
+							},
+						}},
+					},
+				}},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\ndata: [DONE]\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"当前为只读模式，仅给出文字建议。\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	deviceCtx := &aiAssistDeviceContext{
+		DeviceID:        "dev-1",
+		DeviceName:      "Pixel 8",
+		AllowControl:    true,
+		SupportsControl: true,
+		ExecuteTool:     func(ctx context.Context, call aiToolCall) aiToolOutput { return aiToolOutput{OK: true} },
+	}
+	res, err := runWorkflowAssistAgent(
+		context.Background(),
+		AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-ro"},
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{{Role: "user", Content: "帮我加一个节点"}},
+		"",
+		deviceCtx,
+		aiAssistCallbacks{
+			ReadOnly: true,
+			OnText:   func(string) {},
+			RunDraftDebug: func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput {
+				return aiToolOutput{OK: true}
+			},
+			CropTemplateImage: func(ctx context.Context, name string, x, y, width, height int, overwrite bool) (WorkflowImage, aiToolOutput) {
+				return WorkflowImage{}, aiToolOutput{OK: true}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("runWorkflowAssistAgent failed: %v", err)
+	}
+	for _, forbidden := range []string{"upsert_node", "connect_nodes", "delete_node", "replace_workflow", "device_action", "run_draft_debug", "crop_template_image"} {
+		for _, got := range sentToolNames {
+			if got == forbidden {
+				t.Fatalf("forbidden tool %q should not be exposed in ReadOnly mode, got %v", forbidden, sentToolNames)
+			}
+		}
+	}
+	if res.Workflow != nil {
+		t.Fatal("expected no workflow mutation in ReadOnly mode")
+	}
+
+	// 2. Session sanitizer strips imageBase64 and enforces maxPersistedSessionMessages.
+	raw := json.RawMessage(`[
+		{"id":"1","role":"user","content":"hi","imageBase64":"BIG_BASE64"},
+		{"id":"2","role":"assistant","content":"ok","toolSteps":[{"id":"t1","imageBase64":"SHOT1"}],"parts":[{"type":"tool","step":{"id":"t1","imageBase64":"SHOT2"}}]},
+		{"id":"3","role":"system","content":"ignored"}
+	]`)
+	sanitized, err := sanitizeAIChatSessionMessages(raw)
+	if err != nil {
+		t.Fatalf("sanitizeAIChatSessionMessages failed: %v", err)
+	}
+	if strings.Contains(string(sanitized), "BIG_BASE64") || strings.Contains(string(sanitized), "SHOT1") || strings.Contains(string(sanitized), "SHOT2") {
+		t.Fatalf("expected all imageBase64 fields to be stripped, got %s", string(sanitized))
+	}
+	var parsed []map[string]any
+	if err := json.Unmarshal(sanitized, &parsed); err != nil || len(parsed) != 2 {
+		t.Fatalf("expected 2 sanitized messages, got %d (%v)", len(parsed), err)
+	}
+}
+
+
+
 
 
 
