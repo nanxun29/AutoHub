@@ -2774,7 +2774,7 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			return tx.Create(&Command{
 				ID:       randomID(),
 				DeviceID: deviceID,
-				Kind:     "debugRun",
+				Kind:     "run",
 				Payload:  encoded(payload),
 			}).Error
 		})
