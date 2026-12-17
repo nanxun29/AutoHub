@@ -5,6 +5,14 @@
   min-height: 0;
 }
 
+.ai-chat-messages-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .ai-chat-messages {
   flex: 1 1 auto;
   min-height: 0;
@@ -13,6 +21,15 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.ai-scroll-bottom-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 5;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
 }
 
 .ai-chat-empty {

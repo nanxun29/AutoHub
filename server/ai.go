@@ -2240,14 +2240,14 @@ func runWorkflowAssistAgent(
    - "NotifyQR"（截屏推送扫码登录二维码：intervention:{mode:"qr", prompt:"请扫码登录", seconds:180, wait:true}）
    - "StopTask"（终点节点，不可有 next/onError）
 5. 识别重试与策略（policy，与 loop 互斥）：
-   - 等待元素出现/超时分支示例：policy:{mode:"step", attempts:15, intervalMs:1000, timeoutMs:20000, miss:"branch", onMiss:"fallback_node_id"}（miss 可选 "stop"|"continue"|"branch"，等待长耗时页面建议 timeoutMs>=15000）
+   - 等待元素出现/超时分支示例：policy:{mode:"step", attempts:15, intervalMs:1000, timeoutMs:20000, miss:"branch", onMiss:"fallback_node_id"}（miss 仅支持 "stop"|"skip"|"branch"，等待长耗时页面建议 timeoutMs>=15000）
    - 条件判断节点示例：policy:{mode:"condition", attempts:3, intervalMs:500, miss:"branch", onMiss:"else_node_id"}
-6. 循环节点（loop，与 policy 互斥，不要用 next 制造环路）：
-   - 按次数循环：loop:{mode:"count", limit:5, body:"loop_body_node_id"}
-   - 滑动直到找到目标：loop:{mode:"until", limit:10, swipe:"up", condition:{recognition:"OCR", expected:["目标文字"]}}
-   - 滑动直到画面稳定：loop:{mode:"screenStable", limit:10, swipe:"up"}
+6. 循环节点（loop，与 policy 互斥，不要用 next 制造环路；循环节点自身必须 recognition:"DirectHit" 且 action:"DoNothing"，且循环体末尾节点必须设 returnTo:"<循环节点id>"）：
+   - 固定次数：loop:{mode:"count", limit:5, body:"body_node_id"}（不可填 condition/swipe/region/compare）
+   - 识别条件退出：loop:{mode:"recognition", limit:10, compare:"match"|"miss", condition:{recognition:"OCR", expected:["目标文字"]}, body:"swipe_node_id"}（不可填 swipe/region；把滑动动作放在 body 指向的循环体节点里，并在该节点设 returnTo 返回循环节点）
+   - 画面不再变化退出：loop:{mode:"screen", limit:10, swipe:"循环体内的Swipe节点id", region:{mode:"screen", x:0.05, y:0.15, width:0.9, height:0.7}, body:"body_node_id"}
 7. 识别提取与元数据：非 DirectHit 节点可设置 saveAs（变量名）与 saveRegex（提取正则）；任意节点可设置 group（分组标签）与 note（备注）。
-8. 连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）。
+8. 连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）、returnTo（循环体返回循环节点 id）。
 9. 保留用户原有未要求删除的节点、坐标和控件/图片配置。
 
 当前画布上下文（最新状态）：

@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  ArrowDownOutlined,
   BugOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -39,7 +40,7 @@ import {
   theme,
   type MenuProps,
 } from 'antd';
-import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode } from 'react';
+import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, WheelEvent } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, json, online, type Device, type Manifest } from '../api';
 import './AIAssistModal.css';
@@ -505,6 +506,8 @@ export default function AIAssistModal({
   const [streamingStage, setStreamingStage] = useState('');
   const [error, setError] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
+  const autoScrollRef = useRef<boolean>(true);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sessionKeyRef = useRef<string>(storageKey(pluginId, saved));
   const prevSavedRef = useRef<boolean>(saved);
@@ -668,11 +671,53 @@ export default function AIAssistModal({
 
   useEffect(() => {
     if (!open) return;
+    autoScrollRef.current = true;
+    setShowScrollBottom(false);
+    const el = listRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !autoScrollRef.current) return;
     const el = listRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
   }, [open, messages, loading, streamingStage]);
+
+  const handleMessagesWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) {
+      const el = listRef.current;
+      if (el && el.scrollHeight > el.clientHeight + 20) {
+        autoScrollRef.current = false;
+        setShowScrollBottom(true);
+      }
+    }
+  };
+
+  const handleMessagesScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceToBottom <= 36) {
+      autoScrollRef.current = true;
+      setShowScrollBottom(false);
+    } else if (distanceToBottom > 80) {
+      autoScrollRef.current = false;
+      setShowScrollBottom(true);
+    }
+  };
+
+  const scrollToBottom = (smooth = true) => {
+    autoScrollRef.current = true;
+    setShowScrollBottom(false);
+    const el = listRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    }
+  };
 
   const sendHistory = async (
     historyMessages: ChatMessage[],
@@ -682,6 +727,8 @@ export default function AIAssistModal({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    autoScrollRef.current = true;
+    setShowScrollBottom(false);
 
     const assistantId = makeMessageId();
     setLoading(true);
@@ -1213,7 +1260,13 @@ export default function AIAssistModal({
           </Space>
         </div>
 
-        <div className="ai-chat-messages" ref={listRef}>
+        <div className="ai-chat-messages-wrap">
+        <div
+          className="ai-chat-messages"
+          ref={listRef}
+          onScroll={handleMessagesScroll}
+          onWheel={handleMessagesWheel}
+        >
           {messages.length === 0 ? (
             <div className="ai-chat-empty">
               <Typography.Text type="secondary">
@@ -1383,6 +1436,18 @@ export default function AIAssistModal({
               }
             />
           )}
+        </div>
+        {showScrollBottom && (
+          <Button
+            className="ai-scroll-bottom-btn"
+            size="small"
+            shape="round"
+            icon={<ArrowDownOutlined />}
+            onClick={() => scrollToBottom(true)}
+          >
+            {loading ? '新内容 · 回到底部' : '回到底部'}
+          </Button>
+        )}
         </div>
 
         <div className="ai-chat-composer">
