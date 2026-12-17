@@ -1418,41 +1418,54 @@ export default function AIAssistModal({
                     )}
 
                     {msg.proposal && (
-                      <div className="ai-chat-proposal">
-                        <Flex align="center" justify="space-between" gap={6} wrap>
-                          <Space size={4} wrap>
-                            <Tag color={msg.proposal.valid ? 'success' : 'warning'} style={{ marginInlineEnd: 0 }}>
-                              {msg.proposal.valid ? '校验通过' : '有校验提示'}
-                            </Tag>
-                            {msg.proposal.liveSynced && (
-                              <Tag color="cyan" style={{ marginInlineEnd: 0 }}>已实时同步</Tag>
+                      msg.proposal.liveSynced ? (
+                        !isStreaming && msg.proposal.validationError ? (
+                          <div className="ai-chat-proposal">
+                            <Typography.Text type="danger" style={{ fontSize: 12 }}>
+                              校验提示：{msg.proposal.validationError}
+                            </Typography.Text>
+                          </div>
+                        ) : null
+                      ) : (
+                        <div className="ai-chat-proposal">
+                          <Flex align="center" justify="space-between" gap={6} wrap>
+                            <Space size={4} wrap>
+                              <Tag color={msg.proposal.valid ? 'success' : 'warning'} style={{ marginInlineEnd: 0 }}>
+                                {msg.proposal.valid ? '校验通过' : '有校验提示'}
+                              </Tag>
+                              {msg.proposal.repaired && (
+                                <Tag color="blue" style={{ marginInlineEnd: 0 }}>已自修正</Tag>
+                              )}
+                              <Tag style={{ marginInlineEnd: 0 }}>
+                                节点数：{msg.proposal.workflow.nodes?.length ?? 0}
+                              </Tag>
+                            </Space>
+                            {msg.proposal.applied ? (
+                              <Tag color="success" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
+                                已应用
+                              </Tag>
+                            ) : (
+                              <Tooltip title={locked ? '当前草稿已锁定，暂不可应用修改' : undefined}>
+                                <Button
+                                  size="small"
+                                  type="primary"
+                                  icon={<ThunderboltOutlined />}
+                                  disabled={locked}
+                                  onClick={() => handleApplyProposal(msg.id, msg.proposal!)}
+                                >
+                                  应用到画布
+                                </Button>
+                              </Tooltip>
                             )}
-                            {msg.proposal.repaired && (
-                              <Tag color="blue" style={{ marginInlineEnd: 0 }}>已自修正</Tag>
-                            )}
-                            <Tag style={{ marginInlineEnd: 0 }}>
-                              节点数：{msg.proposal.workflow.nodes?.length ?? 0}
-                            </Tag>
-                          </Space>
-                          <Tooltip title={locked ? '当前草稿已锁定，暂不可应用修改' : undefined}>
-                            <Button
-                              size="small"
-                              type={msg.proposal.applied ? 'default' : 'primary'}
-                              icon={msg.proposal.applied ? <CheckCircleOutlined /> : <ThunderboltOutlined />}
-                              disabled={locked}
-                              onClick={() => handleApplyProposal(msg.id, msg.proposal!)}
-                            >
-                              {msg.proposal.applied ? '再次应用' : '应用到画布'}
-                            </Button>
-                          </Tooltip>
-                        </Flex>
-                        <Typography.Text style={{ fontSize: 12.5 }}>{msg.proposal.summary}</Typography.Text>
-                        {msg.proposal.validationError && (
-                          <Typography.Text type="danger" style={{ fontSize: 12 }}>
-                            校验提示：{msg.proposal.validationError}
-                          </Typography.Text>
-                        )}
-                      </div>
+                          </Flex>
+                          <Typography.Text style={{ fontSize: 12.5 }}>{msg.proposal.summary}</Typography.Text>
+                          {msg.proposal.validationError && (
+                            <Typography.Text type="danger" style={{ fontSize: 12 }}>
+                              校验提示：{msg.proposal.validationError}
+                            </Typography.Text>
+                          )}
+                        </div>
+                      )
                     )}
 
                     {msg.role === 'assistant' && msg.question && (
