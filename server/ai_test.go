@@ -253,40 +253,78 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		}
 	})
 
-	t.Run("multi-turn workflow proposal validates and preserves positions", func(t *testing.T) {
+	t.Run("multi-turn workflow proposal via replace_workflow tool validates and preserves positions", func(t *testing.T) {
 		var receivedRoles []string
+		var receivedTools []string
+		round := 0
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			round++
 			var body struct {
 				Messages []struct {
-					Role string `json:"role"`
+					Role       string `json:"role"`
+					ToolCallID string `json:"tool_call_id"`
 				} `json:"messages"`
+				Tools []struct {
+					Function struct {
+						Name string `json:"name"`
+					} `json:"function"`
+				} `json:"tools"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			for _, m := range body.Messages {
-				receivedRoles = append(receivedRoles, m.Role)
-			}
-			proposal := map[string]any{
-				"reply":   "已为你追加了一个 1 秒等待节点。",
-				"summary": "新增等待 1 秒节点",
-				"workflow": map[string]any{
-					"manifest": map[string]any{
-						"id":    "demo",
-						"tasks": []map[string]any{{"id": "main", "name": "主任务", "entry": "start"}},
+			if round == 1 {
+				for _, m := range body.Messages {
+					receivedRoles = append(receivedRoles, m.Role)
+				}
+				for _, tl := range body.Tools {
+					receivedTools = append(receivedTools, tl.Function.Name)
+				}
+				argsBytes, _ := json.Marshal(map[string]any{
+					"summary": "新增等待 1 秒节点",
+					"workflow": map[string]any{
+						"manifest": map[string]any{
+							"id":    "demo",
+							"tasks": []map[string]any{{"id": "main", "name": "主任务", "entry": "start"}},
+						},
+						"nodes": []map[string]any{
+							{"id": "start", "label": "开始", "x": 0, "y": 0, "recognition": "DirectHit", "action": "DoNothing", "next": "wait_1s"},
+							{"id": "wait_1s", "label": "等待 1 秒", "x": 0, "y": 0, "recognition": "DirectHit", "action": "Sleep", "duration": 1000},
+						},
 					},
-					"nodes": []map[string]any{
-						{"id": "start", "label": "开始", "x": 0, "y": 0, "recognition": "DirectHit", "action": "DoNothing", "next": "wait_1s"},
-						{"id": "wait_1s", "label": "等待 1 秒", "x": 0, "y": 0, "recognition": "DirectHit", "action": "Sleep", "duration": 1000},
+				})
+				respPayload := map[string]any{
+					"choices": []map[string]any{
+						{
+							"message": map[string]any{
+								"content": "好的，我来为你追加等待节点。",
+								"tool_calls": []map[string]any{
+									{
+										"id":   "call_replace_1",
+										"type": "function",
+										"function": map[string]any{
+											"name":      "replace_workflow",
+											"arguments": string(argsBytes),
+										},
+									},
+								},
+							},
+						},
 					},
-				},
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(respPayload)
+				return
 			}
-			contentBytes, _ := json.Marshal(proposal)
-			respPayload := map[string]any{
-				"choices": []map[string]any{
-					{"message": map[string]any{"content": string(contentBytes)}},
-				},
+			// Round 2: verify role="tool" message with matching tool_call_id
+			lastMsg := body.Messages[len(body.Messages)-1]
+			if lastMsg.Role != "tool" || lastMsg.ToolCallID != "call_replace_1" {
+				t.Errorf("expected role=tool tool_call_id=call_replace_1, got %#v", lastMsg)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(respPayload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": "已为你追加了一个 1 秒等待节点。"}},
+				},
+			})
 		}))
 		defer ts.Close()
 
@@ -302,6 +340,9 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		if len(receivedRoles) != 4 || receivedRoles[0] != "system" || receivedRoles[1] != "user" || receivedRoles[2] != "assistant" || receivedRoles[3] != "user" {
 			t.Fatalf("unexpected forwarded roles: %v", receivedRoles)
 		}
+		if len(receivedTools) != 4 {
+			t.Fatalf("expected 4 canvas tools registered, got %v", receivedTools)
+		}
 		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 {
 			t.Fatalf("expected valid 2-node workflow, got %#v", res)
 		}
@@ -313,30 +354,64 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		}
 	})
 
-	t.Run("streaming markdown plus fenced autohub-workflow hides raw JSON from deltas", func(t *testing.T) {
+	t.Run("streaming chunked tool_calls merges null continuation chunks cleanly", func(t *testing.T) {
 		proposalJSON := `{"summary":"追加等待节点","workflow":{"manifest":{"id":"demo","tasks":[{"id":"main","name":"主任务","entry":"start"}]},"nodes":[{"id":"start","label":"开始","x":0,"y":0,"recognition":"DirectHit","action":"DoNothing","next":"wait_1s"},{"id":"wait_1s","label":"等待1秒","x":0,"y":0,"recognition":"DirectHit","action":"Sleep","duration":1000}]}}`
-		chunks := []string{
-			"### 修改说明\n\n- 在**开始**后追加 `Sleep` 节点\n\n`",
-			"``autohub-",
-			"workflow\n",
-			proposalJSON[:40],
-			proposalJSON[40:] + "\n```",
-		}
+		round := 0
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			round++
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := w.(http.Flusher)
-			for _, c := range chunks {
-				line, _ := json.Marshal(map[string]any{
-					"choices": []map[string]any{
-						{"delta": map[string]any{"content": c}},
-					},
-				})
-				_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+			writeData := func(raw string) {
+				_, _ = w.Write([]byte("data: " + raw + "\n\n"))
 				if flusher != nil {
 					flusher.Flush()
 				}
 			}
-			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			if round == 1 {
+				writeData(`{"choices":[{"delta":{"content":"### 修改说明\n\n- 在**开始**后追加 ` + "`Sleep`" + ` 节点"}}]}`)
+				// First tool_call chunk with id + name + first part of arguments
+				firstChunk, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{
+						{"delta": map[string]any{
+							"tool_calls": []map[string]any{
+								{
+									"index": 0,
+									"id":    "call_stream_1",
+									"type":  "function",
+									"function": map[string]any{
+										"name":      "replace_workflow",
+										"arguments": proposalJSON[:40],
+									},
+								},
+							},
+						}},
+					},
+				})
+				writeData(string(firstChunk))
+				// Continuation chunk with explicit null id & function.name (SGLang/vLLM behavior)
+				contChunk, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{
+						{"delta": map[string]any{
+							"tool_calls": []map[string]any{
+								{
+									"index": 0,
+									"id":    nil,
+									"type":  nil,
+									"function": map[string]any{
+										"name":      nil,
+										"arguments": proposalJSON[40:],
+									},
+								},
+							},
+						}},
+					},
+				})
+				writeData(string(contChunk))
+				writeData("[DONE]")
+				return
+			}
+			writeData(`{"choices":[{"delta":{"content":"已更新画布并通过校验。"}}]}`)
+			writeData("[DONE]")
 		}))
 		defer ts.Close()
 
@@ -357,8 +432,8 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runWorkflowAssistStream failed: %v", err)
 		}
-		if strings.Contains(streamed.String(), "autohub-workflow") || strings.Contains(streamed.String(), `"workflow"`) {
-			t.Fatalf("workflow fence leaked into streamed text: %q", streamed.String())
+		if strings.Contains(streamed.String(), `"workflow"`) {
+			t.Fatalf("raw tool arguments leaked into streamed text: %q", streamed.String())
 		}
 		if !strings.Contains(streamed.String(), "### 修改说明") || !strings.Contains(streamed.String(), "`Sleep`") {
 			t.Fatalf("unexpected streamed markdown: %q", streamed.String())
@@ -366,7 +441,7 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		if len(stages) != 1 || stages[0] != "generating_workflow" {
 			t.Fatalf("unexpected stages: %v", stages)
 		}
-		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 || res.Summary != "追加等待节点" {
+		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 {
 			t.Fatalf("unexpected final result: %#v", res)
 		}
 		if res.Workflow.Nodes[0].X != 120 || res.Workflow.Nodes[0].Y != 200 {
@@ -374,27 +449,46 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		}
 	})
 
-	t.Run("streaming forwards reasoning_content and disables upstream gzip", func(t *testing.T) {
+	t.Run("streaming forwards reasoning_content, preserves it on tool turns, and disables upstream gzip", func(t *testing.T) {
 		var gotAcceptEncoding string
+		var round2AssistantReasoning string
+		round := 0
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			round++
 			gotAcceptEncoding = r.Header.Get("Accept-Encoding")
+			if round == 2 {
+				var body struct {
+					Messages []aiChatMessage `json:"messages"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				for _, m := range body.Messages {
+					if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+						round2AssistantReasoning = m.ReasoningContent
+					}
+				}
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先分析流程结构\"}}]}\n\n"))
-			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"再给建议\"}}]}\n\n"))
+			if round == 1 {
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先分析流程结构\"}}]}\n\n"))
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"再给建议\"}}]}\n\n"))
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_r1\",\"type\":\"function\",\"function\":{\"name\":\"upsert_node\",\"arguments\":\"{\\\"afterNodeId\\\":\\\"start\\\",\\\"node\\\":{\\\"id\\\":\\\"w1\\\",\\\"label\\\":\\\"等待\\\",\\\"recognition\\\":\\\"DirectHit\\\",\\\"action\\\":\\\"Sleep\\\",\\\"duration\\\":1000}}\"}}]}}]}\n\n"))
+				_, _ = w.Write([]byte("data: [DONE]\n\n"))
+				return
+			}
 			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"建议增加等待节点。\"}}]}\n\n"))
 			_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		}))
 		defer ts.Close()
 
 		var gotReasoning, gotContent strings.Builder
-		cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "deepseek-r1"}
+		cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "deepseek-reasoner"}
 		res, err := runWorkflowAssistAgent(
 			context.Background(),
 			cfg,
 			baseGraph,
 			nil,
 			nil,
-			[]aiAssistHistoryItem{{Role: "user", Content: "分析一下"}},
+			[]aiAssistHistoryItem{{Role: "user", Content: "分析并加个等待"}},
 			"",
 			nil,
 			aiAssistCallbacks{
@@ -411,28 +505,78 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		if gotReasoning.String() != "先分析流程结构再给建议" || res.Reasoning != "先分析流程结构再给建议" {
 			t.Fatalf("unexpected reasoning: stream=%q final=%q", gotReasoning.String(), res.Reasoning)
 		}
+		if round2AssistantReasoning != "先分析流程结构再给建议" {
+			t.Fatalf("expected reasoning_content echoed back on assistant tool_calls message, got %q", round2AssistantReasoning)
+		}
 		if gotContent.String() != "建议增加等待节点。" || res.Reply != "建议增加等待节点。" {
 			t.Fatalf("unexpected content: stream=%q final=%q", gotContent.String(), res.Reply)
 		}
 	})
 
-	t.Run("agent tool loop captures widgets then generates validated workflow", func(t *testing.T) {
+	t.Run("agent tool loop captures widgets with vision screenshot then mutates workflow", func(t *testing.T) {
 		round := 0
+		var sawToolRole, sawVisionUserMsg bool
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			round++
-			w.Header().Set("Content-Type", "text/event-stream")
-			var content string
-			if round == 1 {
-				content = "我先抓取真机画面查看签到按钮。\n```autohub-tool\n{\"tool\":\"capture_widgets\"}\n```"
-			} else {
-				content = "已定位到签到按钮，为你生成节点：\n```autohub-workflow\n{\"summary\":\"新增点击签到节点\",\"workflow\":{\"manifest\":{\"id\":\"demo\",\"tasks\":[{\"id\":\"main\",\"name\":\"主任务\",\"entry\":\"start\"}]},\"nodes\":[{\"id\":\"start\",\"label\":\"开始\",\"x\":120,\"y\":200,\"recognition\":\"DirectHit\",\"action\":\"DoNothing\",\"next\":\"click_checkin\"},{\"id\":\"click_checkin\",\"label\":\"点击签到\",\"x\":0,\"y\":0,\"recognition\":\"AndroidWidget\",\"action\":\"Click\",\"widgetSelector\":{\"resourceId\":\"com.demo:id/btn_checkin\",\"text\":\"立即签到\"}}]}}\n```"
+			var reqBody struct {
+				Messages []struct {
+					Role       string `json:"role"`
+					ToolCallID string `json:"tool_call_id"`
+					Content    any    `json:"content"`
+				} `json:"messages"`
 			}
-			line, _ := json.Marshal(map[string]any{
-				"choices": []map[string]any{
-					{"delta": map[string]any{"content": content}},
-				},
-			})
-			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			if round == 2 {
+				for _, m := range reqBody.Messages {
+					if m.Role == "tool" && m.ToolCallID == "call_cap_1" {
+						sawToolRole = true
+					}
+					if m.Role == "user" {
+						if parts, ok := m.Content.([]any); ok && len(parts) >= 2 {
+							sawVisionUserMsg = true
+						}
+					}
+				}
+			}
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			switch round {
+			case 1:
+				line, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{
+						{"delta": map[string]any{
+							"content": "我先抓取真机画面查看签到按钮。",
+							"tool_calls": []map[string]any{
+								{"index": 0, "id": "call_cap_1", "type": "function", "function": map[string]any{"name": "capture_widgets", "arguments": "{}"}},
+							},
+						}},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+			case 2:
+				argsBytes, _ := json.Marshal(map[string]any{
+					"afterNodeId": "start",
+					"node": map[string]any{
+						"id":             "click_checkin",
+						"label":          "点击签到",
+						"recognition":    "AndroidWidget",
+						"action":         "Click",
+						"widgetSelector": map[string]any{"resourceId": "com.demo:id/btn_checkin", "text": "立即签到"},
+					},
+				})
+				line, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{
+						{"delta": map[string]any{
+							"tool_calls": []map[string]any{
+								{"index": 0, "id": "call_up_1", "type": "function", "function": map[string]any{"name": "upsert_node", "arguments": string(argsBytes)}},
+							},
+						}},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+			default:
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"已定位到签到按钮并为你写入节点。\"}}]}\n\n"))
+			}
 			_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		}))
 		defer ts.Close()
@@ -447,13 +591,14 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 			ExecuteTool: func(ctx context.Context, call aiToolCall) aiToolOutput {
 				calledTools = append(calledTools, call.Tool)
 				return aiToolOutput{
-					OK:         true,
-					Summary:    "提取到 1 个控件",
-					TextForLLM: `控件列表：[{"resourceId":"com.demo:id/btn_checkin","text":"立即签到","bounds":[100,200,300,280]}]`,
+					OK:          true,
+					Summary:     "提取到 1 个控件",
+					TextForLLM:  `控件列表：[{"resourceId":"com.demo:id/btn_checkin","text":"立即签到","bounds":[100,200,300,280]}]`,
+					ImageBase64: "ZmFrZV9qcGVn",
 				}
 			},
 		}
-		cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-agent", Vision: false}
+		cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-agent", Vision: true}
 		res, err := runWorkflowAssistAgent(
 			context.Background(),
 			cfg,
@@ -470,16 +615,16 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runWorkflowAssistAgent failed: %v", err)
 		}
-		if round != 2 {
-			t.Fatalf("expected 2 LLM rounds, got %d", round)
+		if round != 3 {
+			t.Fatalf("expected 3 LLM rounds, got %d", round)
+		}
+		if !sawToolRole || !sawVisionUserMsg {
+			t.Fatalf("expected role=tool (%v) and follow-up vision user msg (%v)", sawToolRole, sawVisionUserMsg)
 		}
 		if len(calledTools) != 1 || calledTools[0] != "capture_widgets" {
 			t.Fatalf("unexpected called tools: %v", calledTools)
 		}
-		if strings.Contains(streamed.String(), "autohub-tool") || strings.Contains(streamed.String(), "autohub-workflow") {
-			t.Fatalf("fence leaked into streamed text: %q", streamed.String())
-		}
-		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 || len(res.ToolSteps) != 1 {
+		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 || len(res.ToolSteps) != 2 {
 			t.Fatalf("unexpected final agent result: %#v", res)
 		}
 	})
@@ -504,26 +649,96 @@ func TestValidateRemoteAction(t *testing.T) {
 	}
 }
 
-func TestXMLToolTagInterceptionAndParsing(t *testing.T) {
-	var emitted strings.Builder
-	var stages []string
-	splitter := &assistStreamSplitter{
-		onText:  func(c string) { emitted.WriteString(c) },
-		onStage: func(s string) { stages = append(stages, s) },
+func TestNativeToolErrorSelfHealingAndMultiCall(t *testing.T) {
+	baseGraph := Workflow{
+		Manifest: Manifest{
+			ID:      "demo",
+			Name:    "Demo",
+			Version: "1.0.0",
+			Tasks:   []Action{{ID: "main", Name: "主任务", Entry: "start"}},
+		},
+		Nodes: []WorkflowNode{
+			{ID: "start", Label: "开始", X: 100, Y: 150, Recognition: "DirectHit", Action: "DoNothing"},
+		},
 	}
-	for _, chunk := range []string{"现在进入「我的」页面。\n\n<auto", "hub-tool>\n{\"tool\":\"capture_widgets\"}\n</autohub-tool>"} {
-		splitter.Write(chunk)
+
+	round := 0
+	var sawErrorFeedback bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		var reqBody struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		if round == 2 {
+			for _, m := range reqBody.Messages {
+				if m.Role == "tool" {
+					if s, ok := m.Content.(string); ok && strings.Contains(s, "解析失败") {
+						sawErrorFeedback = true
+					}
+				}
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch round {
+		case 1:
+			// Malformed JSON arguments -> harness feeds error back via role="tool"
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{
+					{"delta": map[string]any{
+						"tool_calls": []map[string]any{
+							{"index": 0, "id": "call_bad", "type": "function", "function": map[string]any{"name": "upsert_node", "arguments": "{bad_json"}},
+						},
+					}},
+				},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		case 2:
+			// Multi-tool call in a single turn: upsert_node + connect_nodes
+			line, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{
+					{"delta": map[string]any{
+						"tool_calls": []map[string]any{
+							{"index": 0, "id": "call_ok_1", "type": "function", "function": map[string]any{"name": "upsert_node", "arguments": `{"node":{"id":"step2","label":"等待","recognition":"DirectHit","action":"Sleep","duration":500}}`}},
+							{"index": 1, "id": "call_ok_2", "type": "function", "function": map[string]any{"name": "connect_nodes", "arguments": `{"from":"start","to":"step2","edge":"next"}`}},
+						},
+					}},
+				},
+			})
+			_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		default:
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"已修正并完成连线。\"}}]}\n\n"))
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	res, err := runWorkflowAssistAgent(
+		context.Background(),
+		AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-heal"},
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{{Role: "user", Content: "加个等待并连线"}},
+		"",
+		nil,
+		aiAssistCallbacks{OnText: func(string) {}},
+	)
+	if err != nil {
+		t.Fatalf("runWorkflowAssistAgent failed: %v", err)
 	}
-	splitter.Flush()
-	if strings.Contains(emitted.String(), "autohub-tool") {
-		t.Fatalf("XML tool tag leaked into stream: %q", emitted.String())
+	if !sawErrorFeedback {
+		t.Fatal("expected malformed JSON error fed back to model via role=tool")
 	}
-	if len(stages) != 1 || stages[0] != "calling_tool" {
-		t.Fatalf("unexpected stages: %v", stages)
+	if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 || res.Workflow.Nodes[0].Next != "step2" {
+		t.Fatalf("unexpected final workflow after multi-call: %#v", res)
 	}
-	prefix, call, found := parseAssistToolCall("现在进入「我的」页面。\n\n<autohub-tool>\n{\"tool\":\"capture_widgets\"}\n</autohub-tool>")
-	if !found || call == nil || call.Tool != "capture_widgets" || prefix != "现在进入「我的」页面。" {
-		t.Fatalf("unexpected parseAssistToolCall: prefix=%q call=%#v found=%v", prefix, call, found)
+	if len(res.ToolSteps) != 3 || res.ToolSteps[0].OK || !res.ToolSteps[1].OK || !res.ToolSteps[2].OK {
+		t.Fatalf("unexpected tool steps: %#v", res.ToolSteps)
 	}
 }
 
@@ -553,18 +768,38 @@ func TestAssistActionAndLiveMutations(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		round++
 		w.Header().Set("Content-Type", "text/event-stream")
-		var content string
+		var payload map[string]any
 		switch round {
 		case 1:
-			content = "先添加一个等待节点。\n```autohub-tool\n{\"tool\":\"upsert_node\",\"afterNodeId\":\"start\",\"node\":{\"id\":\"wait_1s\",\"label\":\"等待1秒\",\"recognition\":\"DirectHit\",\"action\":\"Sleep\",\"duration\":1000}}\n```"
+			payload = map[string]any{
+				"choices": []map[string]any{{"delta": map[string]any{
+					"content": "先添加一个等待节点。",
+					"tool_calls": []map[string]any{
+						{"index": 0, "id": "call_live_1", "type": "function", "function": map[string]any{
+							"name":      "upsert_node",
+							"arguments": `{"afterNodeId":"start","node":{"id":"wait_1s","label":"等待1秒","recognition":"DirectHit","action":"Sleep","duration":1000}}`,
+						}},
+					},
+				}}},
+			}
 		case 2:
-			content = "再把临时节点删掉试试。\n```autohub-tool\n{\"tool\":\"delete_node\",\"nodeId\":\"wait_1s\"}\n```"
+			payload = map[string]any{
+				"choices": []map[string]any{{"delta": map[string]any{
+					"content": "再把临时节点删掉试试。",
+					"tool_calls": []map[string]any{
+						{"index": 0, "id": "call_live_2", "type": "function", "function": map[string]any{
+							"name":      "delete_node",
+							"arguments": `{"nodeId":"wait_1s"}`,
+						}},
+					},
+				}}},
+			}
 		default:
-			content = "演示完成。"
+			payload = map[string]any{
+				"choices": []map[string]any{{"delta": map[string]any{"content": "演示完成。"}}},
+			}
 		}
-		line, _ := json.Marshal(map[string]any{
-			"choices": []map[string]any{{"delta": map[string]any{"content": content}}},
-		})
+		line, _ := json.Marshal(payload)
 		_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
@@ -605,18 +840,37 @@ func TestAssistActionAndLiveMutations(t *testing.T) {
 		t.Fatalf("unexpected final result: %#v", res)
 	}
 
-	// /plan read-only mode must block upsert_node
+	// /plan read-only mode must omit write tools from request AND block forced upsert_node
 	planRound := 0
+	var planToolCount int
 	planServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		planRound++
-		w.Header().Set("Content-Type", "text/event-stream")
-		content := "先给出文字规划。"
-		if planRound == 1 {
-			content = "```autohub-tool\n{\"tool\":\"upsert_node\",\"node\":{\"id\":\"x\",\"label\":\"X\"}}\n```"
+		var reqBody struct {
+			Tools []any `json:"tools"`
 		}
-		line, _ := json.Marshal(map[string]any{
-			"choices": []map[string]any{{"delta": map[string]any{"content": content}}},
-		})
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		if planRound == 1 {
+			planToolCount = len(reqBody.Tools)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		var payload map[string]any
+		if planRound == 1 {
+			payload = map[string]any{
+				"choices": []map[string]any{{"delta": map[string]any{
+					"tool_calls": []map[string]any{
+						{"index": 0, "id": "call_plan_bad", "type": "function", "function": map[string]any{
+							"name":      "upsert_node",
+							"arguments": `{"node":{"id":"x","label":"X"}}`,
+						}},
+					},
+				}}},
+			}
+		} else {
+			payload = map[string]any{
+				"choices": []map[string]any{{"delta": map[string]any{"content": "先给出文字规划。"}}},
+			}
+		}
+		line, _ := json.Marshal(payload)
 		_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
@@ -641,6 +895,9 @@ func TestAssistActionAndLiveMutations(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("plan run failed: %v", err)
+	}
+	if planToolCount != 0 {
+		t.Fatalf("expected 0 tools exposed in /plan without device, got %d", planToolCount)
 	}
 	if planUpdates != 0 || planRes.Workflow != nil {
 		t.Fatalf("expected no workflow mutation in /plan mode, updates=%d wf=%#v", planUpdates, planRes.Workflow)
