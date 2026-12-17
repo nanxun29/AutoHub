@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -319,6 +320,159 @@ func callChatCompletion(ctx context.Context, cfg AIConfig, messages []aiChatMess
 	default:
 		return "", errors.New("模型返回内容格式不支持")
 	}
+}
+
+var aiStreamHTTPClient = &http.Client{}
+
+func extractContentString(content any) string {
+	switch v := content.(type) {
+	case string:
+		return v
+	case []any:
+		var parts []string
+		for _, item := range v {
+			if obj, ok := item.(map[string]any); ok {
+				if txt, ok := obj["text"].(string); ok {
+					parts = append(parts, txt)
+				}
+			}
+		}
+		return strings.Join(parts, "")
+	default:
+		return ""
+	}
+}
+
+func callChatCompletionStream(
+	ctx context.Context,
+	cfg AIConfig,
+	messages []aiChatMessage,
+	maxTokens int,
+	temperature float64,
+	onDelta func(chunk string),
+) (string, error) {
+	payload := map[string]any{
+		"model":       cfg.Model,
+		"messages":    messages,
+		"temperature": temperature,
+		"stream":      true,
+	}
+	if maxTokens > 0 {
+		payload["max_tokens"] = maxTokens
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, aiEndpointURL(cfg.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if key := strings.TrimSpace(cfg.APIKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := aiStreamHTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("请求模型接口失败：%w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		snippet := strings.TrimSpace(string(raw))
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		return "", fmt.Errorf("模型接口返回 HTTP %d：%s", resp.StatusCode, snippet)
+	}
+
+	// Fallback if provider ignores stream=true and returns a single JSON body
+	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(contentType, "application/json") {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		if err != nil {
+			return "", fmt.Errorf("读取模型响应失败：%w", err)
+		}
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Content any `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return "", fmt.Errorf("模型返回 JSON 无法解析：%w", err)
+		}
+		if parsed.Error != nil && parsed.Error.Message != "" {
+			return "", fmt.Errorf("模型返回错误：%s", parsed.Error.Message)
+		}
+		if len(parsed.Choices) == 0 {
+			return "", errors.New("模型未返回任何候选内容")
+		}
+		full := extractContentString(parsed.Choices[0].Message.Content)
+		if full != "" && onDelta != nil {
+			onDelta(full)
+		}
+		return strings.TrimSpace(full), nil
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64<<10), 2<<20)
+	var acc strings.Builder
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content any `json:"content"`
+				} `json:"delta"`
+				Message struct {
+					Content any `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue
+		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			return "", fmt.Errorf("模型返回错误：%s", chunk.Error.Message)
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		delta := extractContentString(chunk.Choices[0].Delta.Content)
+		if delta == "" {
+			delta = extractContentString(chunk.Choices[0].Message.Content)
+		}
+		if delta != "" {
+			acc.WriteString(delta)
+			if onDelta != nil {
+				onDelta(delta)
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("读取模型流式响应失败：%w", err)
+	}
+	return strings.TrimSpace(acc.String()), nil
 }
 
 func extractJSONObject(text string) string {
@@ -666,6 +820,60 @@ func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) 
 	return cleaned, nil
 }
 
+const workflowFenceMarker = "```autohub-workflow"
+
+type assistStreamSplitter struct {
+	pending    string
+	inWorkflow bool
+	onText     func(chunk string)
+	onStage    func(stage string)
+}
+
+func (s *assistStreamSplitter) Write(chunk string) {
+	if chunk == "" || s.inWorkflow {
+		return
+	}
+	s.pending += chunk
+	if idx := strings.Index(s.pending, workflowFenceMarker); idx >= 0 {
+		if idx > 0 && s.onText != nil {
+			s.onText(s.pending[:idx])
+		}
+		s.pending = ""
+		s.inWorkflow = true
+		if s.onStage != nil {
+			s.onStage("generating_workflow")
+		}
+		return
+	}
+	keep := 0
+	maxCheck := len(workflowFenceMarker) - 1
+	if len(s.pending) < maxCheck {
+		maxCheck = len(s.pending)
+	}
+	for n := maxCheck; n > 0; n-- {
+		if strings.HasSuffix(s.pending, workflowFenceMarker[:n]) {
+			keep = n
+			break
+		}
+	}
+	emitLen := len(s.pending) - keep
+	if emitLen > 0 {
+		if s.onText != nil {
+			s.onText(s.pending[:emitLen])
+		}
+		s.pending = s.pending[emitLen:]
+	}
+}
+
+func (s *assistStreamSplitter) Flush() {
+	if !s.inWorkflow && s.pending != "" {
+		if s.onText != nil {
+			s.onText(s.pending)
+		}
+		s.pending = ""
+	}
+}
+
 func parseAssistReply(raw string) (replyText string, summary string, wf *Workflow, brokenWorkflow bool) {
 	type assistEnvelope struct {
 		Reply    string    `json:"reply"`
@@ -673,25 +881,52 @@ func parseAssistReply(raw string) (replyText string, summary string, wf *Workflo
 		Workflow *Workflow `json:"workflow"`
 	}
 	trimmed := strings.TrimSpace(raw)
-	extracted := extractJSONObject(trimmed)
-	var candidate assistEnvelope
-	if err := json.Unmarshal([]byte(extracted), &candidate); err == nil {
-		replyText = strings.TrimSpace(candidate.Reply)
-		summary = strings.TrimSpace(candidate.Summary)
-		if candidate.Workflow != nil && (len(candidate.Workflow.Nodes) > 0 || len(candidate.Workflow.Manifest.Tasks) > 0) {
-			return replyText, summary, candidate.Workflow, false
+
+	// 1. Primary streaming-friendly format: natural Markdown + fenced ```autohub-workflow ... ``` block
+	if idx := strings.Index(trimmed, workflowFenceMarker); idx >= 0 {
+		replyText = strings.TrimSpace(trimmed[:idx])
+		block := trimmed[idx+len(workflowFenceMarker):]
+		if nl := strings.Index(block, "\n"); nl >= 0 {
+			block = block[nl+1:]
 		}
-		if replyText == "" {
-			replyText = summary
+		if end := strings.Index(block, "```"); end >= 0 {
+			block = block[:end]
 		}
-		if replyText == "" {
-			replyText = trimmed
+		extracted := extractJSONObject(block)
+		var candidate assistEnvelope
+		if err := json.Unmarshal([]byte(extracted), &candidate); err == nil {
+			if candidate.Workflow != nil && (len(candidate.Workflow.Nodes) > 0 || len(candidate.Workflow.Manifest.Tasks) > 0) {
+				if replyText == "" {
+					replyText = strings.TrimSpace(candidate.Reply)
+				}
+				return replyText, strings.TrimSpace(candidate.Summary), candidate.Workflow, false
+			}
+			// Also tolerate raw Workflow object directly inside the fence
+			var directWF Workflow
+			if err := json.Unmarshal([]byte(extracted), &directWF); err == nil && (len(directWF.Nodes) > 0 || len(directWF.Manifest.Tasks) > 0) {
+				return replyText, "", &directWF, false
+			}
 		}
-		return replyText, "", nil, false
+		return replyText, "", nil, true
 	}
-	if strings.Contains(trimmed, `"workflow"`) && (strings.Contains(trimmed, `"nodes"`) || strings.Contains(trimmed, `"manifest"`)) {
-		return "", "", nil, true
+
+	// 2. Backward-compatible fallback: pure JSON envelope {"reply":...,"summary":...,"workflow":...}
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "```json") {
+		extracted := extractJSONObject(trimmed)
+		var candidate assistEnvelope
+		if err := json.Unmarshal([]byte(extracted), &candidate); err == nil {
+			if candidate.Workflow != nil && (len(candidate.Workflow.Nodes) > 0 || len(candidate.Workflow.Manifest.Tasks) > 0) {
+				return strings.TrimSpace(candidate.Reply), strings.TrimSpace(candidate.Summary), candidate.Workflow, false
+			}
+			if strings.TrimSpace(candidate.Reply) != "" {
+				return strings.TrimSpace(candidate.Reply), "", nil, false
+			}
+		} else if strings.Contains(trimmed, `"workflow"`) && (strings.Contains(trimmed, `"nodes"`) || strings.Contains(trimmed, `"manifest"`)) {
+			return "", "", nil, true
+		}
 	}
+
+	// 3. Pure conversational Markdown reply
 	return trimmed, "", nil, false
 }
 
@@ -726,6 +961,20 @@ func runWorkflowAssist(
 	history []aiAssistHistoryItem,
 	imageBase64 string,
 ) (aiAssistResult, error) {
+	return runWorkflowAssistStream(ctx, cfg, graph, images, models, history, imageBase64, nil, nil)
+}
+
+func runWorkflowAssistStream(
+	ctx context.Context,
+	cfg AIConfig,
+	graph Workflow,
+	images []WorkflowImage,
+	models []WorkflowModel,
+	history []aiAssistHistoryItem,
+	imageBase64 string,
+	onText func(chunk string),
+	onStage func(stage string),
+) (aiAssistResult, error) {
 	imageNames := make([]string, 0, len(images))
 	for _, im := range images {
 		imageNames = append(imageNames, im.Name)
@@ -734,11 +983,14 @@ func runWorkflowAssist(
 
 	systemPrompt := fmt.Sprintf(`你是 AutoHub 可视化工作流编排助手，以多轮对话的方式协助用户分析、讨论和修改 Android 自动化流程。
 
-工作模式（请根据用户当前意图自动判断）：
+输出规范（请根据用户当前意图自动判断）：
 1. **纯对话模式**（用户在提问、分析当前流程、咨询方案思路、排查问题，尚未要求直接改动流程）：
-   仅输出 JSON 对象：{"reply":"清晰的中文自然语言回复","workflow":null}
+   直接用清晰、结构化的中文 **Markdown** 回复（可使用标题、列表、加粗、行内代码、代码块等），**不要**输出 `+"`"+`autohub-workflow`+"`"+` 代码块。
 2. **修改方案模式**（用户明确要求新增、删除、修改或修复流程节点/连线，或确认按讨论的方案生成修改）：
-   仅输出 JSON 对象：{"reply":"自然语言说明改了什么以及原因","summary":"一句话修改摘要","workflow":{...完整Workflow对象...}}
+   先用中文 Markdown 简要说明修改思路和改动点，然后在回复的**最末尾**附加一个专门的代码块（标签必须严格为 `+"`"+`autohub-workflow`+"`"+`）：
+`+"```"+`autohub-workflow
+{"summary":"一句话修改摘要","workflow":{...完整Workflow对象...}}
+`+"```"+`
 
 生成 workflow 时必须严格遵守以下 AutoHub 规范：
 1. workflow.manifest.id 必须保持原值，workflow.manifest.tasks 至少包含一个 {id,name,entry} 且 entry 必须是 nodes 中存在的节点 id。
@@ -799,26 +1051,44 @@ func runWorkflowAssist(
 	repaired := false
 
 	for attempt := 0; attempt < 2; attempt++ {
-		reply, err := callChatCompletion(ctx, cfg, messages, 4096, 0.2)
+		var reply string
+		var err error
+		if attempt == 0 && (onText != nil || onStage != nil) {
+			splitter := &assistStreamSplitter{onText: onText, onStage: onStage}
+			reply, err = callChatCompletionStream(ctx, cfg, messages, 4096, 0.2, splitter.Write)
+			splitter.Flush()
+		} else {
+			reply, err = callChatCompletion(ctx, cfg, messages, 4096, 0.2)
+		}
 		if err != nil {
 			return aiAssistResult{}, err
 		}
 		replyText, summary, wf, brokenWorkflow := parseAssistReply(reply)
+		if replyText != "" && (attempt == 0 || outReply == "") {
+			outReply = replyText
+		}
 		if brokenWorkflow {
 			compileErr = errors.New("模型输出的工作流 JSON 格式不完整，无法解析")
 			if attempt == 0 {
 				repaired = true
+				if onStage != nil {
+					onStage("repairing_workflow")
+				}
 				messages = append(messages,
 					aiChatMessage{Role: "assistant", Content: reply},
-					aiChatMessage{Role: "user", Content: "你刚才输出的 JSON 格式不完整，无法解析。请修复后重新输出完整的 JSON 对象（{\"reply\":\"...\",\"summary\":\"...\",\"workflow\":{...}}）。"},
+					aiChatMessage{Role: "user", Content: "你刚才输出的 autohub-workflow JSON 格式不完整，无法解析。请修复后重新输出完整的 ```autohub-workflow 代码块（包含 {\"summary\":\"...\",\"workflow\":{...}}）。"},
 				)
 				continue
 			}
-			outReply = "本次生成的修改方案 JSON 格式异常，请尝试重新描述需求。"
+			if outReply == "" {
+				outReply = "本次生成的修改方案 JSON 格式异常，请尝试重新描述需求。"
+			}
 			break
 		}
 		if wf == nil {
-			outReply = replyText
+			if replyText != "" {
+				outReply = replyText
+			}
 			outSummary = ""
 			outWorkflow = nil
 			compileErr = nil
@@ -833,7 +1103,6 @@ func runWorkflowAssist(
 			wf.Manifest.Name = graph.Manifest.Name
 		}
 		_, compileErr = compileWorkflow(*wf, images, models...)
-		outReply = replyText
 		outSummary = summary
 		outWorkflow = wf
 		if compileErr == nil {
@@ -841,9 +1110,12 @@ func runWorkflowAssist(
 		}
 		if attempt == 0 {
 			repaired = true
+			if onStage != nil {
+				onStage("repairing_workflow")
+			}
 			messages = append(messages,
 				aiChatMessage{Role: "assistant", Content: reply},
-				aiChatMessage{Role: "user", Content: fmt.Sprintf("你生成的 workflow 未通过 AutoHub 校验，报错如下：\n%s\n请修复后重新输出完整的 JSON 对象（{\"reply\":\"...\",\"summary\":\"...\",\"workflow\":{...}}）。", compileErr.Error())},
+				aiChatMessage{Role: "user", Content: fmt.Sprintf("你生成的 workflow 未通过 AutoHub 校验，报错如下：\n%s\n请修复后重新输出完整的 ```autohub-workflow 代码块（包含 {\"summary\":\"...\",\"workflow\":{...}}）。", compileErr.Error())},
 			)
 		}
 	}
@@ -876,6 +1148,15 @@ func runWorkflowAssist(
 	}, nil
 }
 
+func writeSSEEvent(w gin.ResponseWriter, event string, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, string(raw))
+	w.Flush()
+}
+
 func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	noStore(c)
 	c.Request.Body = httpMax(c, 2<<20)
@@ -886,6 +1167,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		Messages    []aiAssistHistoryItem `json:"messages"`
 		Graph       Workflow              `json:"graph"`
 		ImageBase64 string                `json:"imageBase64"`
+		Stream      bool                  `json:"stream"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "AI 编排请求格式无效")
@@ -907,6 +1189,41 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	hasImg := strings.TrimSpace(input.ImageBase64) != ""
 	cfg, err := s.resolveAIConfig(c.Request.Context(), input.ConfigID, hasImg)
 	if report(c, err) {
+		return
+	}
+
+	if input.Stream {
+		c.Header("Content-Type", "text/event-stream; charset=utf-8")
+		c.Header("Cache-Control", "no-cache")
+		c.Header("X-Accel-Buffering", "no")
+		c.Status(200)
+		c.Writer.Flush()
+
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Second)
+		defer cancel()
+
+		res, err := runWorkflowAssistStream(
+			ctx,
+			cfg,
+			input.Graph,
+			images,
+			models,
+			history,
+			input.ImageBase64,
+			func(chunk string) {
+				writeSSEEvent(c.Writer, "delta", gin.H{"text": chunk})
+			},
+			func(stage string) {
+				writeSSEEvent(c.Writer, "status", gin.H{"stage": stage})
+			},
+		)
+		if err != nil {
+			if ctx.Err() == nil {
+				writeSSEEvent(c.Writer, "error", gin.H{"error": err.Error()})
+			}
+			return
+		}
+		writeSSEEvent(c.Writer, "done", res)
 		return
 	}
 

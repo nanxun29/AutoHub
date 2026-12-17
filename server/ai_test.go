@@ -312,5 +312,67 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 			t.Fatalf("expected new node auto-placed, got (0,0)")
 		}
 	})
+
+	t.Run("streaming markdown plus fenced autohub-workflow hides raw JSON from deltas", func(t *testing.T) {
+		proposalJSON := `{"summary":"追加等待节点","workflow":{"manifest":{"id":"demo","tasks":[{"id":"main","name":"主任务","entry":"start"}]},"nodes":[{"id":"start","label":"开始","x":0,"y":0,"recognition":"DirectHit","action":"DoNothing","next":"wait_1s"},{"id":"wait_1s","label":"等待1秒","x":0,"y":0,"recognition":"DirectHit","action":"Sleep","duration":1000}]}}`
+		chunks := []string{
+			"### 修改说明\n\n- 在**开始**后追加 `Sleep` 节点\n\n`",
+			"``autohub-",
+			"workflow\n",
+			proposalJSON[:40],
+			proposalJSON[40:] + "\n```",
+		}
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			for _, c := range chunks {
+				line, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{
+						{"delta": map[string]any{"content": c}},
+					},
+				})
+				_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}))
+		defer ts.Close()
+
+		var streamed strings.Builder
+		var stages []string
+		cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-stream"}
+		res, err := runWorkflowAssistStream(
+			context.Background(),
+			cfg,
+			baseGraph,
+			nil,
+			nil,
+			[]aiAssistHistoryItem{{Role: "user", Content: "帮我加个等待节点"}},
+			"",
+			func(chunk string) { streamed.WriteString(chunk) },
+			func(stage string) { stages = append(stages, stage) },
+		)
+		if err != nil {
+			t.Fatalf("runWorkflowAssistStream failed: %v", err)
+		}
+		if strings.Contains(streamed.String(), "autohub-workflow") || strings.Contains(streamed.String(), `"workflow"`) {
+			t.Fatalf("workflow fence leaked into streamed text: %q", streamed.String())
+		}
+		if !strings.Contains(streamed.String(), "### 修改说明") || !strings.Contains(streamed.String(), "`Sleep`") {
+			t.Fatalf("unexpected streamed markdown: %q", streamed.String())
+		}
+		if len(stages) != 1 || stages[0] != "generating_workflow" {
+			t.Fatalf("unexpected stages: %v", stages)
+		}
+		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 || res.Summary != "追加等待节点" {
+			t.Fatalf("unexpected final result: %#v", res)
+		}
+		if res.Workflow.Nodes[0].X != 120 || res.Workflow.Nodes[0].Y != 200 {
+			t.Fatalf("expected existing node position preserved, got (%v,%v)", res.Workflow.Nodes[0].X, res.Workflow.Nodes[0].Y)
+		}
+	})
 }
+
 
