@@ -1,5 +1,5 @@
 import { ApiOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, RobotOutlined, StarFilled, UploadOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Typography, Upload } from 'antd';
+import { Alert, App, Button, Card, Empty, Flex, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table, Tag, Typography, Upload } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { api, displayTime, json } from '../api';
 
@@ -11,6 +11,7 @@ export type AIConfigItem = {
   apiKeyHint: string;
   model: string;
   vision: boolean;
+  maxTokens?: number;
   isDefault: boolean;
   updatedAt: string;
 };
@@ -55,6 +56,7 @@ export default function AISettings() {
       apiKey: '',
       model: item.model,
       vision: item.vision,
+      maxTokens: item.maxTokens && item.maxTokens > 0 ? item.maxTokens : undefined,
       isDefault: item.isDefault,
     } : {
       name: '',
@@ -62,6 +64,7 @@ export default function AISettings() {
       apiKey: '',
       model: 'qwen-vl-max',
       vision: true,
+      maxTokens: undefined,
       isDefault: configs.length === 0,
     });
     setOpen(true);
@@ -76,6 +79,7 @@ export default function AISettings() {
         baseUrl: values.baseUrl,
         model: values.model,
         vision: Boolean(values.vision),
+        maxTokens: typeof values.maxTokens === 'number' && values.maxTokens > 0 ? Math.round(values.maxTokens) : 0,
         isDefault: Boolean(values.isDefault),
       };
       if (values.apiKey && String(values.apiKey).trim() !== '') {
@@ -162,6 +166,7 @@ export default function AISettings() {
                   <strong>{r.name}</strong>
                   {r.isDefault && <Tag color="blue" icon={<StarFilled />}>默认</Tag>}
                   {r.vision ? <Tag color="green">视觉 VLM</Tag> : <Tag>纯文本</Tag>}
+                  {r.maxTokens && r.maxTokens > 0 ? <Tag>max {r.maxTokens}</Tag> : null}
                 </Space>
               ),
             },
@@ -224,6 +229,19 @@ export default function AISettings() {
           </Form.Item>
           <Form.Item name="apiKey" label="API Key" extra={editing?.hasApiKey ? `已保存密钥（${editing.apiKeyHint}），留空则保持不变` : '本地 Ollama 等免鉴权服务可留空'}>
             <Input.Password placeholder="sk-..." autoComplete="new-password" />
+          </Form.Item>
+          <Form.Item
+            name="maxTokens"
+            label="最大输出 Token（max_tokens，可选）"
+            extra="留空默认 16384。思考模型（如 DeepSeek 思考版）的思考过程与回复共用此额度，建议设 16384~32768 避免思考中途被截断。"
+          >
+            <InputNumber
+              style={{ width: '100%' }}
+              min={256}
+              max={262144}
+              step={1024}
+              placeholder="默认 16384（留空自动）"
+            />
           </Form.Item>
           <Flex gap={24}>
             <Form.Item name="vision" label="支持图像输入（Vision）" valuePropName="checked">

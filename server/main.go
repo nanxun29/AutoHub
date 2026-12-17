@@ -54,6 +54,9 @@ var opsSchema string
 //go:embed ai_sessions_schema.sql
 var aiSessionsSchema string
 
+//go:embed ai_max_tokens_schema.sql
+var aiMaxTokensSchema string
+
 type server struct {
 	uninstallPeers sync.Map
 	launchers      sync.Map // device ID -> *launcherPeer
@@ -148,7 +151,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {

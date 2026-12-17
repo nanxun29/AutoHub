@@ -1416,6 +1416,62 @@ func TestEvaluateRecognitionTools(t *testing.T) {
 	}
 }
 
+func TestMaxTokensAndLengthAutoContinue(t *testing.T) {
+	if w, h := maaScaledSize(1080, 2400); w != 720 || h != 1600 {
+		t.Fatalf("expected maaScaledSize(1080,2400) = 720x1600, got %dx%d", w, h)
+	}
+
+	baseGraph := Workflow{
+		Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主流程", Entry: "start"}}},
+		Nodes:    []WorkflowNode{{ID: "start", Label: "起点", Recognition: "DirectHit", Action: "DoNothing"}},
+	}
+
+	var gotMaxTokens int
+	round := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		var reqBody struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		gotMaxTokens = reqBody.MaxTokens
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if round == 1 {
+			// Simulate thinking model hitting max_tokens mid-thought with no content/tool_calls.
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在纠结坐标...\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"))
+			return
+		}
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"已完成全部检查和修改。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	res, err := runWorkflowAssistAgent(
+		context.Background(),
+		AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-thinking", MaxTokens: 32768},
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{{Role: "user", Content: "帮我检查流程"}},
+		"",
+		nil,
+		aiAssistCallbacks{OnText: func(string) {}},
+	)
+	if err != nil {
+		t.Fatalf("runWorkflowAssistAgent failed: %v", err)
+	}
+	if gotMaxTokens != 32768 {
+		t.Fatalf("expected custom max_tokens=32768, got %d", gotMaxTokens)
+	}
+	if round != 2 {
+		t.Fatalf("expected auto-continue after finish_reason=length (2 rounds), got %d", round)
+	}
+	if !strings.Contains(res.Reply, "已完成全部检查和修改") {
+		t.Fatalf("unexpected reply: %q", res.Reply)
+	}
+}
+
+
 
 
 

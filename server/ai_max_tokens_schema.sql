@@ -1,0 +1,1 @@
+ALTER TABLE ai_configs ADD COLUMN IF NOT EXISTS max_tokens integer NOT NULL DEFAULT 0;

@@ -34,6 +34,7 @@ type AIConfig struct {
 	APIKey    string    `json:"-"`
 	Model     string    `json:"model"`
 	Vision    bool      `json:"vision"`
+	MaxTokens int       `json:"maxTokens,omitempty"`
 	IsDefault bool      `json:"isDefault"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -48,6 +49,7 @@ type aiConfigView struct {
 	APIKeyHint string    `json:"apiKeyHint"`
 	Model      string    `json:"model"`
 	Vision     bool      `json:"vision"`
+	MaxTokens  int       `json:"maxTokens,omitempty"`
 	IsDefault  bool      `json:"isDefault"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
@@ -72,6 +74,7 @@ func (c AIConfig) view() aiConfigView {
 		APIKeyHint: maskAPIKey(c.APIKey),
 		Model:      c.Model,
 		Vision:     c.Vision,
+		MaxTokens:  c.MaxTokens,
 		IsDefault:  c.IsDefault,
 		UpdatedAt:  c.UpdatedAt,
 	}
@@ -109,6 +112,7 @@ func (s *server) saveAIConfig(c *gin.Context) {
 		ClearKey  bool   `json:"clearApiKey"`
 		Model     string `json:"model"`
 		Vision    *bool  `json:"vision"`
+		MaxTokens int    `json:"maxTokens"`
 		IsDefault bool   `json:"isDefault"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
@@ -131,6 +135,10 @@ func (s *server) saveAIConfig(c *gin.Context) {
 		fail(c, 400, "请填写模型名称（例如 qwen-vl-max、gpt-4o、glm-4v-plus）")
 		return
 	}
+	if input.MaxTokens < 0 || (input.MaxTokens > 0 && (input.MaxTokens < 256 || input.MaxTokens > 262144)) {
+		fail(c, 400, "max_tokens 须留空（0 表示默认 16384）或在 256 至 262144 之间")
+		return
+	}
 	vision := true
 	if input.Vision != nil {
 		vision = *input.Vision
@@ -150,6 +158,7 @@ func (s *server) saveAIConfig(c *gin.Context) {
 				APIKey:    input.APIKey,
 				Model:     input.Model,
 				Vision:    vision,
+				MaxTokens: input.MaxTokens,
 				IsDefault: input.IsDefault || count == 0,
 				UpdatedAt: time.Now(),
 			}
@@ -167,6 +176,7 @@ func (s *server) saveAIConfig(c *gin.Context) {
 		saved.BaseURL = input.BaseURL
 		saved.Model = input.Model
 		saved.Vision = vision
+		saved.MaxTokens = input.MaxTokens
 		if input.ClearKey {
 			saved.APIKey = ""
 		} else if input.APIKey != "" {
@@ -273,9 +283,10 @@ type aiChatMessage struct {
 }
 
 type aiChatTurnResult struct {
-	Content   string
-	Reasoning string
-	ToolCalls []aiWireToolCall
+	Content      string
+	Reasoning    string
+	ToolCalls    []aiWireToolCall
+	FinishReason string
 }
 
 func aiEndpointURL(baseURL string) string {
@@ -534,7 +545,8 @@ func callChatCompletionWithTools(
 		}
 		var parsed struct {
 			Choices []struct {
-				Message struct {
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
 					Content          any              `json:"content"`
 					ReasoningContent any              `json:"reasoning_content"`
 					Reasoning        any              `json:"reasoning"`
@@ -571,9 +583,10 @@ func callChatCompletionWithTools(
 			emitToolStage(wireCalls[0].Function.Name)
 		}
 		return aiChatTurnResult{
-			Content:   strings.TrimSpace(full),
-			Reasoning: strings.TrimSpace(reasoning),
-			ToolCalls: wireCalls,
+			Content:      strings.TrimSpace(full),
+			Reasoning:    strings.TrimSpace(reasoning),
+			ToolCalls:    wireCalls,
+			FinishReason: strings.TrimSpace(parsed.Choices[0].FinishReason),
 		}, nil
 	}
 
@@ -582,6 +595,7 @@ func callChatCompletionWithTools(
 	var contentAcc strings.Builder
 	var reasoningAcc strings.Builder
 	var wireCalls []aiWireToolCall
+	var finishReason string
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -597,7 +611,8 @@ func callChatCompletionWithTools(
 		}
 		var chunk struct {
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content          any               `json:"content"`
 					ReasoningContent any               `json:"reasoning_content"`
 					Reasoning        any               `json:"reasoning"`
@@ -624,6 +639,9 @@ func callChatCompletionWithTools(
 			continue
 		}
 		choice := chunk.Choices[0]
+		if fr := strings.TrimSpace(choice.FinishReason); fr != "" {
+			finishReason = fr
+		}
 		reasoningDelta := extractContentString(choice.Delta.ReasoningContent)
 		if reasoningDelta == "" {
 			reasoningDelta = extractContentString(choice.Delta.Reasoning)
@@ -661,9 +679,10 @@ func callChatCompletionWithTools(
 		return aiChatTurnResult{}, fmt.Errorf("读取模型流式响应失败：%w", err)
 	}
 	return aiChatTurnResult{
-		Content:   strings.TrimSpace(contentAcc.String()),
-		Reasoning: strings.TrimSpace(reasoningAcc.String()),
-		ToolCalls: finalizeWireToolCalls(wireCalls),
+		Content:      strings.TrimSpace(contentAcc.String()),
+		Reasoning:    strings.TrimSpace(reasoningAcc.String()),
+		ToolCalls:    finalizeWireToolCalls(wireCalls),
+		FinishReason: finishReason,
 	}, nil
 }
 
@@ -1866,6 +1885,20 @@ func formatWidgetSnapshotForLLM(data *widgetSnapshotData, keyword string) (summa
 	return summary, text
 }
 
+// maaScaledSize returns MaaFramework's internal 720p short-side coordinate dimensions
+// used by OCR/TemplateMatch recognition boxes and workflow ROI fields.
+func maaScaledSize(width, height int) (int, int) {
+	if width <= 0 || height <= 0 {
+		return width, height
+	}
+	shortSide := width
+	if height < shortSide {
+		shortSide = height
+	}
+	scale := 720.0 / float64(shortSide)
+	return int(math.Round(float64(width) * scale)), int(math.Round(float64(height) * scale))
+}
+
 func formatOcrSnapshotForLLM(data *ocrSnapshotData) (summary string, text string) {
 	const maxOCRForLLM = 200
 	type compactOCR struct {
@@ -1890,9 +1923,10 @@ func formatOcrSnapshotForLLM(data *ocrSnapshotData) (summary string, text string
 		}
 	}
 	encoded, _ := json.Marshal(items)
-	summary = fmt.Sprintf("分辨率 %dx%d，OCR 识别到 %d 条文字", data.Width, data.Height, len(items))
-	text = fmt.Sprintf("真机 OCR 快照结果：\n- 屏幕分辨率：%dx%d\n- 识别文字（共 %d 条）：\n%s",
-		data.Width, data.Height, len(items), string(encoded))
+	maaW, maaH := maaScaledSize(data.Width, data.Height)
+	summary = fmt.Sprintf("OCR 坐标系 %dx%d（物理 %dx%d），识别到 %d 条文字", maaW, maaH, data.Width, data.Height, len(items))
+	text = fmt.Sprintf("真机 OCR 快照结果：\n- Maa OCR/ROI 坐标系：%dx%d（短边 720 缩放，对应物理分辨率 %dx%d；写 OCR/TemplateMatch 节点的 roi 请直接使用下方 bounds 坐标系，勿套用控件树物理坐标）\n- 识别文字（共 %d 条）：\n%s",
+		maaW, maaH, data.Width, data.Height, len(items), string(encoded))
 	return summary, text
 }
 
@@ -2318,7 +2352,8 @@ func runWorkflowAssistAgent(
    - 画面不再变化退出：loop:{mode:"screen", limit:10, swipe:"循环体内的Swipe节点id", region:{mode:"screen", x:0.05, y:0.15, width:0.9, height:0.7}, body:"body_node_id"}
 7. 识别提取与元数据：非 DirectHit 节点可设置 saveAs（变量名）与 saveRegex（提取正则）；任意节点可设置 group（分组标签）与 note（备注）。
 8. 连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）、returnTo（循环体返回循环节点 id）。
-9. 保留用户原有未要求删除的节点、坐标和控件/图片配置。
+9. 坐标系规范（极其重要）：`+"`"+`capture_ocr`+"`"+` 返回的 bounds 以及工作流中 OCR/TemplateMatch 的 `+"`"+`roi`+"`"+` 均为 **MaaFramework 短边 720 缩放坐标系**（例如 1080×2400 手机对应 720×1600）；而 `+"`"+`capture_widgets`+"`"+` 控件坐标与 `+"`"+`device_action`+"`"+` 点击/滑动为物理分辨率（1080×2400）。写 OCR 的 `+"`"+`roi`+"`"+` 必须直接参考 `+"`"+`capture_ocr`+"`"+` / `+"`"+`test_recognition`+"`"+` 的坐标，切勿直接套用控件树物理坐标。
+10. 保留用户原有未要求删除的节点、坐标和控件/图片配置。
 
 当前画布上下文（最新状态）：
 - 当前选中节点：%s
@@ -2376,6 +2411,11 @@ func runWorkflowAssistAgent(
 	}
 
 	var pendingQuestion *aiUserQuestion
+	assistMaxTokens := cfg.MaxTokens
+	if assistMaxTokens <= 0 {
+		assistMaxTokens = 16384
+	}
+	lengthRetries := 0
 
 	for round := 0; ; round++ {
 		if err := ctx.Err(); err != nil {
@@ -2410,7 +2450,7 @@ func runWorkflowAssistAgent(
 		var turn aiChatTurnResult
 		var err error
 		for retry := 0; retry <= aiMaxCompactRetries; retry++ {
-			turn, err = callChatCompletionWithTools(ctx, cfg, messages, tools, 4096, 0.2, streaming, onDelta, onReasoning, cb.OnStage)
+			turn, err = callChatCompletionWithTools(ctx, cfg, messages, tools, assistMaxTokens, 0.2, streaming, onDelta, onReasoning, cb.OnStage)
 			if err == nil || !isContextOverflowError(err) || retry == aiMaxCompactRetries {
 				break
 			}
@@ -2433,8 +2473,24 @@ func runWorkflowAssistAgent(
 		}
 
 		if len(turn.ToolCalls) == 0 {
+			truncated := strings.EqualFold(turn.FinishReason, "length") || (cleanContent == "" && turn.Reasoning != "")
+			if truncated && lengthRetries < 2 {
+				lengthRetries++
+				if cb.OnStage != nil {
+					cb.OnStage("单轮输出触发 max_tokens 截断，正在自动续写...")
+				}
+				if cleanContent != "" {
+					messages = append(messages, aiChatMessage{Role: "assistant", Content: cleanContent})
+				}
+				messages = append(messages, aiChatMessage{
+					Role:    "user",
+					Content: "你上一轮因思考或输出过长触发 max_tokens 截断而中止。请精简思考过程，不要重复分析，直接调用所需工具继续完成任务或给出最终结果。",
+				})
+				continue
+			}
 			break
 		}
+		lengthRetries = 0
 
 		// Ensure every tool call has a non-empty ID for OpenAI role="tool" correlation.
 		wireCalls := make([]aiWireToolCall, len(turn.ToolCalls))
@@ -3367,7 +3423,8 @@ func evaluateOCRRecognition(node WorkflowNode, data *ocrSnapshotData) aiToolOutp
 	}
 
 	var buf strings.Builder
-	fmt.Fprintf(&buf, "OCR 识别测试结果（分辨率 %dx%d，共识别 %d 条文字，阈值=%.2f）：\n", data.Width, data.Height, len(data.Items), threshold)
+	maaW, maaH := maaScaledSize(data.Width, data.Height)
+	fmt.Fprintf(&buf, "OCR 识别测试结果（Maa OCR/ROI 坐标系 %dx%d，物理分辨率 %dx%d，共识别 %d 条文字，阈值=%.2f）：\n", maaW, maaH, data.Width, data.Height, len(data.Items), threshold)
 	fmt.Fprintf(&buf, "- 最终判定：%s（命中 %d 条", map[bool]string{true: "命中", false: "未命中"}[finalHit], len(matched))
 	if node.Inverse {
 		buf.WriteString("，已启用 inverse 取反")
