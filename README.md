@@ -189,7 +189,7 @@ adb reverse tcp:8080 tcp:8080
 
 `.github/workflows/build.yml` 在推送到 main、推送 v* 标签或手动运行时构建以下制品。
 
-1. `docker`：构建 `linux/amd64` 镜像并推送到 `ccr.ccs.tencentyun.com/nanxun111/autohub`，标签为版本号、`sha-<commit>`，主干和 tag 额外打 `latest`。需要仓库 secrets `CCC_USERNAME`、`CCC_PASSWORD`。
+1. `docker`：构建 `linux/amd64` 镜像并推送到 `ccr.ccs.tencentyun.com/nanxun111/autohub:latest`（固定仅保留 `latest` 标签，避免触达腾讯云 CCR 个人版 100 Tag 上限）。需要仓库 secrets `CCC_USERNAME`、`CCC_PASSWORD`。
 2. `fpk`：从刚推送的镜像里取出二进制与管理台，配上包内自带的 PostgreSQL 17，在 `debian:12` 里把打好的包按安装布局展开，跑一遍「安装 → 启动 → 改端口 → 改密码 → 停止」（含 `/healthz`），通过后才产出 `autohub_<version>_x86.fpk`。
 3. `apk` 在 Windows 上独立构建 ARM64 调试包。可在 Actions 的 `android-apk-<version>` 制品中下载 APK 和 SHA-256 校验文件。应用版本名使用构建版本，版本码使用工作流运行编号。
 4. `release` 在标签构建成功后将 FPK、APK 和各自的校验文件附到 GitHub Release。

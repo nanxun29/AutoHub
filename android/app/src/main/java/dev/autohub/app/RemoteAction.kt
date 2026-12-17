@@ -1,0 +1,108 @@
+package dev.autohub.app
+
+import android.content.ComponentName
+import android.os.Process
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+private val remotePackageRegex = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+
+private fun runShellCommand(vararg args: String, timeoutSeconds: Long = 10): String {
+    val process = ProcessBuilder(*args).redirectErrorStream(true).start()
+    val output = process.inputStream.bufferedReader().use { it.readText() }
+    if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+        process.destroyForcibly()
+        error("系统命令执行超时")
+    }
+    check(process.exitValue() == 0) {
+        output.trim().take(300).ifEmpty { "系统命令退出码 ${process.exitValue()}" }
+    }
+    return output
+}
+
+private fun escapeInputText(raw: String): String {
+    val sb = StringBuilder(raw.length + 16)
+    for (ch in raw) {
+        when (ch) {
+            ' ' -> sb.append("%s")
+            '&', '|', ';', '<', '>', '(', ')', '$', '`', '\\', '"', '\'', '*', '?', '~', '#', '%' -> {
+                sb.append('\\').append(ch)
+            }
+            '\n', '\r' -> {}
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
+internal fun executeRemoteAction(payloadJson: String) {
+    check(Process.myUid() == 2000 || Process.myUid() == 0) { "执行进程未以 shell 或 root 身份运行" }
+    val obj = JSONObject(payloadJson)
+    val action = obj.optString("action").trim()
+    when (action.lowercase()) {
+        "click" -> {
+            val x = obj.optInt("x", -1)
+            val y = obj.optInt("y", -1)
+            check(x in 0..8192 && y in 0..8192) { "点击坐标无效" }
+            runShellCommand("/system/bin/input", "tap", x.toString(), y.toString())
+        }
+        "swipe" -> {
+            val x = obj.optInt("x", -1)
+            val y = obj.optInt("y", -1)
+            val endX = obj.optInt("endX", -1)
+            val endY = obj.optInt("endY", -1)
+            val durationMs = obj.optInt("durationMs", 300).coerceIn(100, 5000)
+            check(x in 0..8192 && y in 0..8192 && endX in 0..8192 && endY in 0..8192) { "滑动坐标无效" }
+            runShellCommand("/system/bin/input", "swipe", x.toString(), y.toString(), endX.toString(), endY.toString(), durationMs.toString())
+        }
+        "input" -> {
+            val text = obj.optString("text").trim()
+            check(text.isNotEmpty() && text.length <= 500) { "输入文本不能为空且不超过 500 字" }
+            val x = obj.optInt("x", 0)
+            val y = obj.optInt("y", 0)
+            if (x > 0 || y > 0) {
+                check(x in 0..8192 && y in 0..8192) { "输入框坐标无效" }
+                runShellCommand("/system/bin/input", "tap", x.toString(), y.toString())
+                Thread.sleep(250)
+            }
+            val escaped = escapeInputText(text)
+            check(escaped.isNotEmpty()) { "输入文本无效" }
+            runShellCommand("/system/bin/input", "text", escaped)
+        }
+        "key" -> {
+            val keyCode = obj.optInt("keyCode", -1)
+            check(keyCode in 1..350) { "无效的 Android 按键码" }
+            runShellCommand("/system/bin/input", "keyevent", keyCode.toString())
+        }
+        "startapp" -> {
+            val pkg = obj.optString("package").trim()
+            check(remotePackageRegex.matches(pkg)) { "无效的 Android 包名" }
+            val query = runShellCommand(
+                "/system/bin/cmd", "package", "resolve-activity", "--brief", "--user", "current",
+                "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", pkg,
+            )
+            val component = query.lineSequence().map { ComponentName.unflattenFromString(it.trim()) }
+                .lastOrNull { it?.packageName == pkg }
+                ?: error("找不到应用 $pkg 的启动入口")
+            val result = runShellCommand(
+                "/system/bin/cmd", "activity", "start-activity", "--user", "current", "-W",
+                "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", component.flattenToShortString(),
+                timeoutSeconds = 15,
+            )
+            check(result.lineSequence().any { it.trim().equals("Status: ok", ignoreCase = true) }) {
+                result.trim().ifEmpty { "系统未确认打开 $pkg" }
+            }
+        }
+        "stopapp" -> {
+            val pkg = obj.optString("package").trim()
+            check(remotePackageRegex.matches(pkg)) { "无效的 Android 包名" }
+            runShellCommand("/system/bin/am", "force-stop", pkg)
+        }
+        "sleep" -> {
+            val durationMs = obj.optInt("durationMs", 1000).coerceIn(100, 5000)
+            Thread.sleep(durationMs.toLong())
+        }
+        else -> error("不支持的远程操作类型：$action")
+    }
+}

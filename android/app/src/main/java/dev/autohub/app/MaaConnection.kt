@@ -250,4 +250,10 @@ class MaaConnection(private val context: Context) {
             check(error.isEmpty()) { error }
         }
     }
+
+    suspend fun remoteAction(payloadJson: String) = withContext(Dispatchers.IO) {
+        val runner = connect()
+        val error = runner.remoteAction(payloadJson)
+        check(error.isEmpty()) { error }
+    }
 }

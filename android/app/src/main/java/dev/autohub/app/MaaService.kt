@@ -96,6 +96,18 @@ class MaaService : IMaaService.Stub() {
             }
         }
 
+    override fun remoteAction(payloadJson: String): String {
+        if (!running.compareAndSet(false, true)) return "设备正在执行任务，暂时无法远程操控"
+        return try {
+            executeRemoteAction(payloadJson)
+            ""
+        } catch (error: Exception) {
+            error.message ?: "远程操控执行失败"
+        } finally {
+            running.set(false)
+        }
+    }
+
     override fun execute(archive: ParcelFileDescriptor, ocr: AssetFileDescriptor, entry: String, libraryDirectory: String,
         labelComment: String, progress: IMaaProgress, intervention: IMaaIntervention): String {
         if (!running.compareAndSet(false, true)) { archive.close(); ocr.close(); return "执行引擎正忙" }

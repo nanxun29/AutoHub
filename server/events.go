@@ -92,6 +92,11 @@ func (s *server) socket(c *gin.Context) {
 	defer s.widgets.disconnect(id, connection)
 	s.ocr.connect(id, connection, c.GetHeader(ocrCapabilityHeader) == "1")
 	defer s.ocr.disconnect(id, connection)
+	var remoteActionCh chan remoteActionEnvelope
+	if peer := s.remoteActions.connect(id, connection, c.GetHeader(remoteActionCapabilityHeader) == "1"); peer != nil {
+		remoteActionCh = peer.send
+		defer s.remoteActions.disconnect(id, connection)
+	}
 	var appRequests chan string
 	if c.GetHeader(launcherHeader) == "1" {
 		appRequests = make(chan string)
@@ -116,6 +121,11 @@ func (s *server) socket(c *gin.Context) {
 		case request := <-appRequests:
 			_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
 			if connection.WriteJSON(gin.H{"kind": "launcherApps", "id": request}) != nil {
+				return
+			}
+		case req := <-remoteActionCh:
+			_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			if connection.WriteJSON(gin.H{"kind": "remoteAction", "id": req.ID, "action": req.Action}) != nil {
 				return
 			}
 		case <-commands.C:

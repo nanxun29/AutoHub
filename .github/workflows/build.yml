@@ -31,7 +31,6 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
       is_release: ${{ steps.v.outputs.is_release }}
-      push_latest: ${{ steps.v.outputs.push_latest }}
     steps:
       - id: v
         env:
@@ -44,17 +43,11 @@ jobs:
             version="${REF_NAME#v}"
             tag="$REF_NAME"
             is_release=true
-            push_latest=true
           else
             version="${INPUT_VERSION:-0.0.0-dev.${GITHUB_SHA::7}}"
             version="${version#v}"
             tag="v${version}"
             is_release=false
-            if [ "$REF_NAME" = "main" ] && [ -z "$INPUT_VERSION" ]; then
-              push_latest=true
-            else
-              push_latest=false
-            fi
           fi
           if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?$'; then
             echo "版本号不符合 x.y.z 格式: $version" >&2
@@ -63,14 +56,15 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "is_release=$is_release" >> "$GITHUB_OUTPUT"
-          echo "push_latest=$push_latest" >> "$GITHUB_OUTPUT"
-          echo "构建版本: $version (release=$is_release, latest=$push_latest)"
+          echo "构建版本: $version (release=$is_release)"
 
-  # 构建并推送 linux/amd64 镜像到腾讯云容器镜像服务
+  # 构建并推送 linux/amd64 镜像到腾讯云容器镜像服务（固定仅保留 latest 标签）
   docker:
     name: 构建镜像 amd64
     needs: meta
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
 
@@ -83,30 +77,15 @@ jobs:
           username: ${{ secrets.CCC_USERNAME }}
           password: ${{ secrets.CCC_PASSWORD }}
 
-      - name: 组装镜像标签
-        id: tags
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-          PUSH_LATEST: ${{ needs.meta.outputs.push_latest }}
-        run: |
-          set -euo pipefail
-          short_sha="${GITHUB_SHA::7}"
-          {
-            echo "value<<EOF"
-            echo "${IMAGE}:${VERSION}"
-            echo "${IMAGE}:sha-${short_sha}"
-            if [ "$PUSH_LATEST" = "true" ]; then echo "${IMAGE}:latest"; fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
       - name: 构建并推送
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.tags.outputs.value }}
+          tags: ${{ env.IMAGE }}:latest
           labels: |
             org.opencontainers.image.title=AutoHub
             org.opencontainers.image.version=${{ needs.meta.outputs.version }}
@@ -123,7 +102,8 @@ jobs:
             echo "### 镜像已推送"
             echo ""
             echo '```'
-            echo "${{ steps.tags.outputs.value }}"
+            echo "${IMAGE}:latest"
+            echo "${IMAGE}@${{ steps.build.outputs.digest }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -142,14 +122,15 @@ jobs:
           username: ${{ secrets.CCC_USERNAME }}
           password: ${{ secrets.CCC_PASSWORD }}
 
-      # fpk 与镜像用同一份产物，避免两处构建出现差异
+      # fpk 与镜像用同一份产物，按 digest 拉取避免并发覆盖 latest 导致产物错位
       - name: 从镜像取出二进制与管理台
         env:
-          VERSION: ${{ needs.meta.outputs.version }}
+          IMAGE_DIGEST: ${{ needs.docker.outputs.digest }}
         run: |
           set -euo pipefail
-          docker pull "${IMAGE}:${VERSION}"
-          docker create --name autohub-payload "${IMAGE}:${VERSION}"
+          image_ref="${IMAGE}@${IMAGE_DIGEST}"
+          docker pull "$image_ref"
+          docker create --name autohub-payload "$image_ref"
           mkdir -p payload
           docker cp autohub-payload:/usr/local/bin/autohub payload/autohub
           docker cp autohub-payload:/app/web payload/web
