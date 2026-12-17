@@ -1503,7 +1503,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           if (value === 'json') setJSONOpened(true);
         }} />
       <Space size="small">
-        <Button icon={<RobotOutlined />} disabled={locked} onClick={() => setAiAssistOpen(true)}>AI 助手</Button>
+        <Button icon={<RobotOutlined />} onClick={() => setAiAssistOpen(true)}>AI 助手</Button>
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
         <Button disabled={locked} onClick={() => void run(async () => {
           const current = await save();
@@ -1711,6 +1711,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       open={aiAssistOpen}
       pluginId={manifest.id}
       graph={{ manifest, nodes: draft.nodes }}
+      locked={locked}
       onClose={() => setAiAssistOpen(false)}
       onApply={(updated) => {
         undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, viewport: draft.viewport });

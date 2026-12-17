@@ -613,23 +613,286 @@ func (s *server) deviceAIStep(c *gin.Context) {
 	c.JSON(200, decision)
 }
 
+type aiAssistHistoryItem struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type aiAssistResult struct {
+	Reply           string    `json:"reply"`
+	Summary         string    `json:"summary"`
+	Workflow        *Workflow `json:"workflow"`
+	Valid           bool      `json:"valid"`
+	ValidationError string    `json:"validationError,omitempty"`
+	Repaired        bool      `json:"repaired,omitempty"`
+	Model           string    `json:"model"`
+}
+
+func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) ([]aiAssistHistoryItem, error) {
+	items := messages
+	if len(items) == 0 {
+		if trimmed := strings.TrimSpace(instruction); trimmed != "" {
+			items = []aiAssistHistoryItem{{Role: "user", Content: trimmed}}
+		}
+	}
+	cleaned := make([]aiAssistHistoryItem, 0, len(items))
+	for _, m := range items {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		content := strings.TrimSpace(m.Content)
+		if content == "" {
+			continue
+		}
+		if len([]rune(content)) > 4000 {
+			return nil, badRequest("单条对话消息不能超过 4000 字")
+		}
+		cleaned = append(cleaned, aiAssistHistoryItem{Role: role, Content: content})
+	}
+	if len(cleaned) > 20 {
+		cleaned = cleaned[len(cleaned)-20:]
+	}
+	hasUser := false
+	for _, m := range cleaned {
+		if m.Role == "user" {
+			hasUser = true
+			break
+		}
+	}
+	if !hasUser {
+		return nil, badRequest("请输入对话内容")
+	}
+	return cleaned, nil
+}
+
+func parseAssistReply(raw string) (replyText string, summary string, wf *Workflow, brokenWorkflow bool) {
+	type assistEnvelope struct {
+		Reply    string    `json:"reply"`
+		Summary  string    `json:"summary"`
+		Workflow *Workflow `json:"workflow"`
+	}
+	trimmed := strings.TrimSpace(raw)
+	extracted := extractJSONObject(trimmed)
+	var candidate assistEnvelope
+	if err := json.Unmarshal([]byte(extracted), &candidate); err == nil {
+		replyText = strings.TrimSpace(candidate.Reply)
+		summary = strings.TrimSpace(candidate.Summary)
+		if candidate.Workflow != nil && (len(candidate.Workflow.Nodes) > 0 || len(candidate.Workflow.Manifest.Tasks) > 0) {
+			return replyText, summary, candidate.Workflow, false
+		}
+		if replyText == "" {
+			replyText = summary
+		}
+		if replyText == "" {
+			replyText = trimmed
+		}
+		return replyText, "", nil, false
+	}
+	if strings.Contains(trimmed, `"workflow"`) && (strings.Contains(trimmed, `"nodes"`) || strings.Contains(trimmed, `"manifest"`)) {
+		return "", "", nil, true
+	}
+	return trimmed, "", nil, false
+}
+
+func preserveWorkflowNodePositions(existing []WorkflowNode, updated []WorkflowNode) {
+	existingPos := map[string][2]float64{}
+	maxX := 80.0
+	for _, n := range existing {
+		existingPos[n.ID] = [2]float64{n.X, n.Y}
+		if n.X > maxX {
+			maxX = n.X
+		}
+	}
+	newIdx := 0
+	for i := range updated {
+		n := &updated[i]
+		if pos, ok := existingPos[n.ID]; ok && n.X == 0 && n.Y == 0 {
+			n.X, n.Y = pos[0], pos[1]
+		} else if _, ok := existingPos[n.ID]; !ok && n.X == 0 && n.Y == 0 {
+			n.X = maxX + 260 + float64(newIdx%3)*260
+			n.Y = 120 + float64(newIdx/3)*180
+			newIdx++
+		}
+	}
+}
+
+func runWorkflowAssist(
+	ctx context.Context,
+	cfg AIConfig,
+	graph Workflow,
+	images []WorkflowImage,
+	models []WorkflowModel,
+	history []aiAssistHistoryItem,
+	imageBase64 string,
+) (aiAssistResult, error) {
+	imageNames := make([]string, 0, len(images))
+	for _, im := range images {
+		imageNames = append(imageNames, im.Name)
+	}
+	graphJSON, _ := json.Marshal(graph)
+
+	systemPrompt := fmt.Sprintf(`你是 AutoHub 可视化工作流编排助手，以多轮对话的方式协助用户分析、讨论和修改 Android 自动化流程。
+
+工作模式（请根据用户当前意图自动判断）：
+1. **纯对话模式**（用户在提问、分析当前流程、咨询方案思路、排查问题，尚未要求直接改动流程）：
+   仅输出 JSON 对象：{"reply":"清晰的中文自然语言回复","workflow":null}
+2. **修改方案模式**（用户明确要求新增、删除、修改或修复流程节点/连线，或确认按讨论的方案生成修改）：
+   仅输出 JSON 对象：{"reply":"自然语言说明改了什么以及原因","summary":"一句话修改摘要","workflow":{...完整Workflow对象...}}
+
+生成 workflow 时必须严格遵守以下 AutoHub 规范：
+1. workflow.manifest.id 必须保持原值，workflow.manifest.tasks 至少包含一个 {id,name,entry} 且 entry 必须是 nodes 中存在的节点 id。
+2. 每个 node 包含：id（唯一，不含[]与换行）、label（中文可读名称）、x、y（画布坐标）、recognition、action。
+3. 常用 recognition：
+   - "DirectHit"（直接命中，无需额外参数）
+   - "OCR"（需 expected: ["文字1"]，可选 threshold: 0.3）
+   - "TemplateMatch"（需 template 为已有图片名）
+   - "AndroidWidget"（控件识别，已有节点请原样保留其 widget 字段）
+4. 常用 action：
+   - "DoNothing"、"Click"（可选 target:[x,y]）、"LongPress"、"Swipe"（begin:[x,y], end:[x,y], duration:300）
+   - "InputText"（inputText:"文本"）、"ClickKey"（keyCodes:[4] 如4返回/3主页/66回车）
+   - "Sleep"（duration:1000，可选 durationMax:2000）
+   - "StartApp" / "StopApp"（package:"com.example.app"）
+   - "AIAct"（ai:{prompt:"自然语言目标", maxSteps:3}，用于非标准弹窗/动态页面视觉操作）
+   - "StopTask"（终点节点，不可有 next/onError）
+5. 连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）。不要制造环路（循环请用 loop 字段）。
+6. 保留用户原有未要求删除的节点、坐标和控件/图片配置。
+
+当前画布上下文（最新状态）：
+- 可用模板图片：%v
+- 当前工作流 JSON：
+%s`, imageNames, string(graphJSON))
+
+	messages := make([]aiChatMessage, 0, len(history)+3)
+	messages = append(messages, aiChatMessage{Role: "system", Content: systemPrompt})
+
+	lastUserIdx := -1
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "user" {
+			lastUserIdx = i
+			break
+		}
+	}
+	hasImg := strings.TrimSpace(imageBase64) != ""
+	for i, item := range history {
+		if i == lastUserIdx && hasImg && cfg.Vision {
+			imgURL := strings.TrimSpace(imageBase64)
+			if !strings.HasPrefix(imgURL, "data:image/") {
+				imgURL = "data:image/jpeg;base64," + imgURL
+			}
+			messages = append(messages, aiChatMessage{
+				Role: item.Role,
+				Content: []map[string]any{
+					{"type": "text", "text": item.Content},
+					{"type": "image_url", "image_url": map[string]any{"url": imgURL}},
+				},
+			})
+		} else {
+			messages = append(messages, aiChatMessage{Role: item.Role, Content: item.Content})
+		}
+	}
+
+	var outReply string
+	var outSummary string
+	var outWorkflow *Workflow
+	var compileErr error
+	repaired := false
+
+	for attempt := 0; attempt < 2; attempt++ {
+		reply, err := callChatCompletion(ctx, cfg, messages, 4096, 0.2)
+		if err != nil {
+			return aiAssistResult{}, err
+		}
+		replyText, summary, wf, brokenWorkflow := parseAssistReply(reply)
+		if brokenWorkflow {
+			compileErr = errors.New("模型输出的工作流 JSON 格式不完整，无法解析")
+			if attempt == 0 {
+				repaired = true
+				messages = append(messages,
+					aiChatMessage{Role: "assistant", Content: reply},
+					aiChatMessage{Role: "user", Content: "你刚才输出的 JSON 格式不完整，无法解析。请修复后重新输出完整的 JSON 对象（{\"reply\":\"...\",\"summary\":\"...\",\"workflow\":{...}}）。"},
+				)
+				continue
+			}
+			outReply = "本次生成的修改方案 JSON 格式异常，请尝试重新描述需求。"
+			break
+		}
+		if wf == nil {
+			outReply = replyText
+			outSummary = ""
+			outWorkflow = nil
+			compileErr = nil
+			break
+		}
+
+		wf.Manifest.ID = graph.Manifest.ID
+		if wf.Manifest.Version == "" {
+			wf.Manifest.Version = graph.Manifest.Version
+		}
+		if wf.Manifest.Name == "" {
+			wf.Manifest.Name = graph.Manifest.Name
+		}
+		_, compileErr = compileWorkflow(*wf, images, models...)
+		outReply = replyText
+		outSummary = summary
+		outWorkflow = wf
+		if compileErr == nil {
+			break
+		}
+		if attempt == 0 {
+			repaired = true
+			messages = append(messages,
+				aiChatMessage{Role: "assistant", Content: reply},
+				aiChatMessage{Role: "user", Content: fmt.Sprintf("你生成的 workflow 未通过 AutoHub 校验，报错如下：\n%s\n请修复后重新输出完整的 JSON 对象（{\"reply\":\"...\",\"summary\":\"...\",\"workflow\":{...}}）。", compileErr.Error())},
+			)
+		}
+	}
+
+	if outWorkflow != nil {
+		preserveWorkflowNodePositions(graph.Nodes, outWorkflow.Nodes)
+		if outSummary == "" {
+			outSummary = "已根据对话更新工作流草稿"
+		}
+		if outReply == "" {
+			outReply = outSummary
+		}
+	}
+	if outReply == "" {
+		outReply = "已收到你的消息。"
+	}
+
+	validationError := ""
+	if compileErr != nil {
+		validationError = compileErr.Error()
+	}
+	return aiAssistResult{
+		Reply:           outReply,
+		Summary:         outSummary,
+		Workflow:        outWorkflow,
+		Valid:           compileErr == nil,
+		ValidationError: validationError,
+		Repaired:        repaired,
+		Model:           cfg.Model,
+	}, nil
+}
+
 func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	noStore(c)
 	c.Request.Body = httpMax(c, 2<<20)
 	pluginID := strings.TrimSpace(c.Param("id"))
 	var input struct {
-		ConfigID    string   `json:"configId"`
-		Instruction string   `json:"instruction"`
-		Graph       Workflow `json:"graph"`
-		ImageBase64 string   `json:"imageBase64"`
+		ConfigID    string                `json:"configId"`
+		Instruction string                `json:"instruction"`
+		Messages    []aiAssistHistoryItem `json:"messages"`
+		Graph       Workflow              `json:"graph"`
+		ImageBase64 string                `json:"imageBase64"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "AI 编排请求格式无效")
 		return
 	}
-	input.Instruction = strings.TrimSpace(input.Instruction)
-	if input.Instruction == "" || len(input.Instruction) > 2000 {
-		fail(c, 400, "请输入 1-2000 字的编排指令")
+	history, err := normalizeAssistHistory(input.Messages, input.Instruction)
+	if report(c, err) {
 		return
 	}
 	if input.Graph.Manifest.ID == "" {
@@ -647,132 +910,13 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		return
 	}
 
-	var imageNames []string
-	for _, im := range images {
-		imageNames = append(imageNames, im.Name)
-	}
-	graphJSON, _ := json.Marshal(input.Graph)
-
-	systemPrompt := `你是 AutoHub 可视化工作流编排助手。根据用户指令修改或生成符合 AutoHub 规范的 Workflow JSON。
-必须严格遵守以下规范：
-1. 仅输出一个 JSON 对象，格式：{"summary":"简短中文修改说明","workflow":{...完整Workflow对象...}}。
-2. workflow.manifest.id 必须保持原值，workflow.manifest.tasks 至少包含一个 {id,name,entry} 且 entry 必须是 nodes 中存在的节点 id。
-3. 每个 node 包含：id（唯一，不含[]与换行）、label（中文可读名称）、x、y（画布坐标）、recognition、action。
-4. 常用 recognition：
-   - "DirectHit"（直接命中，无需额外参数）
-   - "OCR"（需 expected: ["文字1"]，可选 threshold: 0.3）
-   - "TemplateMatch"（需 template 为已有图片名）
-   - "AndroidWidget"（控件识别，已有节点请原样保留其 widget 字段）
-5. 常用 action：
-   - "DoNothing"、"Click"（可选 target:[x,y]）、"LongPress"、"Swipe"（begin:[x,y], end:[x,y], duration:300）
-   - "InputText"（inputText:"文本"）、"ClickKey"（keyCodes:[4] 如4返回/3主页/66回车）
-   - "Sleep"（duration:1000，可选 durationMax:2000）
-   - "StartApp" / "StopApp"（package:"com.example.app"）
-   - "AIAct"（ai:{prompt:"自然语言目标", maxSteps:3}，用于非标准弹窗/动态页面视觉操作）
-   - "StopTask"（终点节点，不可有 next/onError）
-6. 连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）。不要制造环路（循环请用 loop 字段）。
-7. 保留用户原有未要求删除的节点、坐标和控件/图片配置。`
-
-	var userText strings.Builder
-	fmt.Fprintf(&userText, "用户指令：%s\n可用模板图片：%v\n当前工作流 JSON：\n%s", input.Instruction, imageNames, string(graphJSON))
-
-	var userContent any
-	if hasImg && cfg.Vision {
-		imgURL := input.ImageBase64
-		if !strings.HasPrefix(imgURL, "data:image/") {
-			imgURL = "data:image/jpeg;base64," + imgURL
-		}
-		userContent = []map[string]any{
-			{"type": "text", "text": userText.String()},
-			{"type": "image_url", "image_url": map[string]any{"url": imgURL}},
-		}
-	} else {
-		userContent = userText.String()
-	}
-
-	messages := []aiChatMessage{
-		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: userContent},
-	}
-
-	type assistOutput struct {
-		Summary  string   `json:"summary"`
-		Workflow Workflow `json:"workflow"`
-	}
-
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
 
-	var out assistOutput
-	var compileErr error
-	repaired := false
-
-	for attempt := 0; attempt < 2; attempt++ {
-		reply, err := callChatCompletion(ctx, cfg, messages, 4096, 0.2)
-		if err != nil {
-			fail(c, 502, err.Error())
-			return
-		}
-		var candidate assistOutput
-		if err := json.Unmarshal([]byte(extractJSONObject(reply)), &candidate); err != nil {
-			compileErr = fmt.Errorf("模型输出不是合法的 JSON：%v", err)
-		} else {
-			candidate.Workflow.Manifest.ID = input.Graph.Manifest.ID
-			if candidate.Workflow.Manifest.Version == "" {
-				candidate.Workflow.Manifest.Version = input.Graph.Manifest.Version
-			}
-			if candidate.Workflow.Manifest.Name == "" {
-				candidate.Workflow.Manifest.Name = input.Graph.Manifest.Name
-			}
-			out = candidate
-			_, compileErr = compileWorkflow(out.Workflow, images, models...)
-		}
-		if compileErr == nil {
-			break
-		}
-		if attempt == 0 {
-			repaired = true
-			messages = append(messages,
-				aiChatMessage{Role: "assistant", Content: reply},
-				aiChatMessage{Role: "user", Content: fmt.Sprintf("你生成的 workflow 未通过 AutoHub 校验，报错如下：\n%s\n请修复后重新输出完整的 JSON 对象（{\"summary\":\"...\",\"workflow\":{...}}）。", compileErr.Error())},
-			)
-		}
+	res, err := runWorkflowAssist(ctx, cfg, input.Graph, images, models, history, input.ImageBase64)
+	if err != nil {
+		fail(c, 502, err.Error())
+		return
 	}
-
-	// Preserve existing node positions and auto-place any new nodes at (0,0)
-	existingPos := map[string][2]float64{}
-	maxX := 80.0
-	for _, n := range input.Graph.Nodes {
-		existingPos[n.ID] = [2]float64{n.X, n.Y}
-		if n.X > maxX {
-			maxX = n.X
-		}
-	}
-	newIdx := 0
-	for i := range out.Workflow.Nodes {
-		n := &out.Workflow.Nodes[i]
-		if pos, ok := existingPos[n.ID]; ok && n.X == 0 && n.Y == 0 {
-			n.X, n.Y = pos[0], pos[1]
-		} else if _, ok := existingPos[n.ID]; !ok && n.X == 0 && n.Y == 0 {
-			n.X = maxX + 260 + float64(newIdx%3)*260
-			n.Y = 120 + float64(newIdx/3)*180
-			newIdx++
-		}
-	}
-	if out.Summary == "" {
-		out.Summary = "已根据指令更新工作流草稿"
-	}
-
-	validationError := ""
-	if compileErr != nil {
-		validationError = compileErr.Error()
-	}
-	c.JSON(200, gin.H{
-		"summary":         out.Summary,
-		"workflow":        out.Workflow,
-		"valid":           compileErr == nil,
-		"validationError": validationError,
-		"repaired":        repaired,
-		"model":           cfg.Model,
-	})
+	c.JSON(200, res)
 }
