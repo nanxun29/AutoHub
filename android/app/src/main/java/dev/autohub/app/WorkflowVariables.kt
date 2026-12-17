@@ -60,7 +60,7 @@ internal class WorkflowVariables(
     }
 
     companion object {
-        private val placeholderPattern = Regex("""\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,47})(?:\[\s*(-?\d+)\s*])?\s*}}""")
+        private val placeholderPattern = Regex("""\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,47})(?:\[\s*(-?\d+)\s*\])?\s*\}\}""")
 
         fun extractText(rawText: String, regexPattern: String?): String {
             val pattern = regexPattern?.trim().orEmpty()

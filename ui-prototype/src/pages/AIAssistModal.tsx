@@ -40,7 +40,7 @@ import {
   theme,
   type MenuProps,
 } from 'antd';
-import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, WheelEvent } from 'react';
+import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, TouchEvent, WheelEvent } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, json, online, type Device, type Manifest } from '../api';
 import './AIAssistModal.css';
@@ -507,6 +507,9 @@ export default function AIAssistModal({
   const [error, setError] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
   const autoScrollRef = useRef<boolean>(true);
+  const lastScrollTopRef = useRef<number>(0);
+  const programmaticScrollRef = useRef<boolean>(false);
+  const touchStartYRef = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sessionKeyRef = useRef<string>(storageKey(pluginId, saved));
@@ -669,13 +672,29 @@ export default function AIAssistModal({
       .catch(() => setConfigs([]));
   }, [open]);
 
+  const applyProgrammaticScroll = (el: HTMLDivElement, smooth = false) => {
+    programmaticScrollRef.current = true;
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    lastScrollTopRef.current = el.scrollTop;
+    window.requestAnimationFrame(() => {
+      if (listRef.current) {
+        lastScrollTopRef.current = listRef.current.scrollTop;
+      }
+      programmaticScrollRef.current = false;
+    });
+  };
+
   useEffect(() => {
     if (!open) return;
     autoScrollRef.current = true;
     setShowScrollBottom(false);
     const el = listRef.current;
     if (el) {
-      el.scrollTop = el.scrollHeight;
+      applyProgrammaticScroll(el, false);
     }
   }, [open]);
 
@@ -683,30 +702,57 @@ export default function AIAssistModal({
     if (!open || !autoScrollRef.current) return;
     const el = listRef.current;
     if (el) {
-      el.scrollTop = el.scrollHeight;
+      applyProgrammaticScroll(el, false);
     }
   }, [open, messages, loading, streamingStage]);
 
+  const disengageAutoScroll = () => {
+    const el = listRef.current;
+    if (el && el.scrollHeight > el.clientHeight + 16) {
+      autoScrollRef.current = false;
+      setShowScrollBottom(true);
+    }
+  };
+
   const handleMessagesWheel = (e: WheelEvent<HTMLDivElement>) => {
     if (e.deltaY < 0) {
-      const el = listRef.current;
-      if (el && el.scrollHeight > el.clientHeight + 20) {
-        autoScrollRef.current = false;
-        setShowScrollBottom(true);
-      }
+      disengageAutoScroll();
+    }
+  };
+
+  const handleMessagesTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleMessagesTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    const startY = touchStartYRef.current;
+    const curY = e.touches[0]?.clientY;
+    if (startY !== null && curY !== undefined && curY - startY > 4) {
+      // Finger moving downward means scrolling content upward.
+      disengageAutoScroll();
     }
   };
 
   const handleMessagesScroll = () => {
     const el = listRef.current;
     if (!el) return;
-    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceToBottom <= 36) {
-      autoScrollRef.current = true;
-      setShowScrollBottom(false);
-    } else if (distanceToBottom > 80) {
+    const curTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = curTop;
+
+    if (programmaticScrollRef.current) {
+      return;
+    }
+
+    const distanceToBottom = el.scrollHeight - curTop - el.clientHeight;
+    if (curTop < prevTop - 2) {
+      // User scrolled upward by any method (wheel, touch, scrollbar drag, keyboard).
       autoScrollRef.current = false;
       setShowScrollBottom(true);
+    } else if (curTop > prevTop && distanceToBottom <= 16) {
+      // Only re-engage auto-scroll when the user explicitly scrolls back down to the bottom.
+      autoScrollRef.current = true;
+      setShowScrollBottom(false);
     }
   };
 
@@ -715,7 +761,7 @@ export default function AIAssistModal({
     setShowScrollBottom(false);
     const el = listRef.current;
     if (el) {
-      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+      applyProgrammaticScroll(el, smooth);
     }
   };
 
@@ -1266,6 +1312,8 @@ export default function AIAssistModal({
           ref={listRef}
           onScroll={handleMessagesScroll}
           onWheel={handleMessagesWheel}
+          onTouchStart={handleMessagesTouchStart}
+          onTouchMove={handleMessagesTouchMove}
         >
           {messages.length === 0 ? (
             <div className="ai-chat-empty">

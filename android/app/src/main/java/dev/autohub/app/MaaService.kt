@@ -388,7 +388,7 @@ class MaaService : IMaaService.Stub() {
         } catch (failure: Exception) {
             return diagnostics.failure(failure.message ?: "Maa 执行失败")
         } catch (failure: LinkageError) {
-            return diagnostics.failure(failure.message ?: "无法加载 Maa 原生库")
+            return diagnostics.failure(failure.message ?: failure.cause?.message ?: "无法加载 Maa 原生库")
         } finally {
             runCatching { archive.close() }
             runCatching { ocr.close() }
