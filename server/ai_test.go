@@ -504,5 +504,29 @@ func TestValidateRemoteAction(t *testing.T) {
 	}
 }
 
+func TestXMLToolTagInterceptionAndParsing(t *testing.T) {
+	var emitted strings.Builder
+	var stages []string
+	splitter := &assistStreamSplitter{
+		onText:  func(c string) { emitted.WriteString(c) },
+		onStage: func(s string) { stages = append(stages, s) },
+	}
+	for _, chunk := range []string{"现在进入「我的」页面。\n\n<auto", "hub-tool>\n{\"tool\":\"capture_widgets\"}\n</autohub-tool>"} {
+		splitter.Write(chunk)
+	}
+	splitter.Flush()
+	if strings.Contains(emitted.String(), "autohub-tool") {
+		t.Fatalf("XML tool tag leaked into stream: %q", emitted.String())
+	}
+	if len(stages) != 1 || stages[0] != "calling_tool" {
+		t.Fatalf("unexpected stages: %v", stages)
+	}
+	prefix, call, found := parseAssistToolCall("现在进入「我的」页面。\n\n<autohub-tool>\n{\"tool\":\"capture_widgets\"}\n</autohub-tool>")
+	if !found || call == nil || call.Tool != "capture_widgets" || prefix != "现在进入「我的」页面。" {
+		t.Fatalf("unexpected parseAssistToolCall: prefix=%q call=%#v found=%v", prefix, call, found)
+	}
+}
+
+
 
 

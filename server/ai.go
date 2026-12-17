@@ -860,9 +860,23 @@ func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) 
 
 const (
 	workflowFenceMarker = "```autohub-workflow"
+	workflowXMLStart    = "<autohub-workflow>"
+	workflowXMLEnd      = "</autohub-workflow>"
 	toolFenceMarker     = "```autohub-tool"
+	toolXMLStart        = "<autohub-tool>"
+	toolXMLEnd          = "</autohub-tool>"
 	maxAssistToolRounds = 8
 )
+
+var hiddenAssistMarkers = []struct {
+	marker string
+	stage  string
+}{
+	{marker: workflowFenceMarker, stage: "generating_workflow"},
+	{marker: workflowXMLStart, stage: "generating_workflow"},
+	{marker: toolFenceMarker, stage: "calling_tool"},
+	{marker: toolXMLStart, stage: "calling_tool"},
+}
 
 type assistStreamSplitter struct {
 	pending  string
@@ -877,16 +891,13 @@ func (s *assistStreamSplitter) Write(chunk string) {
 	}
 	s.pending += chunk
 
-	wfIdx := strings.Index(s.pending, workflowFenceMarker)
-	toolIdx := strings.Index(s.pending, toolFenceMarker)
 	hitIdx := -1
 	hitStage := ""
-	if wfIdx >= 0 && (toolIdx < 0 || wfIdx < toolIdx) {
-		hitIdx = wfIdx
-		hitStage = "generating_workflow"
-	} else if toolIdx >= 0 {
-		hitIdx = toolIdx
-		hitStage = "calling_tool"
+	for _, m := range hiddenAssistMarkers {
+		if idx := strings.Index(s.pending, m.marker); idx >= 0 && (hitIdx < 0 || idx < hitIdx) {
+			hitIdx = idx
+			hitStage = m.stage
+		}
 	}
 
 	if hitIdx >= 0 {
@@ -902,13 +913,13 @@ func (s *assistStreamSplitter) Write(chunk string) {
 	}
 
 	keep := 0
-	for _, marker := range []string{workflowFenceMarker, toolFenceMarker} {
-		maxCheck := len(marker) - 1
+	for _, m := range hiddenAssistMarkers {
+		maxCheck := len(m.marker) - 1
 		if len(s.pending) < maxCheck {
 			maxCheck = len(s.pending)
 		}
 		for n := maxCheck; n > keep; n-- {
-			if strings.HasSuffix(s.pending, marker[:n]) {
+			if strings.HasSuffix(s.pending, m.marker[:n]) {
 				keep = n
 				break
 			}
@@ -933,6 +944,31 @@ func (s *assistStreamSplitter) Flush() {
 	}
 }
 
+func extractMarkedBlock(trimmed, fenceMarker, xmlStart, xmlEnd string) (prefix string, block string, found bool) {
+	fIdx := strings.Index(trimmed, fenceMarker)
+	xIdx := strings.Index(trimmed, xmlStart)
+	if fIdx < 0 && xIdx < 0 {
+		return "", "", false
+	}
+	if fIdx >= 0 && (xIdx < 0 || fIdx < xIdx) {
+		prefix = strings.TrimSpace(trimmed[:fIdx])
+		rest := trimmed[fIdx+len(fenceMarker):]
+		if nl := strings.Index(rest, "\n"); nl >= 0 {
+			rest = rest[nl+1:]
+		}
+		if end := strings.Index(rest, "```"); end >= 0 {
+			rest = rest[:end]
+		}
+		return prefix, rest, true
+	}
+	prefix = strings.TrimSpace(trimmed[:xIdx])
+	rest := trimmed[xIdx+len(xmlStart):]
+	if end := strings.Index(rest, xmlEnd); end >= 0 {
+		rest = rest[:end]
+	}
+	return prefix, rest, true
+}
+
 type aiToolCall struct {
 	Tool       string `json:"tool"`
 	Keyword    string `json:"keyword,omitempty"`
@@ -949,25 +985,17 @@ type aiToolCall struct {
 
 func parseAssistToolCall(raw string) (prefixText string, call *aiToolCall, found bool) {
 	trimmed := strings.TrimSpace(raw)
-	idx := strings.Index(trimmed, toolFenceMarker)
-	if idx < 0 {
+	prefix, block, ok := extractMarkedBlock(trimmed, toolFenceMarker, toolXMLStart, toolXMLEnd)
+	if !ok {
 		return "", nil, false
-	}
-	prefixText = strings.TrimSpace(trimmed[:idx])
-	block := trimmed[idx+len(toolFenceMarker):]
-	if nl := strings.Index(block, "\n"); nl >= 0 {
-		block = block[nl+1:]
-	}
-	if end := strings.Index(block, "```"); end >= 0 {
-		block = block[:end]
 	}
 	extracted := extractJSONObject(block)
 	var parsed aiToolCall
 	if err := json.Unmarshal([]byte(extracted), &parsed); err != nil || strings.TrimSpace(parsed.Tool) == "" {
-		return prefixText, nil, true
+		return prefix, nil, true
 	}
 	parsed.Tool = strings.ToLower(strings.TrimSpace(parsed.Tool))
-	return prefixText, &parsed, true
+	return prefix, &parsed, true
 }
 
 func parseAssistReply(raw string) (replyText string, summary string, wf *Workflow, brokenWorkflow bool) {
@@ -978,16 +1006,9 @@ func parseAssistReply(raw string) (replyText string, summary string, wf *Workflo
 	}
 	trimmed := strings.TrimSpace(raw)
 
-	// 1. Primary streaming-friendly format: natural Markdown + fenced ```autohub-workflow ... ``` block
-	if idx := strings.Index(trimmed, workflowFenceMarker); idx >= 0 {
-		replyText = strings.TrimSpace(trimmed[:idx])
-		block := trimmed[idx+len(workflowFenceMarker):]
-		if nl := strings.Index(block, "\n"); nl >= 0 {
-			block = block[nl+1:]
-		}
-		if end := strings.Index(block, "```"); end >= 0 {
-			block = block[:end]
-		}
+	// 1. Primary streaming-friendly format: natural Markdown + fenced ```autohub-workflow or <autohub-workflow> block
+	if prefix, block, ok := extractMarkedBlock(trimmed, workflowFenceMarker, workflowXMLStart, workflowXMLEnd); ok {
+		replyText = prefix
 		extracted := extractJSONObject(block)
 		var candidate assistEnvelope
 		if err := json.Unmarshal([]byte(extracted), &candidate); err == nil {

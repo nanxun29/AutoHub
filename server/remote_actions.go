@@ -288,7 +288,7 @@ func (s *server) captureWidgetSnapshotSync(ctx context.Context, deviceID string)
 
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
-	timeout := time.NewTimer(20 * time.Second)
+	timeout := time.NewTimer(widgetSnapshotTTL)
 	defer timeout.Stop()
 
 	for {
@@ -296,7 +296,14 @@ func (s *server) captureWidgetSnapshotSync(ctx context.Context, deviceID string)
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-timeout.C:
-			return nil, errors.New("抓取真机控件树超时")
+			store.Lock()
+			cur := store.lookup(deviceID, snapshotID)
+			sent := cur != nil && cur.sent
+			store.Unlock()
+			if !sent {
+				return nil, errors.New("抓取真机控件树超时（指令未能下发到设备，请确认手机端 WebSocket 在线）")
+			}
+			return nil, errors.New("抓取真机控件树超时（已下发但 30 秒内未收到回传，请确认手机亮屏且 Shizuku/Root 已授权，或尝试改用 capture_ocr）")
 		case <-ticker.C:
 			store.Lock()
 			cur := store.lookup(deviceID, snapshotID)

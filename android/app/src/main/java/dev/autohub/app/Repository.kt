@@ -400,7 +400,7 @@ class Repository(private val context: Context) {
             onSuccess = { it.toRequestBody(JSON_TYPE) },
             onFailure = { JSONObject().put("error", it.message ?: "控件取件失败").toString().toRequestBody(JSON_TYPE) },
         )
-        runCatching { interactiveClient.newCall(deviceRequest("/widget-snapshots/$id").put(payload).build()).execute().close() }
+        runCatching { client.newCall(deviceRequest("/widget-snapshots/$id").put(payload).build()).execute().close() }
     }
 
     private suspend fun reportOcrSnapshot(source: WebSocket, id: String) {
@@ -435,7 +435,7 @@ class Repository(private val context: Context) {
             onSuccess = { JSONObject().put("ok", true) },
             onFailure = { JSONObject().put("ok", false).put("error", it.message ?: "远程操控执行失败") },
         ).toString().toRequestBody(JSON_TYPE)
-        runCatching { interactiveClient.newCall(deviceRequest("/remote-actions/$id").put(body).build()).execute().close() }
+        runCatching { client.newCall(deviceRequest("/remote-actions/$id").put(body).build()).execute().close() }
     }
 
     private suspend fun reportScreenshot(id: String) {
