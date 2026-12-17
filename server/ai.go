@@ -865,7 +865,6 @@ const (
 	toolFenceMarker     = "```autohub-tool"
 	toolXMLStart        = "<autohub-tool>"
 	toolXMLEnd          = "</autohub-tool>"
-	maxAssistToolRounds = 8
 )
 
 var hiddenAssistMarkers = []struct {
@@ -970,17 +969,24 @@ func extractMarkedBlock(trimmed, fenceMarker, xmlStart, xmlEnd string) (prefix s
 }
 
 type aiToolCall struct {
-	Tool       string `json:"tool"`
-	Keyword    string `json:"keyword,omitempty"`
-	Action     string `json:"action,omitempty"`
-	X          int    `json:"x,omitempty"`
-	Y          int    `json:"y,omitempty"`
-	EndX       int    `json:"endX,omitempty"`
-	EndY       int    `json:"endY,omitempty"`
-	Text       string `json:"text,omitempty"`
-	KeyCode    int    `json:"keyCode,omitempty"`
-	Package    string `json:"package,omitempty"`
-	DurationMs int    `json:"durationMs,omitempty"`
+	Tool        string        `json:"tool"`
+	Keyword     string        `json:"keyword,omitempty"`
+	Action      string        `json:"action,omitempty"`
+	X           int           `json:"x,omitempty"`
+	Y           int           `json:"y,omitempty"`
+	EndX        int           `json:"endX,omitempty"`
+	EndY        int           `json:"endY,omitempty"`
+	Text        string        `json:"text,omitempty"`
+	KeyCode     int           `json:"keyCode,omitempty"`
+	Package     string        `json:"package,omitempty"`
+	DurationMs  int           `json:"durationMs,omitempty"`
+	Node        *WorkflowNode `json:"node,omitempty"`
+	AfterNodeID string        `json:"afterNodeId,omitempty"`
+	Edge        string        `json:"edge,omitempty"`
+	SetEntry    bool          `json:"setEntry,omitempty"`
+	From        string        `json:"from,omitempty"`
+	To          string        `json:"to,omitempty"`
+	NodeID      string        `json:"nodeId,omitempty"`
 }
 
 func parseAssistToolCall(raw string) (prefixText string, call *aiToolCall, found bool) {
@@ -1077,19 +1083,61 @@ type aiToolOutput struct {
 }
 
 type aiAssistCallbacks struct {
-	OnText       func(chunk string)
-	OnReasoning  func(chunk string)
-	OnStage      func(stage string)
-	OnToolCall   func(step aiToolStep)
-	OnToolResult func(step aiToolStep)
+	Action           string
+	OnText           func(chunk string)
+	OnReasoning      func(chunk string)
+	OnStage          func(stage string)
+	OnToolCall       func(step aiToolStep)
+	OnToolResult     func(step aiToolStep)
+	OnWorkflowUpdate func(wf Workflow, summary string, valid bool, validationError string)
 }
 
 type aiAssistDeviceContext struct {
-	DeviceID         string
-	DeviceName       string
-	AllowControl     bool
-	SupportsControl  bool
-	ExecuteTool      func(ctx context.Context, call aiToolCall) aiToolOutput
+	DeviceID        string
+	DeviceName      string
+	AllowControl    bool
+	SupportsControl bool
+	ExecuteTool     func(ctx context.Context, call aiToolCall) aiToolOutput
+}
+
+func normalizeAssistActionName(raw string) string {
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "/")) {
+	case "explore", "edit", "inspect", "plan", "fix":
+		return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "/"))
+	default:
+		return ""
+	}
+}
+
+func resolveAssistAction(explicit string, history []aiAssistHistoryItem) (string, []aiAssistHistoryItem) {
+	action := normalizeAssistActionName(explicit)
+	out := make([]aiAssistHistoryItem, len(history))
+	copy(out, history)
+	if action != "" {
+		return action, out
+	}
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].Role != "user" {
+			continue
+		}
+		trimmed := strings.TrimSpace(out[i].Content)
+		if !strings.HasPrefix(trimmed, "/") {
+			break
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			break
+		}
+		if parsed := normalizeAssistActionName(fields[0]); parsed != "" {
+			action = parsed
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+			if rest != "" {
+				out[i].Content = rest
+			}
+		}
+		break
+	}
+	return action, out
 }
 
 func describeToolCall(call aiToolCall) string {
@@ -1122,9 +1170,240 @@ func describeToolCall(call aiToolCall) string {
 		default:
 			return "执行真机操作"
 		}
+	case "upsert_node":
+		if call.Node != nil {
+			name := strings.TrimSpace(call.Node.Label)
+			if name == "" {
+				name = strings.TrimSpace(call.Node.ID)
+			}
+			if name != "" {
+				return fmt.Sprintf("写入节点「%s」", name)
+			}
+		}
+		return "写入画布节点"
+	case "connect_nodes":
+		return fmt.Sprintf("连线 %s → %s", strings.TrimSpace(call.From), strings.TrimSpace(call.To))
+	case "delete_node":
+		id := strings.TrimSpace(call.NodeID)
+		if id == "" && call.Node != nil {
+			id = strings.TrimSpace(call.Node.ID)
+		}
+		if id != "" {
+			return fmt.Sprintf("删除节点「%s」", id)
+		}
+		return "删除画布节点"
 	default:
 		return "调用工具 " + call.Tool
 	}
+}
+
+func cloneWorkflow(w Workflow) Workflow {
+	raw, err := json.Marshal(w)
+	if err != nil {
+		return w
+	}
+	var out Workflow
+	if json.Unmarshal(raw, &out) != nil {
+		return w
+	}
+	return out
+}
+
+func isWorkflowMutationTool(tool string) bool {
+	switch tool {
+	case "upsert_node", "connect_nodes", "delete_node":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyWorkflowEdge(from *WorkflowNode, toID, edge string) {
+	switch strings.ToLower(strings.TrimSpace(edge)) {
+	case "onerror":
+		from.OnError = toID
+	case "nextbranches", "branch":
+		for _, existing := range from.NextBranches {
+			if existing == toID {
+				return
+			}
+		}
+		from.NextBranches = append(from.NextBranches, toID)
+	default:
+		from.Next = toID
+	}
+}
+
+func applyWorkflowMutation(
+	graph *Workflow,
+	call aiToolCall,
+	images []WorkflowImage,
+	models []WorkflowModel,
+) (ok bool, summary string, valid bool, validationErr string, textForLLM string) {
+	switch call.Tool {
+	case "upsert_node":
+		if call.Node == nil || strings.TrimSpace(call.Node.ID) == "" {
+			return false, "缺少节点 id", false, "", "upsert_node 失败：node 对象及其 id 不能为空。"
+		}
+		node := *call.Node
+		node.ID = strings.TrimSpace(node.ID)
+		if strings.TrimSpace(node.Label) == "" {
+			node.Label = node.ID
+		}
+		if strings.TrimSpace(node.Recognition) == "" {
+			node.Recognition = "DirectHit"
+		}
+		if strings.TrimSpace(node.Action) == "" {
+			node.Action = "DoNothing"
+		}
+
+		// Find predecessor if afterNodeId provided
+		predIdx := -1
+		afterID := strings.TrimSpace(call.AfterNodeID)
+		if afterID != "" {
+			for i := range graph.Nodes {
+				if graph.Nodes[i].ID == afterID {
+					predIdx = i
+					break
+				}
+			}
+		}
+
+		existingIdx := -1
+		maxX := 80.0
+		for i := range graph.Nodes {
+			if graph.Nodes[i].X > maxX {
+				maxX = graph.Nodes[i].X
+			}
+			if graph.Nodes[i].ID == node.ID {
+				existingIdx = i
+			}
+		}
+
+		if existingIdx >= 0 {
+			if node.X == 0 && node.Y == 0 {
+				node.X = graph.Nodes[existingIdx].X
+				node.Y = graph.Nodes[existingIdx].Y
+			}
+			graph.Nodes[existingIdx] = node
+			summary = fmt.Sprintf("更新节点「%s」", node.Label)
+		} else {
+			if node.X == 0 && node.Y == 0 {
+				if predIdx >= 0 {
+					nx := graph.Nodes[predIdx].X + 260
+					ny := graph.Nodes[predIdx].Y
+					// Avoid overlapping another node at the same position
+					for {
+						conflict := false
+						for _, other := range graph.Nodes {
+							if math.Abs(other.X-nx) < 120 && math.Abs(other.Y-ny) < 80 {
+								conflict = true
+								break
+							}
+						}
+						if !conflict {
+							break
+						}
+						ny += 140
+					}
+					node.X, node.Y = nx, ny
+				} else {
+					node.X = maxX + 260
+					node.Y = 120
+				}
+			}
+			graph.Nodes = append(graph.Nodes, node)
+			summary = fmt.Sprintf("新增节点「%s」", node.Label)
+		}
+
+		if predIdx >= 0 && afterID != node.ID {
+			applyWorkflowEdge(&graph.Nodes[predIdx], node.ID, call.Edge)
+		}
+
+		// Ensure valid task entry
+		nodeExists := func(id string) bool {
+			for _, n := range graph.Nodes {
+				if n.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		if len(graph.Manifest.Tasks) == 0 {
+			graph.Manifest.Tasks = []Action{{ID: "main", Name: "主任务", Entry: node.ID}}
+		} else if call.SetEntry || !nodeExists(graph.Manifest.Tasks[0].Entry) {
+			graph.Manifest.Tasks[0].Entry = node.ID
+		}
+
+	case "connect_nodes":
+		fromID := strings.TrimSpace(call.From)
+		toID := strings.TrimSpace(call.To)
+		fromIdx, toIdx := -1, -1
+		for i := range graph.Nodes {
+			if graph.Nodes[i].ID == fromID {
+				fromIdx = i
+			}
+			if graph.Nodes[i].ID == toID {
+				toIdx = i
+			}
+		}
+		if fromIdx < 0 || toIdx < 0 {
+			return false, "节点不存在", false, "", fmt.Sprintf("connect_nodes 失败：起点 %q 或终点 %q 不存在。", fromID, toID)
+		}
+		applyWorkflowEdge(&graph.Nodes[fromIdx], toID, call.Edge)
+		summary = fmt.Sprintf("已连线 %s → %s", fromID, toID)
+
+	case "delete_node":
+		targetID := strings.TrimSpace(call.NodeID)
+		if targetID == "" && call.Node != nil {
+			targetID = strings.TrimSpace(call.Node.ID)
+		}
+		foundIdx := -1
+		for i := range graph.Nodes {
+			if graph.Nodes[i].ID == targetID {
+				foundIdx = i
+				break
+			}
+		}
+		if foundIdx < 0 {
+			return false, "节点不存在", false, "", fmt.Sprintf("delete_node 失败：节点 %q 不存在。", targetID)
+		}
+		graph.Nodes = append(graph.Nodes[:foundIdx], graph.Nodes[foundIdx+1:]...)
+		for i := range graph.Nodes {
+			if graph.Nodes[i].Next == targetID {
+				graph.Nodes[i].Next = ""
+			}
+			if graph.Nodes[i].OnError == targetID {
+				graph.Nodes[i].OnError = ""
+			}
+			if len(graph.Nodes[i].NextBranches) > 0 {
+				kept := graph.Nodes[i].NextBranches[:0]
+				for _, b := range graph.Nodes[i].NextBranches {
+					if b != targetID {
+						kept = append(kept, b)
+					}
+				}
+				graph.Nodes[i].NextBranches = kept
+			}
+		}
+		if len(graph.Manifest.Tasks) > 0 && graph.Manifest.Tasks[0].Entry == targetID && len(graph.Nodes) > 0 {
+			graph.Manifest.Tasks[0].Entry = graph.Nodes[0].ID
+		}
+		summary = fmt.Sprintf("已删除节点「%s」", targetID)
+
+	default:
+		return false, "未知画布工具", false, "", "未知画布工具：" + call.Tool
+	}
+
+	_, err := compileWorkflow(*graph, images, models...)
+	if err != nil {
+		validationErr = err.Error()
+		textForLLM = fmt.Sprintf("画布已更新（%s，当前共 %d 个节点），但校验存在提示：%s。你可以继续修改或补齐后续节点。",
+			summary, len(graph.Nodes), validationErr)
+		return true, fmt.Sprintf("%s（共 %d 个节点，待完善校验）", summary, len(graph.Nodes)), false, validationErr, textForLLM
+	}
+	textForLLM = fmt.Sprintf("画布已实时更新并通过校验（%s，当前共 %d 个节点）。", summary, len(graph.Nodes))
+	return true, fmt.Sprintf("%s（共 %d 个节点，校验通过）", summary, len(graph.Nodes)), true, "", textForLLM
 }
 
 func formatWidgetSnapshotForLLM(data *widgetSnapshotData) (summary string, text string) {
@@ -1329,25 +1608,53 @@ func runWorkflowAssistAgent(
 	deviceCtx *aiAssistDeviceContext,
 	cb aiAssistCallbacks,
 ) (aiAssistResult, error) {
+	action, cleanedHistory := resolveAssistAction(cb.Action, history)
+	readOnlyMode := action == "plan" || action == "inspect"
+
+	currentGraph := cloneWorkflow(graph)
+	graphMutated := false
+	lastMutationSummary := ""
+
 	imageNames := make([]string, 0, len(images))
 	for _, im := range images {
 		imageNames = append(imageNames, im.Name)
 	}
-	graphJSON, _ := json.Marshal(graph)
+	graphJSON, _ := json.Marshal(currentGraph)
+
+	var actionDoc strings.Builder
+	switch action {
+	case "explore":
+		actionDoc.WriteString("\n\n【当前指令模式：/explore 边探索真机边建节点】\n你正在执行真机探索并同步建流程的任务：\n1. 每当在真机上确认了一个有效操作（如打开目标应用、点击有效入口、滑动定位到目标控件），请**立即**调用 `upsert_node` 将该步骤沉淀到画布上并用 `afterNodeId` 连好线，让用户实时看到画布生长，**不要**等所有页面都探索完才一次性输出整份 JSON。\n2. 试错失败的点击/滑动不要写入画布；如果前面写错或需要优化，随时调用 `upsert_node`（同 id 覆盖）或 `delete_node` 清理。\n3. 全部探索完成且画布已通过校验后，直接用 Markdown 总结已完成的工作流即可（无需重复输出完整 `autohub-workflow`）。")
+	case "edit":
+		actionDoc.WriteString("\n\n【当前指令模式：/edit 增量修改画布节点】\n请优先使用 `upsert_node`、`connect_nodes`、`delete_node` 工具精准增删改画布节点并实时校验，无需每次重写整份大 JSON。")
+	case "inspect":
+		actionDoc.WriteString("\n\n【当前指令模式：/inspect 真机与流程只读诊断】\n本轮仅做画面/控件树/OCR 抓取与分析，**严禁**调用 `device_action` 操控手机，也**严禁**调用任何修改画布的工具或输出 `autohub-workflow`。")
+	case "plan":
+		actionDoc.WriteString("\n\n【当前指令模式：/plan 先讨论方案再动手】\n本轮只输出清晰的结构化 Markdown 流程设计方案，与用户对齐节点拆分和识别策略；**严禁**调用 `device_action`、`upsert_node`、`connect_nodes`、`delete_node` 或输出 `autohub-workflow`，等待用户确认后再执行。")
+	case "fix":
+		actionDoc.WriteString("\n\n【当前指令模式：/fix 排查并修复流程卡点】\n请重点检查当前工作流中的识别器（OCR/widgetSelector）、policy 重试超时参数和 onError 异常分支，必要时可调用真机采集工具核对真实界面，再使用 `upsert_node` / `connect_nodes` 直接修复。")
+	}
 
 	var toolDoc strings.Builder
+	if !readOnlyMode {
+		toolDoc.WriteString("\n\n增量画布编辑工具（每次调用都会实时更新并校验左侧画布，可在回复末尾输出 ` ```autohub-tool ` 代码块调用）：\n")
+		toolDoc.WriteString("- `{\"tool\":\"upsert_node\",\"node\":{...WorkflowNode...},\"afterNodeId\":\"可选前驱节点id\",\"edge\":\"next|onError|nextBranches\",\"setEntry\":false}`：新增或按 `id` 更新单个节点；传入 `afterNodeId` 会自动连线并排布在前驱右侧。\n")
+		toolDoc.WriteString("- `{\"tool\":\"connect_nodes\",\"from\":\"起点id\",\"to\":\"终点id\",\"edge\":\"next|onError|nextBranches\"}`：修改节点间连线。\n")
+		toolDoc.WriteString("- `{\"tool\":\"delete_node\",\"nodeId\":\"节点id\"}`：删除指定节点并清理悬空连线。\n")
+	}
+
 	if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
 		toolDoc.WriteString("\n\n真机联动工具（当前已关联在线真机")
 		if deviceCtx.DeviceName != "" {
 			toolDoc.WriteString("「" + deviceCtx.DeviceName + "」")
 		}
-		toolDoc.WriteString("）：\n当你需要查看当前手机真实画面、获取控件 resourceId/text/坐标、查询包名，或在用户允许下操作真机切页探索时，可以在回复末尾输出一个工具调用代码块（每次只调用一个工具，调用后会立即收到结果再继续回复）：\n")
-		toolDoc.WriteString("```autohub-tool\n{\"tool\":\"capture_widgets\"}\n```\n")
-		toolDoc.WriteString("可用工具：\n")
-		toolDoc.WriteString("- `{\"tool\":\"capture_widgets\"}`：抓取真机当前截图、分辨率和关键无障碍控件树（含 resourceId / text / contentDesc / package / bounds / center）。优先用它获取精准的 AndroidWidget 控件选择器。\n")
+		toolDoc.WriteString("，同样通过 ` ```autohub-tool ` 代码块每次调用一个工具）：\n")
+		toolDoc.WriteString("- `{\"tool\":\"capture_widgets\"}`：抓取真机当前截图、分辨率和关键无障碍控件树（含 resourceId / text / description / packageName / bounds / center）。优先用它获取精准的 AndroidWidget 控件选择器。\n")
 		toolDoc.WriteString("- `{\"tool\":\"capture_ocr\"}`：抓取真机当前截图与全屏 OCR 文字及坐标。\n")
 		toolDoc.WriteString("- `{\"tool\":\"list_apps\",\"keyword\":\"可选关键词\"}`：读取真机已安装应用名称与包名。\n")
-		if deviceCtx.AllowControl {
+		if readOnlyMode {
+			toolDoc.WriteString("- 注意：当前指令模式为只读模式，禁止调用 `device_action`。\n")
+		} else if deviceCtx.AllowControl {
 			if deviceCtx.SupportsControl {
 				toolDoc.WriteString("- `{\"tool\":\"device_action\",\"action\":\"click|swipe|input|key|startApp|stopApp|sleep\", ...}`：操控真机（click: x,y；swipe: x,y,endX,endY,durationMs；input: text,可选x,y；key: keyCode如4返回/3主页/66回车；startApp/stopApp: package；sleep: durationMs）。操控后建议调用 capture_widgets 观察新界面。\n")
 			} else {
@@ -1360,18 +1667,19 @@ func runWorkflowAssistAgent(
 
 	systemPrompt := fmt.Sprintf(`你是 AutoHub 可视化工作流编排助手，以多轮对话的方式协助用户分析、讨论和修改 Android 自动化流程。
 
-输出规范（请根据用户当前意图自动判断）：
-1. **纯对话模式**（用户在提问、分析当前流程、咨询方案思路、排查问题，尚未要求直接改动流程）：
-   直接用清晰、结构化的中文 **Markdown** 回复（可使用标题、列表、加粗、行内代码、代码块等），**不要**输出 `+"`"+`autohub-workflow`+"`"+` 代码块。
-2. **修改方案模式**（用户明确要求新增、删除、修改或修复流程节点/连线，或确认按讨论的方案生成修改）：
-   先用中文 Markdown 简要说明修改思路和改动点，然后在回复的**最末尾**附加一个专门的代码块（标签必须严格为 `+"`"+`autohub-workflow`+"`"+`）：
+输出规范（请根据用户当前意图与指令模式判断）：
+1. **纯对话模式**（提问、分析、讨论思路，或 /plan、/inspect 模式）：
+   直接用清晰、结构化的中文 **Markdown** 回复，**不要**输出 `+"`"+`autohub-workflow`+"`"+` 代码块。
+2. **修改流程**：
+   - 推荐优先使用 `+"`"+`autohub-tool`+"`"+` 增量画布工具（`+"`"+`upsert_node`+"`"+` / `+"`"+`connect_nodes`+"`"+` / `+"`"+`delete_node`+"`"+`）逐个实时写入并校验；
+   - 如需一次性整体替换整份工作流，也可在回复末尾附加 `+"`"+`autohub-workflow`+"`"+` 代码块：
 `+"```"+`autohub-workflow
 {"summary":"一句话修改摘要","workflow":{...完整Workflow对象...}}
-`+"```"+`%s
+`+"```"+`%s%s
 
-生成 workflow 时必须严格遵守以下 AutoHub 规范：
+生成节点与 workflow 时必须严格遵守以下 AutoHub 规范：
 1. workflow.manifest.id 必须保持原值，workflow.manifest.tasks 至少包含一个 {id,name,entry} 且 entry 必须是 nodes 中存在的节点 id。
-2. 每个 node 包含：id（唯一，不含[]与换行）、label（中文可读名称）、x、y（画布坐标）、recognition、action。
+2. 每个 node 包含：id（唯一，不含[]与换行）、label（中文可读名称）、x、y（画布坐标，新增可留 0 由系统自动排布）、recognition、action。
 3. 常用 recognition：
    - "DirectHit"（直接命中，无需额外参数）
    - "OCR"（需 expected: ["文字1"]，可选 threshold: 0.3）
@@ -1390,20 +1698,20 @@ func runWorkflowAssistAgent(
 当前画布上下文（最新状态）：
 - 可用模板图片：%v
 - 当前工作流 JSON：
-%s`, toolDoc.String(), imageNames, string(graphJSON))
+%s`, actionDoc.String(), toolDoc.String(), imageNames, string(graphJSON))
 
-	messages := make([]aiChatMessage, 0, len(history)+8)
+	messages := make([]aiChatMessage, 0, len(cleanedHistory)+8)
 	messages = append(messages, aiChatMessage{Role: "system", Content: systemPrompt})
 
 	lastUserIdx := -1
-	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role == "user" {
+	for i := len(cleanedHistory) - 1; i >= 0; i-- {
+		if cleanedHistory[i].Role == "user" {
 			lastUserIdx = i
 			break
 		}
 	}
 	hasImg := strings.TrimSpace(imageBase64) != ""
-	for i, item := range history {
+	for i, item := range cleanedHistory {
 		if i == lastUserIdx && hasImg && cfg.Vision {
 			imgURL := strings.TrimSpace(imageBase64)
 			if !strings.HasPrefix(imgURL, "data:image/") {
@@ -1440,7 +1748,6 @@ func runWorkflowAssistAgent(
 		}
 	}
 
-	toolRounds := 0
 	repairAttempted := false
 
 	for {
@@ -1460,13 +1767,12 @@ func runWorkflowAssistAgent(
 			return aiAssistResult{}, err
 		}
 
-		// Check if LLM requested a real-device tool call
-		if !repairAttempted && deviceCtx != nil && deviceCtx.ExecuteTool != nil && toolRounds < maxAssistToolRounds {
+		// Check if LLM requested a tool call (canvas mutation or real-device tool)
+		if !repairAttempted {
 			if prefixText, call, found := parseAssistToolCall(reply); found {
 				if prefixText != "" {
 					replyParts = append(replyParts, prefixText)
 				}
-				toolRounds++
 				messages = append(messages, aiChatMessage{Role: "assistant", Content: reply})
 				if call == nil {
 					messages = append(messages, aiChatMessage{
@@ -1483,7 +1789,35 @@ func runWorkflowAssistAgent(
 				if cb.OnToolCall != nil {
 					cb.OnToolCall(step)
 				}
-				toolOut := deviceCtx.ExecuteTool(ctx, *call)
+
+				var toolOut aiToolOutput
+				if isWorkflowMutationTool(call.Tool) {
+					if readOnlyMode {
+						msg := fmt.Sprintf("当前处于 /%s 只读模式，不允许修改画布，请直接向用户输出文字分析或方案。", action)
+						toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
+					} else {
+						ok, sum, valid, valErr, llmText := applyWorkflowMutation(&currentGraph, *call, images, models)
+						toolOut = aiToolOutput{OK: ok, Summary: sum, TextForLLM: llmText}
+						if ok {
+							graphMutated = true
+							lastMutationSummary = sum
+							if cb.OnWorkflowUpdate != nil {
+								cb.OnWorkflowUpdate(cloneWorkflow(currentGraph), sum, valid, valErr)
+							}
+						}
+					}
+				} else if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
+					if readOnlyMode && call.Tool == "device_action" {
+						msg := fmt.Sprintf("当前处于 /%s 只读模式，禁止操控真机，请仅使用只读采集或输出文字。", action)
+						toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
+					} else {
+						toolOut = deviceCtx.ExecuteTool(ctx, *call)
+					}
+				} else {
+					msg := "当前未关联在线真机，无法调用真机工具：" + call.Tool
+					toolOut = aiToolOutput{OK: false, Summary: "未关联真机", TextForLLM: msg}
+				}
+
 				step.OK = toolOut.OK
 				step.Summary = toolOut.Summary
 				step.ImageBase64 = toolOut.ImageBase64
@@ -1492,7 +1826,6 @@ func runWorkflowAssistAgent(
 					cb.OnToolResult(step)
 				}
 
-				// Feed tool result (plus screenshot if Vision enabled) back as next user turn
 				if toolOut.ImageBase64 != "" && cfg.Vision {
 					messages = append(messages, aiChatMessage{
 						Role: "user",
@@ -1508,9 +1841,19 @@ func runWorkflowAssistAgent(
 			}
 		}
 
+		// Strip stray empty <response></response> wrapper tags emitted by some models
+		reply = strings.ReplaceAll(reply, "<response>", "")
+		reply = strings.ReplaceAll(reply, "</response>", "")
+
 		replyText, summary, wf, brokenWorkflow := parseAssistReply(reply)
 		if replyText != "" && (!repairAttempted || len(replyParts) == 0) {
 			replyParts = append(replyParts, replyText)
+		}
+		if readOnlyMode {
+			outSummary = ""
+			outWorkflow = nil
+			compileErr = nil
+			break
 		}
 		if brokenWorkflow {
 			compileErr = errors.New("模型输出的工作流 JSON 格式不完整，无法解析")
@@ -1538,12 +1881,12 @@ func runWorkflowAssistAgent(
 			break
 		}
 
-		wf.Manifest.ID = graph.Manifest.ID
+		wf.Manifest.ID = currentGraph.Manifest.ID
 		if wf.Manifest.Version == "" {
-			wf.Manifest.Version = graph.Manifest.Version
+			wf.Manifest.Version = currentGraph.Manifest.Version
 		}
 		if wf.Manifest.Name == "" {
-			wf.Manifest.Name = graph.Manifest.Name
+			wf.Manifest.Name = currentGraph.Manifest.Name
 		}
 		_, compileErr = compileWorkflow(*wf, images, models...)
 		outSummary = summary
@@ -1564,6 +1907,13 @@ func runWorkflowAssistAgent(
 			continue
 		}
 		break
+	}
+
+	if outWorkflow == nil && graphMutated {
+		finalWF := cloneWorkflow(currentGraph)
+		_, compileErr = compileWorkflow(finalWF, images, models...)
+		outWorkflow = &finalWF
+		outSummary = lastMutationSummary
 	}
 
 	outReply := strings.TrimSpace(strings.Join(replyParts, "\n\n"))
@@ -1619,6 +1969,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		Stream             bool                  `json:"stream"`
 		DeviceID           string                `json:"deviceId"`
 		AllowDeviceControl bool                  `json:"allowDeviceControl"`
+		Action             string                `json:"action"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "AI 编排请求格式无效")
@@ -1667,8 +2018,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		_, _ = fmt.Fprint(c.Writer, ": open\n\n")
 		c.Writer.Flush()
 
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
-		defer cancel()
+		ctx := c.Request.Context()
 
 		res, err := runWorkflowAssistAgent(
 			ctx,
@@ -1680,6 +2030,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 			input.ImageBase64,
 			deviceCtx,
 			aiAssistCallbacks{
+				Action: input.Action,
 				OnText: func(chunk string) {
 					writeSSEEvent(c.Writer, "delta", gin.H{"text": chunk})
 				},
@@ -1695,6 +2046,14 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 				OnToolResult: func(step aiToolStep) {
 					writeSSEEvent(c.Writer, "tool_result", step)
 				},
+				OnWorkflowUpdate: func(wf Workflow, summary string, valid bool, validationError string) {
+					writeSSEEvent(c.Writer, "workflow_update", gin.H{
+						"workflow":        wf,
+						"summary":         summary,
+						"valid":           valid,
+						"validationError": validationError,
+					})
+				},
 			},
 		)
 		if err != nil {
@@ -1707,10 +2066,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
-	defer cancel()
-
-	res, err := runWorkflowAssistAgent(ctx, cfg, input.Graph, images, models, history, input.ImageBase64, deviceCtx, aiAssistCallbacks{})
+	res, err := runWorkflowAssistAgent(c.Request.Context(), cfg, input.Graph, images, models, history, input.ImageBase64, deviceCtx, aiAssistCallbacks{Action: input.Action})
 	if err != nil {
 		fail(c, 502, err.Error())
 		return

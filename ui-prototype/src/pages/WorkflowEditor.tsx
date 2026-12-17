@@ -1714,9 +1714,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       devices={devices}
       locked={locked}
       onClose={() => setAiAssistOpen(false)}
-      onApply={(updated) => {
-        undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, viewport: draft.viewport });
-        redo.current = [];
+      onApply={(updated, options) => {
+        if (options?.recordUndo !== false) {
+          undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, viewport: draft.viewport });
+          redo.current = [];
+        }
         setDraft((current) => current && ({ ...current, manifest: updated.manifest, nodes: updated.nodes }));
         setSelected((current) => updated.nodes.some((node) => node.id === current) ? current : updated.nodes[0]?.id);
         setSelectedEdge(undefined);

@@ -527,6 +527,127 @@ func TestXMLToolTagInterceptionAndParsing(t *testing.T) {
 	}
 }
 
+func TestAssistActionAndLiveMutations(t *testing.T) {
+	// Slash prefix resolution
+	act, cleaned := resolveAssistAction("", []aiAssistHistoryItem{
+		{Role: "user", Content: "/explore 打开抖音找到签到入口"},
+	})
+	if act != "explore" || cleaned[0].Content != "打开抖音找到签到入口" {
+		t.Fatalf("unexpected resolveAssistAction: act=%q content=%q", act, cleaned[0].Content)
+	}
+
+	// Live upsert_node -> OnWorkflowUpdate -> delete_node
+	baseGraph := Workflow{
+		Manifest: Manifest{
+			ID:      "demo",
+			Name:    "Demo",
+			Version: "1.0.0",
+			Tasks:   []Action{{ID: "main", Name: "主任务", Entry: "start"}},
+		},
+		Nodes: []WorkflowNode{
+			{ID: "start", Label: "开始", X: 100, Y: 150, Recognition: "DirectHit", Action: "DoNothing"},
+		},
+	}
+
+	round := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		w.Header().Set("Content-Type", "text/event-stream")
+		var content string
+		switch round {
+		case 1:
+			content = "先添加一个等待节点。\n```autohub-tool\n{\"tool\":\"upsert_node\",\"afterNodeId\":\"start\",\"node\":{\"id\":\"wait_1s\",\"label\":\"等待1秒\",\"recognition\":\"DirectHit\",\"action\":\"Sleep\",\"duration\":1000}}\n```"
+		case 2:
+			content = "再把临时节点删掉试试。\n```autohub-tool\n{\"tool\":\"delete_node\",\"nodeId\":\"wait_1s\"}\n```"
+		default:
+			content = "演示完成。"
+		}
+		line, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{"delta": map[string]any{"content": content}}},
+		})
+		_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	var updates []Workflow
+	cfg := AIConfig{BaseURL: ts.URL + "/v1", Model: "mock-live"}
+	res, err := runWorkflowAssistAgent(
+		context.Background(),
+		cfg,
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{{Role: "user", Content: "帮我边试边建节点"}},
+		"",
+		nil,
+		aiAssistCallbacks{
+			Action: "explore",
+			OnText: func(string) {},
+			OnWorkflowUpdate: func(wf Workflow, summary string, valid bool, validationError string) {
+				updates = append(updates, wf)
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("runWorkflowAssistAgent failed: %v", err)
+	}
+	if len(updates) != 2 {
+		t.Fatalf("expected 2 live workflow updates, got %d", len(updates))
+	}
+	if len(updates[0].Nodes) != 2 || updates[0].Nodes[0].Next != "wait_1s" || updates[0].Nodes[1].X != 360 || updates[0].Nodes[1].Y != 150 {
+		t.Fatalf("unexpected first live update: %#v", updates[0].Nodes)
+	}
+	if len(updates[1].Nodes) != 1 || updates[1].Nodes[0].Next != "" {
+		t.Fatalf("expected dangling next cleaned on delete_node, got %#v", updates[1].Nodes)
+	}
+	if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 1 {
+		t.Fatalf("unexpected final result: %#v", res)
+	}
+
+	// /plan read-only mode must block upsert_node
+	planRound := 0
+	planServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		planRound++
+		w.Header().Set("Content-Type", "text/event-stream")
+		content := "先给出文字规划。"
+		if planRound == 1 {
+			content = "```autohub-tool\n{\"tool\":\"upsert_node\",\"node\":{\"id\":\"x\",\"label\":\"X\"}}\n```"
+		}
+		line, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{"delta": map[string]any{"content": content}}},
+		})
+		_, _ = w.Write([]byte("data: " + string(line) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer planServer.Close()
+
+	planUpdates := 0
+	planRes, err := runWorkflowAssistAgent(
+		context.Background(),
+		AIConfig{BaseURL: planServer.URL + "/v1", Model: "mock-plan"},
+		baseGraph,
+		nil,
+		nil,
+		[]aiAssistHistoryItem{{Role: "user", Content: "/plan 设计一个签到流程"}},
+		"",
+		nil,
+		aiAssistCallbacks{
+			OnText: func(string) {},
+			OnWorkflowUpdate: func(wf Workflow, summary string, valid bool, validationError string) {
+				planUpdates++
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("plan run failed: %v", err)
+	}
+	if planUpdates != 0 || planRes.Workflow != nil {
+		t.Fatalf("expected no workflow mutation in /plan mode, updates=%d wf=%#v", planUpdates, planRes.Workflow)
+	}
+}
+
+
 
 
 
