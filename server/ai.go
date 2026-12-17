@@ -1247,10 +1247,12 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 				Type: "function",
 				Function: aiToolFunctionSchema{
 					Name:        "capture_widgets",
-					Description: "抓取真机当前截图、分辨率和关键无障碍控件树（含 resourceId / text / description / packageName / bounds / center）。优先用它获取精准的 AndroidWidget 选择器。",
+					Description: "抓取真机当前截图、分辨率和关键无障碍控件树（优先返回带 text/description 的可见控件与 WebView 映射节点，最多 300 个；也可传 keyword 在全量控件树中精准搜索）。",
 					Parameters: map[string]any{
-						"type":       "object",
-						"properties": map[string]any{},
+						"type": "object",
+						"properties": map[string]any{
+							"keyword": map[string]any{"type": "string", "description": "可选：按 text / description / resourceId / className 过滤全量控件树"},
+						},
 					},
 				},
 			},
@@ -1782,7 +1784,8 @@ func applyWorkflowMutation(
 	return true, fmt.Sprintf("%s（共 %d 个节点，校验通过）", summary, len(graph.Nodes)), true, "", textForLLM
 }
 
-func formatWidgetSnapshotForLLM(data *widgetSnapshotData) (summary string, text string) {
+func formatWidgetSnapshotForLLM(data *widgetSnapshotData, keyword string) (summary string, text string) {
+	const maxWidgetsForLLM = 300
 	type compactWidget struct {
 		PackageName string `json:"packageName,omitempty"`
 		ResourceID  string `json:"resourceId,omitempty"`
@@ -1793,49 +1796,85 @@ func formatWidgetSnapshotForLLM(data *widgetSnapshotData) (summary string, text 
 		Bounds      []int  `json:"bounds"`
 		Center      [2]int `json:"center"`
 	}
-	items := make([]compactWidget, 0, 80)
+	kw := strings.ToLower(strings.TrimSpace(keyword))
+	var tier1, tier2, tier3 []compactWidget
+	totalInformative := 0
 	for _, w := range data.Widgets {
 		if len(w.Bounds) != 4 {
 			continue
 		}
-		hasInfo := strings.TrimSpace(w.Text) != "" ||
-			strings.TrimSpace(w.Description) != "" ||
-			strings.TrimSpace(w.ResourceID) != "" ||
-			w.Clickable == "true"
-		if !hasInfo {
+		hasText := strings.TrimSpace(w.Text) != "" || strings.TrimSpace(w.Description) != ""
+		hasID := strings.TrimSpace(w.ResourceID) != ""
+		clickable := w.Clickable == "true"
+		if !hasText && !hasID && !clickable {
 			continue
 		}
+		if kw != "" {
+			if !strings.Contains(strings.ToLower(w.Text), kw) &&
+				!strings.Contains(strings.ToLower(w.Description), kw) &&
+				!strings.Contains(strings.ToLower(w.ResourceID), kw) &&
+				!strings.Contains(strings.ToLower(w.Class), kw) {
+				continue
+			}
+		}
+		totalInformative++
 		cx := (w.Bounds[0] + w.Bounds[2]) / 2
 		cy := (w.Bounds[1] + w.Bounds[3]) / 2
-		items = append(items, compactWidget{
+		item := compactWidget{
 			PackageName: w.Package,
 			ResourceID:  w.ResourceID,
 			Text:        w.Text,
 			Description: w.Description,
 			ClassName:   w.Class,
-			Clickable:   w.Clickable == "true",
+			Clickable:   clickable,
 			Bounds:      w.Bounds,
 			Center:      [2]int{cx, cy},
-		})
-		if len(items) >= 80 {
+		}
+		switch {
+		case hasText:
+			tier1 = append(tier1, item)
+		case hasID && clickable:
+			tier2 = append(tier2, item)
+		default:
+			tier3 = append(tier3, item)
+		}
+	}
+	items := make([]compactWidget, 0, min(totalInformative, maxWidgetsForLLM))
+	for _, bucket := range [][]compactWidget{tier1, tier2, tier3} {
+		for _, it := range bucket {
+			if len(items) >= maxWidgetsForLLM {
+				break
+			}
+			items = append(items, it)
+		}
+		if len(items) >= maxWidgetsForLLM {
 			break
 		}
 	}
 	encoded, _ := json.Marshal(items)
-	summary = fmt.Sprintf("分辨率 %dx%d，提取到 %d 个关键控件（总计 %d）", data.Width, data.Height, len(items), len(data.Widgets))
-	text = fmt.Sprintf("真机控件树快照结果：\n- 屏幕分辨率：%dx%d（旋转=%d）\n- 关键控件列表（共 %d 个）：\n%s",
-		data.Width, data.Height, data.Rotation, len(items), string(encoded))
+	if kw != "" {
+		summary = fmt.Sprintf("分辨率 %dx%d，关键词「%s」匹配到 %d 个控件（总计 %d）", data.Width, data.Height, strings.TrimSpace(keyword), len(items), len(data.Widgets))
+	} else {
+		summary = fmt.Sprintf("分辨率 %dx%d，提取到 %d 个关键控件（总计 %d）", data.Width, data.Height, len(items), len(data.Widgets))
+	}
+	truncNote := ""
+	if totalInformative > len(items) {
+		truncNote = fmt.Sprintf("\n（已按有文字/描述优先保留前 %d 个，另有 %d 个次要容器未展开；如需检索特定元素可传 keyword 参数）", len(items), totalInformative-len(items))
+	}
+	text = fmt.Sprintf("真机控件树快照结果：\n- 屏幕分辨率：%dx%d（旋转=%d）\n- 关键控件列表（共 %d 个）：%s\n%s",
+		data.Width, data.Height, data.Rotation, len(items), truncNote, string(encoded))
 	return summary, text
 }
 
 func formatOcrSnapshotForLLM(data *ocrSnapshotData) (summary string, text string) {
+	const maxOCRForLLM = 200
 	type compactOCR struct {
 		Text   string  `json:"text"`
 		Score  float64 `json:"score"`
 		Bounds []int   `json:"bounds"`
 		Center [2]int  `json:"center"`
 	}
-	items := make([]compactOCR, 0, 80)
+	items := make([]compactOCR, 0, min(len(data.Items), maxOCRForLLM))
 	for _, it := range data.Items {
 		if len(it.Bounds) != 4 || strings.TrimSpace(it.Text) == "" {
 			continue
@@ -1846,7 +1885,7 @@ func formatOcrSnapshotForLLM(data *ocrSnapshotData) (summary string, text string
 			Bounds: it.Bounds,
 			Center: [2]int{(it.Bounds[0] + it.Bounds[2]) / 2, (it.Bounds[1] + it.Bounds[3]) / 2},
 		})
-		if len(items) >= 80 {
+		if len(items) >= maxOCRForLLM {
 			break
 		}
 	}
@@ -1865,7 +1904,7 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, onSc
 			if err != nil {
 				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "工具执行失败：" + err.Error()}
 			}
-			summary, text := formatWidgetSnapshotForLLM(data)
+			summary, text := formatWidgetSnapshotForLLM(data, call.Keyword)
 			imgB64 := ""
 			if len(data.Image) > 0 {
 				if onScreenshot != nil {
