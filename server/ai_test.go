@@ -1352,6 +1352,71 @@ func TestReadOnlyPermissionAndSessionSanitize(t *testing.T) {
 	}
 }
 
+func TestEvaluateRecognitionTools(t *testing.T) {
+	wData := &widgetSnapshotData{
+		Width:  1080,
+		Height: 2400,
+		Widgets: []widgetCandidate{
+			{WidgetSelector: WidgetSelector{ResourceID: "com.demo:id/btn", Text: "立即签到"}, Bounds: []int{100, 200, 300, 280}, Clickable: "true"},
+			{WidgetSelector: WidgetSelector{ResourceID: "com.demo:id/btn", Text: "每日分享"}, Bounds: []int{100, 500, 300, 580}, Clickable: "true"},
+		},
+	}
+
+	// 1. Multi-hit with default unique strategy -> OK=false with clear conflict warning.
+	multi := evaluateWidgetRecognition(WorkflowNode{
+		Recognition:        "AndroidWidget",
+		RecognitionOptions: RecognitionOptions{WidgetSelector: &WidgetSelector{ResourceID: "com.demo:id/btn"}},
+	}, wData)
+	if multi.OK || !strings.Contains(multi.Summary, "多命中冲突") {
+		t.Fatalf("expected multi-hit conflict, got OK=%v summary=%q", multi.OK, multi.Summary)
+	}
+
+	// 2. Narrowed with textMode=contains -> unique hit!
+	unique := evaluateWidgetRecognition(WorkflowNode{
+		Recognition:        "AndroidWidget",
+		RecognitionOptions: RecognitionOptions{WidgetSelector: &WidgetSelector{ResourceID: "com.demo:id/btn", Text: "签到", TextMode: "contains"}},
+	}, wData)
+	if !unique.OK || !strings.Contains(unique.Summary, "(200, 240)") {
+		t.Fatalf("expected unique hit at (200,240), got OK=%v summary=%q", unique.OK, unique.Summary)
+	}
+
+	// 3. OCR threshold & ROI diagnostics.
+	oData := &ocrSnapshotData{
+		Width:  1080,
+		Height: 2400,
+		Items: []ocrCandidate{
+			{Text: "立即分享领积分", Score: 0.92, Bounds: []int{100, 1200, 500, 1280}},
+			{Text: "去完成", Score: 0.45, Bounds: []int{700, 1200, 900, 1280}},
+		},
+	}
+	highThresh := 0.8
+	ocrLow := evaluateOCRRecognition(WorkflowNode{
+		Recognition:        "OCR",
+		Threshold:          &highThresh,
+		RecognitionOptions: RecognitionOptions{Expected: []any{"去完成"}},
+	}, oData)
+	if ocrLow.OK || !strings.Contains(ocrLow.Summary, "置信度") {
+		t.Fatalf("expected below-threshold diagnostic, got OK=%v summary=%q", ocrLow.OK, ocrLow.Summary)
+	}
+
+	ocrOutROI := evaluateOCRRecognition(WorkflowNode{
+		Recognition:        "OCR",
+		RecognitionOptions: RecognitionOptions{Expected: []any{"立即分享"}, ROI: []int{0, 0, 1080, 600}},
+	}, oData)
+	if ocrOutROI.OK || !strings.Contains(ocrOutROI.Summary, "ROI") {
+		t.Fatalf("expected outside-ROI diagnostic, got OK=%v summary=%q", ocrOutROI.OK, ocrOutROI.Summary)
+	}
+
+	ocrHit := evaluateOCRRecognition(WorkflowNode{
+		Recognition:        "OCR",
+		RecognitionOptions: RecognitionOptions{Expected: []any{"分享.*积分"}, Regex: true, ROI: []int{0, 1000, 1080, 500}},
+	}, oData)
+	if !ocrHit.OK || !strings.Contains(ocrHit.Summary, "立即分享领积分") {
+		t.Fatalf("expected regex OCR hit, got OK=%v summary=%q", ocrHit.OK, ocrHit.Summary)
+	}
+}
+
+
 
 
 

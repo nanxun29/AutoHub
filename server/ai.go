@@ -17,6 +17,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1069,9 +1070,10 @@ type aiToolCall struct {
 	Width       int                    `json:"width,omitempty"`
 	Height      int                    `json:"height,omitempty"`
 	Overwrite   *bool                  `json:"overwrite,omitempty"`
+	Fresh       *bool                  `json:"fresh,omitempty"`
 }
 
-func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool) []aiToolDefinition {
+func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool, hasTestRecognition bool) []aiToolDefinition {
 	tools := []aiToolDefinition{
 		{
 			Type: "function",
@@ -1305,6 +1307,26 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 				},
 			})
 		}
+		if hasTestRecognition {
+			tools = append(tools, aiToolDefinition{
+				Type: "function",
+				Function: aiToolFunctionSchema{
+					Name:        "test_recognition",
+					Description: "纯只读测试某个节点或自定义识别规则（AndroidWidget / OCR）在当前真机画面上的精确匹配结果（包含命中数、坐标、置信度、ROI 过滤与多命中唯一性检查），不会触发点击或修改画布。",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"nodeId": map[string]any{"type": "string", "description": "要测试的当前画布已有节点 id（与 node 二选一）"},
+							"node": map[string]any{
+								"type":        "object",
+								"description": "可选：直接传入临时节点识别配置进行预测试（需含 recognition 及 widgetSelector / expected / threshold / regex / exact / roi / inverse）",
+							},
+							"fresh": map[string]any{"type": "boolean", "description": "是否重新抓取当前真机画面（默认 true；同一页面连续测多个规则可传 false 复用缓存快照以加速）"},
+						},
+					},
+				},
+			})
+		}
 		if !readOnlyMode && hasCropTemplate {
 			tools = append(tools, aiToolDefinition{
 				Type: "function",
@@ -1391,6 +1413,7 @@ type aiAssistCallbacks struct {
 	FetchRecentRuns   func(ctx context.Context, limit int) aiToolOutput
 	RunDraftDebug     func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput
 	CropTemplateImage func(ctx context.Context, name string, x, y, width, height int, overwrite bool) (WorkflowImage, aiToolOutput)
+	TestRecognition   func(ctx context.Context, node WorkflowNode, fresh bool) aiToolOutput
 }
 
 type aiAssistDeviceContext struct {
@@ -1449,6 +1472,14 @@ func describeToolCall(call aiToolCall) string {
 		return "校验当前工作流草稿"
 	case "get_recent_runs":
 		return "读取最近执行记录与日志"
+	case "test_recognition":
+		if strings.TrimSpace(call.NodeID) != "" {
+			return fmt.Sprintf("测试节点「%s」识别命中", strings.TrimSpace(call.NodeID))
+		}
+		if call.Node != nil && strings.TrimSpace(call.Node.Recognition) != "" {
+			return fmt.Sprintf("测试 %s 识别规则", strings.TrimSpace(call.Node.Recognition))
+		}
+		return "测试真机识别命中"
 	case "run_draft_debug":
 		if strings.TrimSpace(call.DebugNode) != "" {
 			return fmt.Sprintf("真机调试节点「%s」", strings.TrimSpace(call.DebugNode))
@@ -2209,7 +2240,7 @@ func runWorkflowAssistAgent(
 		}
 	}
 
-	tools := buildAssistTools(readOnlyMode, deviceCtx, cb.FetchRecentRuns != nil, cb.RunDraftDebug != nil, cb.CropTemplateImage != nil)
+	tools := buildAssistTools(readOnlyMode, deviceCtx, cb.FetchRecentRuns != nil, cb.RunDraftDebug != nil, cb.CropTemplateImage != nil, cb.TestRecognition != nil)
 
 	systemPrompt := fmt.Sprintf(`你是 AutoHub 可视化工作流编排助手，以多轮对话的方式协助用户分析、讨论和修改 Android 自动化流程。
 
@@ -2217,7 +2248,7 @@ func runWorkflowAssistAgent(
 1. 所有真机操作与画布编辑都必须通过原生工具（Function Calling）调用，**严禁**在回复正文中输出 `+"`"+`autohub-tool`+"`"+`、`+"`"+`autohub-workflow`+"`"+` 或伪造工具调用标签。
 2. 纯对话、提问、分析或 /plan、/inspect 模式时，直接用清晰、结构化的中文 **Markdown** 回复。
 3. 修改流程时，优先调用增量画布工具（`+"`"+`upsert_node`+"`"+` / `+"`"+`connect_nodes`+"`"+` / `+"`"+`delete_node`+"`"+`）逐个实时写入并校验；如需大规模重构或一次性替换整份工作流，可调用 `+"`"+`replace_workflow`+"`"+`。
-4. 当遇到需求歧义、设计方案二选一，或真机出现登录/验证码/多入口需要用户确认时，可调用 `+"`"+`ask_user`+"`"+` 向用户展示交互式选项卡片并等待回复；排查报错时可先调用 `+"`"+`get_recent_runs`+"`"+` 查看最近执行日志与失败截图；若无文字/控件可定位，可用 `+"`"+`crop_template_image`+"`"+` 从真机截图裁剪模板图供 `+"`"+`TemplateMatch`+"`"+` 使用；写完流程后如已开启真机操控，可用 `+"`"+`run_draft_debug`+"`"+` 在真机上直接试跑验证并闭环修复。%s%s
+4. 当遇到需求歧义、设计方案二选一，或真机出现登录/验证码/多入口需要用户确认时，可调用 `+"`"+`ask_user`+"`"+` 向用户展示交互式选项卡片并等待回复；排查报错时可先调用 `+"`"+`get_recent_runs`+"`"+` 查看最近执行日志与失败截图；要验证某个 `+"`"+`AndroidWidget`+"`"+` 或 `+"`"+`OCR`+"`"+` 识别规则能否唯一命中（不触发点击），优先调用 `+"`"+`test_recognition`+"`"+`；若无文字/控件可定位，可用 `+"`"+`crop_template_image`+"`"+` 从真机截图裁剪模板图供 `+"`"+`TemplateMatch`+"`"+` 使用；写完流程后如已开启真机操控，可用 `+"`"+`run_draft_debug`+"`"+` 在真机上直接试跑验证并闭环修复。%s%s
 
 生成节点与 workflow 时必须严格遵守以下 AutoHub 规范：
 1. workflow.manifest.id 必须保持原值，workflow.manifest.tasks 至少包含一个 {id,name,entry} 且 entry 必须是 nodes 中存在的节点 id。
@@ -2486,6 +2517,37 @@ func runWorkflowAssistAgent(
 					toolOut = cb.FetchRecentRuns(ctx, call.Limit)
 				} else {
 					toolOut = aiToolOutput{OK: false, Summary: "暂不可用", TextForLLM: "当前环境不支持读取运行记录。"}
+				}
+			} else if call.Tool == "test_recognition" {
+				if cb.TestRecognition == nil {
+					toolOut = aiToolOutput{OK: false, Summary: "未关联真机", TextForLLM: "当前未关联在线真机，无法测试识别规则。"}
+				} else {
+					var target WorkflowNode
+					found := false
+					if call.Node != nil && strings.TrimSpace(call.Node.Recognition) != "" {
+						target = *call.Node
+						found = true
+					} else if nid := strings.TrimSpace(call.NodeID); nid != "" {
+						for _, n := range currentGraph.Nodes {
+							if n.ID == nid {
+								target = n
+								found = true
+								break
+							}
+						}
+						if !found {
+							toolOut = aiToolOutput{OK: false, Summary: "节点不存在", TextForLLM: fmt.Sprintf("当前画布中找不到节点 id=%q。", nid)}
+						}
+					} else {
+						toolOut = aiToolOutput{OK: false, Summary: "缺少参数", TextForLLM: "请传入 nodeId（当前画布节点 ID）或 node（临时识别配置）。"}
+					}
+					if found {
+						fresh := true
+						if call.Fresh != nil {
+							fresh = *call.Fresh
+						}
+						toolOut = cb.TestRecognition(ctx, target, fresh)
+					}
 				}
 			} else if call.Tool == "run_draft_debug" {
 				if readOnlyMode {
@@ -2984,6 +3046,396 @@ func (s *server) makeTemplateImageCropper(pluginID, deviceID string, getLastScre
 	}
 }
 
+func boundsInROI(bounds []int, roi []int) bool {
+	if len(roi) != 4 || (roi[2] <= 0 && roi[3] <= 0) {
+		return true
+	}
+	if len(bounds) != 4 {
+		return false
+	}
+	cx := (bounds[0] + bounds[2]) / 2
+	cy := (bounds[1] + bounds[3]) / 2
+	return cx >= roi[0] && cx <= roi[0]+roi[2] && cy >= roi[1] && cy <= roi[1]+roi[3]
+}
+
+func evaluateWidgetRecognition(node WorkflowNode, data *widgetSnapshotData) aiToolOutput {
+	sel := node.WidgetSelector
+	if sel == nil || !sel.identifiesWidget() {
+		return aiToolOutput{
+			OK:         false,
+			Summary:    "widgetSelector 未配置",
+			TextForLLM: "该 AndroidWidget 节点缺少有效的 widgetSelector（至少需配置 resourceId、text、description、xpath 或 packageName+className）。",
+		}
+	}
+	var textRe *regexp.Regexp
+	textMode := strings.ToLower(strings.TrimSpace(sel.TextMode))
+	if sel.Text != "" && textMode == "regex" {
+		re, err := regexp.Compile(sel.Text)
+		if err != nil {
+			return aiToolOutput{OK: false, Summary: "正则无效", TextForLLM: "widgetSelector.text 正则语法无效：" + err.Error()}
+		}
+		textRe = re
+	}
+
+	type matchedWidget struct {
+		ResourceID  string `json:"resourceId,omitempty"`
+		Text        string `json:"text,omitempty"`
+		Description string `json:"description,omitempty"`
+		ClassName   string `json:"className,omitempty"`
+		PackageName string `json:"packageName,omitempty"`
+		Clickable   bool   `json:"clickable"`
+		Bounds      []int  `json:"bounds"`
+		Center      [2]int `json:"center"`
+	}
+	matched := make([]matchedWidget, 0, 8)
+	for _, w := range data.Widgets {
+		if len(w.Bounds) != 4 || !boundsInROI(w.Bounds, node.ROI) {
+			continue
+		}
+		if sel.ResourceID != "" && w.ResourceID != sel.ResourceID {
+			continue
+		}
+		if sel.Description != "" && w.Description != sel.Description {
+			continue
+		}
+		if sel.Package != "" && w.Package != sel.Package {
+			continue
+		}
+		if sel.Class != "" && w.Class != sel.Class {
+			continue
+		}
+		if sel.Text != "" {
+			ok := false
+			switch textMode {
+			case "contains":
+				ok = strings.Contains(w.Text, sel.Text)
+			case "prefix":
+				ok = strings.HasPrefix(w.Text, sel.Text)
+			case "suffix":
+				ok = strings.HasSuffix(w.Text, sel.Text)
+			case "regex":
+				ok = textRe != nil && textRe.MatchString(w.Text)
+			default:
+				ok = w.Text == sel.Text
+			}
+			if !ok {
+				continue
+			}
+		}
+		matched = append(matched, matchedWidget{
+			ResourceID:  w.ResourceID,
+			Text:        w.Text,
+			Description: w.Description,
+			ClassName:   w.Class,
+			PackageName: w.Package,
+			Clickable:   w.Clickable == "true",
+			Bounds:      w.Bounds,
+			Center:      [2]int{(w.Bounds[0] + w.Bounds[2]) / 2, (w.Bounds[1] + w.Bounds[3]) / 2},
+		})
+	}
+
+	strategy := strings.ToLower(strings.TrimSpace(sel.Strategy))
+	rawHit := false
+	var chosen *matchedWidget
+	reason := ""
+	switch strategy {
+	case "", "unique":
+		if len(matched) == 1 {
+			rawHit = true
+			chosen = &matched[0]
+		} else if len(matched) == 0 {
+			reason = "未找到匹配控件"
+		} else {
+			reason = fmt.Sprintf("匹配到 %d 个控件，默认唯一策略（unique）将判定失败！请补充 resourceId/text/roi 缩小范围，或设置 strategy（first/last/index/all）", len(matched))
+		}
+	case "first":
+		if len(matched) > 0 {
+			rawHit = true
+			chosen = &matched[0]
+		} else {
+			reason = "未找到匹配控件"
+		}
+	case "last":
+		if len(matched) > 0 {
+			rawHit = true
+			chosen = &matched[len(matched)-1]
+		} else {
+			reason = "未找到匹配控件"
+		}
+	case "index":
+		if sel.Index >= 0 && sel.Index < len(matched) {
+			rawHit = true
+			chosen = &matched[sel.Index]
+		} else {
+			reason = fmt.Sprintf("共匹配到 %d 个控件，但 index=%d 越界", len(matched), sel.Index)
+		}
+	case "all":
+		if len(matched) > 0 {
+			rawHit = true
+			chosen = &matched[0]
+		} else {
+			reason = "未找到匹配控件"
+		}
+	default:
+		if len(matched) > 0 {
+			rawHit = true
+			chosen = &matched[0]
+		} else {
+			reason = "未找到匹配控件"
+		}
+	}
+
+	finalHit := rawHit
+	if node.Inverse {
+		finalHit = !rawHit
+	}
+
+	preview := matched
+	if len(preview) > 10 {
+		preview = preview[:10]
+	}
+	encodedMatches, _ := json.Marshal(preview)
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "AndroidWidget 识别测试结果（分辨率 %dx%d，共扫描 %d 个控件）：\n", data.Width, data.Height, len(data.Widgets))
+	fmt.Fprintf(&buf, "- 最终判定：%s（原始匹配 %d 个", map[bool]string{true: "命中", false: "未命中"}[finalHit], len(matched))
+	if node.Inverse {
+		buf.WriteString("，已启用 inverse 取反")
+	}
+	buf.WriteString("）\n")
+	if reason != "" {
+		fmt.Fprintf(&buf, "- 说明：%s\n", reason)
+	}
+	if strings.TrimSpace(sel.XPath) != "" {
+		buf.WriteString("- 提示：该选择器包含 xpath，本测试仅校验其余属性与 ROI；xpath 需通过 run_draft_debug 在设备端验证。\n")
+	}
+	if chosen != nil {
+		fmt.Fprintf(&buf, "- 选中目标中心坐标：(%d, %d)，bounds=%v\n", chosen.Center[0], chosen.Center[1], chosen.Bounds)
+	}
+	if len(preview) > 0 {
+		fmt.Fprintf(&buf, "- 匹配列表（展示前 %d 个）：\n%s\n", len(preview), string(encodedMatches))
+	}
+
+	summary := "未命中（0 个匹配）"
+	if finalHit && chosen != nil {
+		summary = fmt.Sprintf("命中 %d 个控件，中心 (%d, %d)", len(matched), chosen.Center[0], chosen.Center[1])
+	} else if finalHit {
+		summary = "命中（inverse 取反生效）"
+	} else if len(matched) > 1 {
+		summary = fmt.Sprintf("多命中冲突（%d 个，唯一策略会失败）", len(matched))
+	}
+	imgB64 := ""
+	if len(data.Image) > 0 {
+		imgB64 = base64.StdEncoding.EncodeToString(data.Image)
+	}
+	return aiToolOutput{
+		OK:          finalHit,
+		Summary:     summary,
+		TextForLLM:  buf.String(),
+		ImageBase64: imgB64,
+	}
+}
+
+func evaluateOCRRecognition(node WorkflowNode, data *ocrSnapshotData) aiToolOutput {
+	expected := make([]string, 0, len(node.Expected))
+	for _, raw := range node.Expected {
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			expected = append(expected, s)
+		}
+	}
+	if len(expected) == 0 {
+		return aiToolOutput{
+			OK:         false,
+			Summary:    "expected 为空",
+			TextForLLM: "该 OCR 节点未配置 expected 期望文字列表。",
+		}
+	}
+	threshold := 0.3
+	if node.Threshold != nil && *node.Threshold > 0 {
+		threshold = *node.Threshold
+	}
+	var regexes []*regexp.Regexp
+	if node.Regex {
+		for _, pat := range expected {
+			re, err := regexp.Compile(pat)
+			if err != nil {
+				return aiToolOutput{OK: false, Summary: "正则无效", TextForLLM: fmt.Sprintf("OCR 正则 %q 语法无效：%v", pat, err)}
+			}
+			regexes = append(regexes, re)
+		}
+	}
+
+	type matchedOCR struct {
+		Text   string  `json:"text"`
+		Score  float64 `json:"score"`
+		Bounds []int   `json:"bounds"`
+		Center [2]int  `json:"center"`
+	}
+	matched := make([]matchedOCR, 0, 8)
+	belowThresh := make([]matchedOCR, 0, 4)
+	outsideROI := make([]matchedOCR, 0, 4)
+
+	matchesText := func(text string) bool {
+		if node.Regex {
+			for _, re := range regexes {
+				if re.MatchString(text) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, exp := range expected {
+			if node.Exact {
+				if text == exp {
+					return true
+				}
+			} else {
+				if strings.Contains(text, exp) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	for _, it := range data.Items {
+		if len(it.Bounds) != 4 || strings.TrimSpace(it.Text) == "" {
+			continue
+		}
+		if !matchesText(it.Text) {
+			continue
+		}
+		entry := matchedOCR{
+			Text:   it.Text,
+			Score:  math.Round(it.Score*100) / 100,
+			Bounds: it.Bounds,
+			Center: [2]int{(it.Bounds[0] + it.Bounds[2]) / 2, (it.Bounds[1] + it.Bounds[3]) / 2},
+		}
+		if !boundsInROI(it.Bounds, node.ROI) {
+			outsideROI = append(outsideROI, entry)
+			continue
+		}
+		if it.Score < threshold {
+			belowThresh = append(belowThresh, entry)
+			continue
+		}
+		matched = append(matched, entry)
+	}
+
+	rawHit := len(matched) > 0
+	finalHit := rawHit
+	if node.Inverse {
+		finalHit = !rawHit
+	}
+
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "OCR 识别测试结果（分辨率 %dx%d，共识别 %d 条文字，阈值=%.2f）：\n", data.Width, data.Height, len(data.Items), threshold)
+	fmt.Fprintf(&buf, "- 最终判定：%s（命中 %d 条", map[bool]string{true: "命中", false: "未命中"}[finalHit], len(matched))
+	if node.Inverse {
+		buf.WriteString("，已启用 inverse 取反")
+	}
+	buf.WriteString("）\n")
+	if len(matched) > 0 {
+		enc, _ := json.Marshal(matched)
+		fmt.Fprintf(&buf, "- 命中项：%s\n", string(enc))
+	}
+	if len(belowThresh) > 0 {
+		enc, _ := json.Marshal(belowThresh)
+		fmt.Fprintf(&buf, "- 文字匹配但置信度低于阈值 %.2f：%s\n", threshold, string(enc))
+	}
+	if len(outsideROI) > 0 {
+		enc, _ := json.Marshal(outsideROI)
+		fmt.Fprintf(&buf, "- 文字匹配但超出 ROI %v：%s\n", node.ROI, string(enc))
+	}
+	if len(matched) == 0 && len(belowThresh) == 0 && len(outsideROI) == 0 {
+		// Provide sample OCR texts on screen so the LLM can adjust expected wording.
+		sample := make([]string, 0, 20)
+		for _, it := range data.Items {
+			if strings.TrimSpace(it.Text) != "" {
+				sample = append(sample, fmt.Sprintf("%q(%.2f)", it.Text, it.Score))
+				if len(sample) >= 20 {
+					break
+				}
+			}
+		}
+		fmt.Fprintf(&buf, "- 当前画面部分 OCR 文字参考：%s\n", strings.Join(sample, ", "))
+	}
+
+	summary := "OCR 未命中"
+	if finalHit && len(matched) > 0 {
+		summary = fmt.Sprintf("OCR 命中「%s」(%.2f, 中心 %d,%d)", matched[0].Text, matched[0].Score, matched[0].Center[0], matched[0].Center[1])
+	} else if finalHit {
+		summary = "OCR 命中（inverse 取反生效）"
+	} else if len(belowThresh) > 0 {
+		summary = fmt.Sprintf("OCR 未命中（置信度 %.2f < %.2f）", belowThresh[0].Score, threshold)
+	} else if len(outsideROI) > 0 {
+		summary = "OCR 未命中（目标在 ROI 之外）"
+	}
+	imgB64 := ""
+	if len(data.Image) > 0 {
+		imgB64 = base64.StdEncoding.EncodeToString(data.Image)
+	}
+	return aiToolOutput{
+		OK:          finalHit,
+		Summary:     summary,
+		TextForLLM:  buf.String(),
+		ImageBase64: imgB64,
+	}
+}
+
+func (s *server) makeRecognitionTester(deviceID string, onScreenshot func([]byte)) func(ctx context.Context, node WorkflowNode, fresh bool) aiToolOutput {
+	var mu sync.Mutex
+	var cachedWidgets *widgetSnapshotData
+	var cachedOCR *ocrSnapshotData
+	return func(ctx context.Context, node WorkflowNode, fresh bool) aiToolOutput {
+		switch node.Recognition {
+		case "DirectHit":
+			return aiToolOutput{OK: true, Summary: "DirectHit 始终命中", TextForLLM: "DirectHit 无需识别画面，始终命中。"}
+		case "AndroidWidget":
+			mu.Lock()
+			data := cachedWidgets
+			mu.Unlock()
+			if fresh || data == nil {
+				captured, err := s.captureWidgetSnapshotSync(ctx, deviceID)
+				if err != nil {
+					return aiToolOutput{OK: false, Summary: "抓取控件失败", TextForLLM: "抓取真机控件树失败：" + err.Error()}
+				}
+				if len(captured.Image) > 0 && onScreenshot != nil {
+					onScreenshot(captured.Image)
+				}
+				mu.Lock()
+				cachedWidgets = captured
+				mu.Unlock()
+				data = captured
+			}
+			return evaluateWidgetRecognition(node, data)
+		case "OCR":
+			mu.Lock()
+			data := cachedOCR
+			mu.Unlock()
+			if fresh || data == nil {
+				captured, err := s.captureOcrSnapshotSync(ctx, deviceID)
+				if err != nil {
+					return aiToolOutput{OK: false, Summary: "抓取 OCR 失败", TextForLLM: "抓取真机 OCR 快照失败：" + err.Error()}
+				}
+				if len(captured.Image) > 0 && onScreenshot != nil {
+					onScreenshot(captured.Image)
+				}
+				mu.Lock()
+				cachedOCR = captured
+				mu.Unlock()
+				data = captured
+			}
+			return evaluateOCRRecognition(node, data)
+		default:
+			return aiToolOutput{
+				OK:         false,
+				Summary:    "不支持直接只读测试 " + node.Recognition,
+				TextForLLM: fmt.Sprintf("test_recognition 目前直接支持 AndroidWidget 和 OCR 的只读精确匹配；对于 %s，建议通过 run_draft_debug(debugNode) 在真机引擎中验证。", node.Recognition),
+			}
+		}
+	}
+}
+
 func writeSSEEvent(w gin.ResponseWriter, event string, payload any) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -3059,6 +3511,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	var deviceCtx *aiAssistDeviceContext
 	var runDraftDebug func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput
 	var cropTemplateImage func(ctx context.Context, name string, x, y, width, height int, overwrite bool) (WorkflowImage, aiToolOutput)
+	var testRecognition func(ctx context.Context, node WorkflowNode, fresh bool) aiToolOutput
 	if deviceID != "" {
 		var dev Device
 		if err := s.db.WithContext(c.Request.Context()).First(&dev, "id = ? AND revoked = false", deviceID).Error; err == nil && available(dev) {
@@ -3069,6 +3522,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 				SupportsControl: s.remoteActions.supports(dev.ID),
 				ExecuteTool:     s.makeDeviceToolExecutor(dev.ID, allowControl, setLastShot),
 			}
+			testRecognition = s.makeRecognitionTester(dev.ID, setLastShot)
 			if !input.ReadOnly && !isUnsaved {
 				cropTemplateImage = s.makeTemplateImageCropper(pluginID, dev.ID, getLastShot)
 			}
@@ -3110,6 +3564,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 				FetchRecentRuns:   fetchRecentRuns,
 				RunDraftDebug:     runDraftDebug,
 				CropTemplateImage: cropTemplateImage,
+				TestRecognition:   testRecognition,
 				OnText: func(chunk string) {
 					writeSSEEvent(c.Writer, "delta", gin.H{"text": chunk})
 				},
@@ -3155,6 +3610,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		FetchRecentRuns:   fetchRecentRuns,
 		RunDraftDebug:     runDraftDebug,
 		CropTemplateImage: cropTemplateImage,
+		TestRecognition:   testRecognition,
 	})
 	if err != nil {
 		fail(c, 502, err.Error())
