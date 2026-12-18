@@ -48,13 +48,12 @@ internal object WebViewCdp {
     }
 
     private fun readProcNetUnix(): Pair<String, String> {
-        val directErr: String
-        try {
+        val directErr = try {
             val text = File("/proc/net/unix").readText()
             if (text.isNotEmpty()) return text to "direct(${text.length}B)"
-            directErr = "empty"
+            "empty"
         } catch (e: Throwable) {
-            directErr = e.javaClass.simpleName + ":" + (e.message ?: "")
+            e.javaClass.simpleName + ":" + (e.message ?: "")
         }
         val catText = runCmdSilent("/system/bin/cat", "/proc/net/unix")
         if (catText.isNotEmpty()) return catText to "cat(${catText.length}B)"
