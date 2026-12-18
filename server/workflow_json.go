@@ -29,7 +29,11 @@ type workflowJSONError struct {
 func (e *workflowJSONError) Error() string { return e.Message }
 
 func exportWorkflowJSON(graph Workflow) (workflowJSONDocuments, error) {
-	pipeline, err := buildWorkflowPipeline(graph, nil, nil, true)
+	expanded, err := expandSubflows(graph, true)
+	if err != nil {
+		return workflowJSONDocuments{}, err
+	}
+	pipeline, err := buildWorkflowPipeline(expanded, nil, nil, true)
 	if err != nil {
 		return workflowJSONDocuments{}, err
 	}

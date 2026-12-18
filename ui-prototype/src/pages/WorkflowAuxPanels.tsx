@@ -1,4 +1,4 @@
-import { Input, InputNumber, Select } from 'antd';
+import { Button, Flex, Input, InputNumber, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { AIConfigItem } from './AISettings';
@@ -6,6 +6,18 @@ import { Field } from './WorkflowRecognition';
 
 export type AIActSpec = { prompt: string; maxSteps?: number; configId?: string };
 export type VariableSpec = { name: string; value?: string; op?: 'set' | 'inc'; regex?: string };
+export type SubflowCallSpec = { subflowId: string; inputs?: Record<string, string> };
+export type SubflowSummary = { id: string; name: string; nodeCount: number };
+export type WebViewSpec = {
+  op?: 'click' | 'input' | 'exists' | 'eval';
+  selector?: string;
+  text?: string;
+  js?: string;
+  index?: number;
+  packageName?: string;
+  saveAs?: string;
+  saveRegex?: string;
+};
 export type WorkflowDefaults = { timeout?: number; attempts?: number; intervalMs?: number };
 export type HttpRequestSpec = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -159,3 +171,156 @@ export function HttpRequestFields({ value, update }: { value?: HttpRequestSpec; 
     </Field>
   </>;
 }
+
+export function SubflowCallFields({
+  value,
+  subflows,
+  currentSubflowId,
+  update,
+  onEnterSubflow,
+  onCreateSubflow,
+}: {
+  value?: SubflowCallSpec;
+  subflows: SubflowSummary[];
+  currentSubflowId: string | null;
+  update: (value: SubflowCallSpec) => void;
+  onEnterSubflow: (subflowId: string) => void;
+  onCreateSubflow: () => string | undefined;
+}) {
+  const cur: SubflowCallSpec = value ?? { subflowId: '' };
+  const selectable = subflows.filter((sf) => sf.id !== currentSubflowId);
+  const inputsText = Object.entries(cur.inputs ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
+  const parseInputs = (raw: string) => {
+    const out: Record<string, string> = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const idx = line.indexOf('=');
+      if (idx <= 0) continue;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  return <>
+    <Field label="目标子流程">
+      <Flex vertical gap={6}>
+        <Select
+          aria-label="目标子流程"
+          placeholder="选择要调用的子流程"
+          value={cur.subflowId || undefined}
+          onChange={(subflowId) => update({ ...cur, subflowId })}
+          options={selectable.map((sf) => ({ value: sf.id, label: `${sf.name}（${sf.nodeCount} 节点）` }))}
+        />
+        <Flex gap={6}>
+          {cur.subflowId && selectable.some((sf) => sf.id === cur.subflowId) && (
+            <Button size="small" type="primary" ghost onClick={() => onEnterSubflow(cur.subflowId)}>
+              进入子画布编辑
+            </Button>
+          )}
+          <Button
+            size="small"
+            onClick={() => {
+              const createdId = onCreateSubflow();
+              if (createdId) update({ ...cur, subflowId: createdId });
+            }}
+          >
+            新建子流程
+          </Button>
+        </Flex>
+      </Flex>
+    </Field>
+    <Field label="传入变量（可选，每行 变量名=值，支持 {{变量}}）">
+      <Input.TextArea
+        aria-label="子流程入参变量"
+        rows={2}
+        placeholder={'target_tab=我的\nphone={{user_phone}}'}
+        value={inputsText}
+        onChange={(e) => update({ ...cur, inputs: parseInputs(e.target.value) })}
+      />
+    </Field>
+  </>;
+}
+
+export function WebViewFields({ value, update }: { value?: WebViewSpec; update: (value: WebViewSpec) => void }) {
+  const cur: WebViewSpec = value ?? { op: 'click' };
+  const op = cur.op ?? 'click';
+  return <>
+    <Field label="WebView 操作类型（需开启 WebView 调试，如 KernelSU）">
+      <Select
+        aria-label="WebView 操作类型"
+        value={op}
+        onChange={(nextOp) => update({ ...cur, op: nextOp })}
+        options={[
+          { value: 'click', label: '点击 DOM 元素 (click)' },
+          { value: 'input', label: '填入 H5 输入框 (input · 适配 Vue/React)' },
+          { value: 'exists', label: '检查元素可见 (exists)' },
+          { value: 'eval', label: '执行 JS 表达式 (eval)' },
+        ]}
+      />
+    </Field>
+    {op !== 'eval' && (
+      <Field label="CSS 选择器（支持 {{变量}}，留空则按下方文本匹配）">
+        <Input
+          aria-label="CSS 选择器"
+          placeholder={op === 'input' ? '例如：input[type="tel"]（留空则写入当前焦点输入框）' : '例如：#submit-btn 或 .login-btn'}
+          value={cur.selector ?? ''}
+          onChange={(e) => update({ ...cur, selector: e.target.value || undefined })}
+        />
+      </Field>
+    )}
+    {(op === 'click' || op === 'exists' || op === 'input') && (
+      <Field label={op === 'input' ? '要填入的文本（支持 {{sms_code}} / 正则 / 切片）' : '按文本匹配（可选，CSS 选择器为空时生效）'}>
+        <Input
+          aria-label="WebView 文本"
+          placeholder={op === 'input' ? '例如：{{sms_code}}' : '例如：获取验证码 / 立即领取'}
+          value={cur.text ?? ''}
+          onChange={(e) => update({ ...cur, text: e.target.value || undefined })}
+        />
+      </Field>
+    )}
+    {op === 'eval' && (
+      <Field label="JS 脚本（支持 return 返回值与 {{变量}}）">
+        <Input.TextArea
+          aria-label="WebView JS 脚本"
+          rows={3}
+          placeholder="例如：return document.querySelector('.balance')?.innerText?.trim() || ''"
+          value={cur.js ?? ''}
+          onChange={(e) => update({ ...cur, js: e.target.value || undefined })}
+        />
+      </Field>
+    )}
+    {op !== 'eval' && (
+      <Field label="匹配序号（命中多个元素时，0 为第 1 个）">
+        <InputNumber
+          aria-label="匹配序号"
+          min={0}
+          max={100}
+          precision={0}
+          style={{ width: '100%' }}
+          value={cur.index ?? 0}
+          onChange={(v) => update({ ...cur, index: v ?? 0 })}
+        />
+      </Field>
+    )}
+    <Field label="返回值存入变量（可选）">
+      <Input
+        aria-label="WebView 存入变量"
+        placeholder="例如 h5_status"
+        value={cur.saveAs ?? ''}
+        onChange={(e) => update({ ...cur, saveAs: e.target.value.trim() || undefined })}
+      />
+    </Field>
+    {cur.saveAs && (
+      <Field label="返回值提取正则（可选）">
+        <Input
+          aria-label="WebView 提取正则"
+          placeholder="例如 (\d+)"
+          value={cur.saveRegex ?? ''}
+          onChange={(e) => update({ ...cur, saveRegex: e.target.value || undefined })}
+        />
+      </Field>
+    )}
+  </>;
+}
+
+

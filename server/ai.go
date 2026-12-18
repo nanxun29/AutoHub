@@ -1087,6 +1087,12 @@ type aiToolCall struct {
 	Height      int                    `json:"height,omitempty"`
 	Overwrite   *bool                  `json:"overwrite,omitempty"`
 	Fresh       *bool                  `json:"fresh,omitempty"`
+	SubflowID   string                 `json:"subflowId,omitempty"`
+	Subflow     *WorkflowSubflow       `json:"subflow,omitempty"`
+	Op          string                 `json:"op,omitempty"`
+	Selector    string                 `json:"selector,omitempty"`
+	JS          string                 `json:"js,omitempty"`
+	Index       int                    `json:"index,omitempty"`
 }
 
 func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool, hasTestRecognition bool) []aiToolDefinition {
@@ -1190,7 +1196,11 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 							},
 							"setEntry": map[string]any{
 								"type":        "boolean",
-								"description": "是否将该节点设为主任务入口 entry。",
+								"description": "是否将该节点设为入口 entry（主流程或所在子流程）。",
+							},
+							"subflowId": map[string]any{
+								"type":        "string",
+								"description": "可选子流程 id；留空操作主画布，传入则向指定子流程写入节点。",
 							},
 						},
 						"required": []string{"node"},
@@ -1212,6 +1222,10 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 								"enum":        []string{"next", "onError", "nextBranches"},
 								"description": "连线类型，默认 next。",
 							},
+							"subflowId": map[string]any{
+								"type":        "string",
+								"description": "可选子流程 id；留空操作主画布。",
+							},
 						},
 						"required": []string{"from", "to"},
 					},
@@ -1225,7 +1239,8 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"nodeId": map[string]any{"type": "string", "description": "要删除的节点 id"},
+							"nodeId":    map[string]any{"type": "string", "description": "要删除的节点 id"},
+							"subflowId": map[string]any{"type": "string", "description": "可选子流程 id；留空操作主画布。"},
 						},
 						"required": []string{"nodeId"},
 					},
@@ -1234,18 +1249,58 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 			aiToolDefinition{
 				Type: "function",
 				Function: aiToolFunctionSchema{
+					Name:        "upsert_subflow",
+					Description: "新建或更新子流程（子画布），用于把长流程按阶段拆分（如短信登录、过广告、领流量），主流程用 CallSubflow 节点调用。",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"subflow": map[string]any{
+								"type":        "object",
+								"description": "WorkflowSubflow 对象，包含 id、name、entry、nodes（可选，新建时可先空数组再用 upsert_node 逐步写入）。",
+								"properties": map[string]any{
+									"id":          map[string]any{"type": "string"},
+									"name":        map[string]any{"type": "string"},
+									"description": map[string]any{"type": "string"},
+									"entry":       map[string]any{"type": "string"},
+									"nodes":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+								},
+								"required": []string{"id", "name"},
+							},
+						},
+						"required": []string{"subflow"},
+					},
+				},
+			},
+			aiToolDefinition{
+				Type: "function",
+				Function: aiToolFunctionSchema{
+					Name:        "delete_subflow",
+					Description: "删除指定 id 的子流程。",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"subflowId": map[string]any{"type": "string", "description": "要删除的子流程 id"},
+						},
+						"required": []string{"subflowId"},
+					},
+				},
+			},
+			aiToolDefinition{
+				Type: "function",
+				Function: aiToolFunctionSchema{
 					Name:        "replace_workflow",
-					Description: "一次性整体替换整份工作流草稿（含 manifest 和 nodes），适用于大规模重构或新建完整流程。",
+					Description: "一次性整体替换整份工作流草稿（含 manifest、nodes 和可选 subflows），适用于大规模重构或新建完整流程。",
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
 							"summary": map[string]any{"type": "string", "description": "一句话中文修改摘要"},
 							"workflow": map[string]any{
 								"type":        "object",
-								"description": "完整的 AutoHub Workflow 对象，包含 manifest 和 nodes。",
+								"description": "完整的 AutoHub Workflow 对象，包含 manifest、nodes 和可选 subflows。",
 								"properties": map[string]any{
 									"manifest": map[string]any{"type": "object"},
 									"nodes":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+									"subflows": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 								},
 								"required": []string{"manifest", "nodes"},
 							},
@@ -1296,34 +1351,69 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 					},
 				},
 			},
-		)
-		if !readOnlyMode && deviceCtx.AllowControl && deviceCtx.SupportsControl {
-			tools = append(tools, aiToolDefinition{
+			aiToolDefinition{
 				Type: "function",
 				Function: aiToolFunctionSchema{
-					Name:        "device_action",
-					Description: "在真机上执行单步操作（点击、滑动、输入文本、按键、启停应用或等待）。操控后建议调用 capture_widgets 观察新界面。",
+					Name:        "capture_webview_dom",
+					Description: "通过 WebView CDP 调试通道直接抓取当前 H5/WebView 页面的真实 DOM 元素（含 CSS 选择器、文本、placeholder、value、disabled 与视口坐标）。适用于已开启 WebView 调试（如 KernelSU）的设备，比控件树和 OCR 更精准。",
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"action": map[string]any{
-								"type":        "string",
-								"enum":        []string{"click", "swipe", "input", "key", "startApp", "stopApp", "sleep"},
-								"description": "操作类型",
-							},
-							"x":          map[string]any{"type": "integer", "description": "起点/点击 X 坐标"},
-							"y":          map[string]any{"type": "integer", "description": "起点/点击 Y 坐标"},
-							"endX":       map[string]any{"type": "integer", "description": "滑动终点 X 坐标"},
-							"endY":       map[string]any{"type": "integer", "description": "滑动终点 Y 坐标"},
-							"text":       map[string]any{"type": "string", "description": "input 操作的输入文本"},
-							"keyCode":    map[string]any{"type": "integer", "description": "Android 按键码（4=返回, 3=主页, 66=回车）"},
-							"package":    map[string]any{"type": "string", "description": "startApp/stopApp 的应用包名"},
-							"durationMs": map[string]any{"type": "integer", "description": "swipe 持续时间或 sleep 等待毫秒数"},
+							"keyword": map[string]any{"type": "string", "description": "可选过滤关键词，按文本/选择器/placeholder 过滤"},
+							"package": map[string]any{"type": "string", "description": "可选目标应用包名，多 WebView 进程时优先匹配"},
 						},
-						"required": []string{"action"},
 					},
 				},
-			})
+			},
+		)
+		if !readOnlyMode && deviceCtx.AllowControl && deviceCtx.SupportsControl {
+			tools = append(tools,
+				aiToolDefinition{
+					Type: "function",
+					Function: aiToolFunctionSchema{
+						Name:        "device_action",
+						Description: "在真机上执行单步操作（点击、滑动、输入文本、按键、启停应用或等待）。操控后建议调用 capture_widgets 观察新界面。",
+						Parameters: map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"action": map[string]any{
+									"type":        "string",
+									"enum":        []string{"click", "swipe", "input", "key", "startApp", "stopApp", "sleep"},
+									"description": "操作类型",
+								},
+								"x":          map[string]any{"type": "integer", "description": "起点/点击 X 坐标"},
+								"y":          map[string]any{"type": "integer", "description": "起点/点击 Y 坐标"},
+								"endX":       map[string]any{"type": "integer", "description": "滑动终点 X 坐标"},
+								"endY":       map[string]any{"type": "integer", "description": "滑动终点 Y 坐标"},
+								"text":       map[string]any{"type": "string", "description": "input 操作的输入文本"},
+								"keyCode":    map[string]any{"type": "integer", "description": "Android 按键码（4=返回, 3=主页, 66=回车）"},
+								"package":    map[string]any{"type": "string", "description": "startApp/stopApp 的应用包名"},
+								"durationMs": map[string]any{"type": "integer", "description": "swipe 持续时间或 sleep 等待毫秒数"},
+							},
+							"required": []string{"action"},
+						},
+					},
+				},
+				aiToolDefinition{
+					Type: "function",
+					Function: aiToolFunctionSchema{
+						Name:        "webview_action",
+						Description: "通过 WebView CDP 直接在真机 H5 页面上执行 DOM 操作：click（按 CSS 选择器或文本点击）、input（向 Vue/React 输入框填值并触发 input/change）、exists（检查元素可见）或 eval（执行 JS 表达式返回结果）。",
+						Parameters: map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"op":       map[string]any{"type": "string", "enum": []string{"click", "input", "exists", "eval"}, "description": "操作类型"},
+								"selector": map[string]any{"type": "string", "description": "CSS 选择器（如 #submit-btn 或 input[type=tel]）"},
+								"text":     map[string]any{"type": "string", "description": "click/exists 时的匹配文本，或 input 时要填入的文本"},
+								"js":       map[string]any{"type": "string", "description": "op=eval 时执行的 JS 函数体（需 return 返回值）"},
+								"index":    map[string]any{"type": "integer", "description": "命中多个元素时的 0-based 序号，默认 0"},
+								"package":  map[string]any{"type": "string", "description": "可选目标应用包名"},
+							},
+							"required": []string{"op"},
+						},
+					},
+				},
+			)
 		}
 		if hasTestRecognition {
 			tools = append(tools, aiToolDefinition{
@@ -1516,6 +1606,24 @@ func describeToolCall(call aiToolCall) string {
 		return "抓取真机画面与控件树"
 	case "capture_ocr":
 		return "抓取真机画面与 OCR 文字"
+	case "capture_webview_dom":
+		if strings.TrimSpace(call.Keyword) != "" {
+			return fmt.Sprintf("抓取 WebView DOM（关键词：%s）", strings.TrimSpace(call.Keyword))
+		}
+		return "抓取真机 WebView DOM 树"
+	case "webview_action":
+		op := strings.TrimSpace(call.Op)
+		if op == "" {
+			op = "click"
+		}
+		target := strings.TrimSpace(call.Selector)
+		if target == "" {
+			target = strings.TrimSpace(call.Text)
+		}
+		if target != "" {
+			return fmt.Sprintf("WebView %s「%s」", op, target)
+		}
+		return "执行 WebView DOM 操作（" + op + "）"
 	case "list_apps":
 		if strings.TrimSpace(call.Keyword) != "" {
 			return fmt.Sprintf("查询真机应用（%s）", strings.TrimSpace(call.Keyword))
@@ -1562,6 +1670,16 @@ func describeToolCall(call aiToolCall) string {
 			return fmt.Sprintf("删除节点「%s」", id)
 		}
 		return "删除画布节点"
+	case "upsert_subflow":
+		if call.Subflow != nil && strings.TrimSpace(call.Subflow.Name) != "" {
+			return fmt.Sprintf("写入子流程「%s」", strings.TrimSpace(call.Subflow.Name))
+		}
+		return "写入子流程"
+	case "delete_subflow":
+		if id := strings.TrimSpace(call.SubflowID); id != "" {
+			return fmt.Sprintf("删除子流程「%s」", id)
+		}
+		return "删除子流程"
 	case "replace_workflow":
 		if sum := strings.TrimSpace(call.Summary); sum != "" {
 			return fmt.Sprintf("替换工作流（%s）", sum)
@@ -1586,7 +1704,7 @@ func cloneWorkflow(w Workflow) Workflow {
 
 func isWorkflowMutationTool(tool string) bool {
 	switch tool {
-	case "upsert_node", "connect_nodes", "delete_node", "replace_workflow":
+	case "upsert_node", "connect_nodes", "delete_node", "upsert_subflow", "delete_subflow", "replace_workflow":
 		return true
 	default:
 		return false
@@ -1615,10 +1733,78 @@ func applyWorkflowMutation(
 	images []WorkflowImage,
 	models []WorkflowModel,
 ) (ok bool, summary string, valid bool, validationErr string, textForLLM string) {
+	resolveTargetNodes := func(subflowID string) (*[]WorkflowNode, *WorkflowSubflow, string) {
+		sfID := strings.TrimSpace(subflowID)
+		if sfID == "" {
+			return &graph.Nodes, nil, ""
+		}
+		for i := range graph.Subflows {
+			if graph.Subflows[i].ID == sfID {
+				return &graph.Subflows[i].Nodes, &graph.Subflows[i], ""
+			}
+		}
+		return nil, nil, fmt.Sprintf("子流程 %q 不存在，请先调用 upsert_subflow 创建。", sfID)
+	}
+
 	switch call.Tool {
+	case "upsert_subflow":
+		if call.Subflow == nil || strings.TrimSpace(call.Subflow.ID) == "" {
+			return false, "缺少子流程 id", false, "", "upsert_subflow 失败：subflow 对象及其 id 不能为空。"
+		}
+		sf := *call.Subflow
+		sf.ID = strings.TrimSpace(sf.ID)
+		sf.Name = strings.TrimSpace(sf.Name)
+		if sf.Name == "" {
+			sf.Name = sf.ID
+		}
+		sf.Entry = strings.TrimSpace(sf.Entry)
+		if sf.Nodes == nil {
+			sf.Nodes = []WorkflowNode{}
+		}
+		updated := false
+		for i := range graph.Subflows {
+			if graph.Subflows[i].ID == sf.ID {
+				if len(sf.Nodes) == 0 && len(graph.Subflows[i].Nodes) > 0 {
+					sf.Nodes = graph.Subflows[i].Nodes
+				}
+				if sf.Entry == "" {
+					sf.Entry = graph.Subflows[i].Entry
+				}
+				graph.Subflows[i] = sf
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			graph.Subflows = append(graph.Subflows, sf)
+			summary = fmt.Sprintf("新增子流程「%s」", sf.Name)
+		} else {
+			summary = fmt.Sprintf("更新子流程「%s」", sf.Name)
+		}
+
+	case "delete_subflow":
+		sfID := strings.TrimSpace(call.SubflowID)
+		found := -1
+		for i := range graph.Subflows {
+			if graph.Subflows[i].ID == sfID {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			return false, "子流程不存在", false, "", fmt.Sprintf("delete_subflow 失败：子流程 %q 不存在。", sfID)
+		}
+		name := graph.Subflows[found].Name
+		graph.Subflows = append(graph.Subflows[:found], graph.Subflows[found+1:]...)
+		summary = fmt.Sprintf("已删除子流程「%s」", name)
+
 	case "upsert_node":
 		if call.Node == nil || strings.TrimSpace(call.Node.ID) == "" {
 			return false, "缺少节点 id", false, "", "upsert_node 失败：node 对象及其 id 不能为空。"
+		}
+		targetNodes, targetSF, errMsg := resolveTargetNodes(call.SubflowID)
+		if errMsg != "" {
+			return false, "子流程不存在", false, "", "upsert_node 失败：" + errMsg
 		}
 		node := *call.Node
 		node.ID = strings.TrimSpace(node.ID)
@@ -1632,12 +1818,12 @@ func applyWorkflowMutation(
 			node.Action = "DoNothing"
 		}
 
-		// Find predecessor if afterNodeId provided
+		nodes := *targetNodes
 		predIdx := -1
 		afterID := strings.TrimSpace(call.AfterNodeID)
 		if afterID != "" {
-			for i := range graph.Nodes {
-				if graph.Nodes[i].ID == afterID {
+			for i := range nodes {
+				if nodes[i].ID == afterID {
 					predIdx = i
 					break
 				}
@@ -1646,31 +1832,30 @@ func applyWorkflowMutation(
 
 		existingIdx := -1
 		maxX := 80.0
-		for i := range graph.Nodes {
-			if graph.Nodes[i].X > maxX {
-				maxX = graph.Nodes[i].X
+		for i := range nodes {
+			if nodes[i].X > maxX {
+				maxX = nodes[i].X
 			}
-			if graph.Nodes[i].ID == node.ID {
+			if nodes[i].ID == node.ID {
 				existingIdx = i
 			}
 		}
 
 		if existingIdx >= 0 {
 			if node.X == 0 && node.Y == 0 {
-				node.X = graph.Nodes[existingIdx].X
-				node.Y = graph.Nodes[existingIdx].Y
+				node.X = nodes[existingIdx].X
+				node.Y = nodes[existingIdx].Y
 			}
-			graph.Nodes[existingIdx] = node
+			nodes[existingIdx] = node
 			summary = fmt.Sprintf("更新节点「%s」", node.Label)
 		} else {
 			if node.X == 0 && node.Y == 0 {
 				if predIdx >= 0 {
-					nx := graph.Nodes[predIdx].X + 260
-					ny := graph.Nodes[predIdx].Y
-					// Avoid overlapping another node at the same position
+					nx := nodes[predIdx].X + 260
+					ny := nodes[predIdx].Y
 					for {
 						conflict := false
-						for _, other := range graph.Nodes {
+						for _, other := range nodes {
 							if math.Abs(other.X-nx) < 120 && math.Abs(other.Y-ny) < 80 {
 								conflict = true
 								break
@@ -1687,55 +1872,73 @@ func applyWorkflowMutation(
 					node.Y = 120
 				}
 			}
-			graph.Nodes = append(graph.Nodes, node)
+			nodes = append(nodes, node)
 			summary = fmt.Sprintf("新增节点「%s」", node.Label)
 		}
 
 		if predIdx >= 0 && afterID != node.ID {
-			applyWorkflowEdge(&graph.Nodes[predIdx], node.ID, call.Edge)
+			applyWorkflowEdge(&nodes[predIdx], node.ID, call.Edge)
 		}
+		*targetNodes = nodes
 
-		// Ensure valid task entry
 		nodeExists := func(id string) bool {
-			for _, n := range graph.Nodes {
+			for _, n := range nodes {
 				if n.ID == id {
 					return true
 				}
 			}
 			return false
 		}
-		if len(graph.Manifest.Tasks) == 0 {
-			graph.Manifest.Tasks = []Action{{ID: "main", Name: "主任务", Entry: node.ID}}
-		} else if call.SetEntry || !nodeExists(graph.Manifest.Tasks[0].Entry) {
-			graph.Manifest.Tasks[0].Entry = node.ID
+		if targetSF != nil {
+			if call.SetEntry || !nodeExists(targetSF.Entry) {
+				targetSF.Entry = node.ID
+			}
+			summary = fmt.Sprintf("%s（子流程「%s」）", summary, targetSF.Name)
+		} else {
+			if len(graph.Manifest.Tasks) == 0 {
+				graph.Manifest.Tasks = []Action{{ID: "main", Name: "主任务", Entry: node.ID}}
+			} else if call.SetEntry || !nodeExists(graph.Manifest.Tasks[0].Entry) {
+				graph.Manifest.Tasks[0].Entry = node.ID
+			}
 		}
 
 	case "connect_nodes":
+		targetNodes, _, errMsg := resolveTargetNodes(call.SubflowID)
+		if errMsg != "" {
+			return false, "子流程不存在", false, "", "connect_nodes 失败：" + errMsg
+		}
+		nodes := *targetNodes
 		fromID := strings.TrimSpace(call.From)
 		toID := strings.TrimSpace(call.To)
 		fromIdx, toIdx := -1, -1
-		for i := range graph.Nodes {
-			if graph.Nodes[i].ID == fromID {
+		for i := range nodes {
+			if nodes[i].ID == fromID {
 				fromIdx = i
 			}
-			if graph.Nodes[i].ID == toID {
+			if nodes[i].ID == toID {
 				toIdx = i
 			}
 		}
 		if fromIdx < 0 || toIdx < 0 {
 			return false, "节点不存在", false, "", fmt.Sprintf("connect_nodes 失败：起点 %q 或终点 %q 不存在。", fromID, toID)
 		}
-		applyWorkflowEdge(&graph.Nodes[fromIdx], toID, call.Edge)
+		applyWorkflowEdge(&nodes[fromIdx], toID, call.Edge)
+		*targetNodes = nodes
 		summary = fmt.Sprintf("已连线 %s → %s", fromID, toID)
 
 	case "delete_node":
+		targetNodes, targetSF, errMsg := resolveTargetNodes(call.SubflowID)
+		if errMsg != "" {
+			return false, "子流程不存在", false, "", "delete_node 失败：" + errMsg
+		}
+		nodes := *targetNodes
 		targetID := strings.TrimSpace(call.NodeID)
 		if targetID == "" && call.Node != nil {
 			targetID = strings.TrimSpace(call.Node.ID)
 		}
 		foundIdx := -1
-		for i := range graph.Nodes {
-			if graph.Nodes[i].ID == targetID {
+		for i := range nodes {
+			if nodes[i].ID == targetID {
 				foundIdx = i
 				break
 			}
@@ -1743,26 +1946,35 @@ func applyWorkflowMutation(
 		if foundIdx < 0 {
 			return false, "节点不存在", false, "", fmt.Sprintf("delete_node 失败：节点 %q 不存在。", targetID)
 		}
-		graph.Nodes = append(graph.Nodes[:foundIdx], graph.Nodes[foundIdx+1:]...)
-		for i := range graph.Nodes {
-			if graph.Nodes[i].Next == targetID {
-				graph.Nodes[i].Next = ""
+		nodes = append(nodes[:foundIdx], nodes[foundIdx+1:]...)
+		for i := range nodes {
+			if nodes[i].Next == targetID {
+				nodes[i].Next = ""
 			}
-			if graph.Nodes[i].OnError == targetID {
-				graph.Nodes[i].OnError = ""
+			if nodes[i].OnError == targetID {
+				nodes[i].OnError = ""
 			}
-			if len(graph.Nodes[i].NextBranches) > 0 {
-				kept := graph.Nodes[i].NextBranches[:0]
-				for _, b := range graph.Nodes[i].NextBranches {
+			if len(nodes[i].NextBranches) > 0 {
+				kept := nodes[i].NextBranches[:0]
+				for _, b := range nodes[i].NextBranches {
 					if b != targetID {
 						kept = append(kept, b)
 					}
 				}
-				graph.Nodes[i].NextBranches = kept
+				nodes[i].NextBranches = kept
 			}
 		}
-		if len(graph.Manifest.Tasks) > 0 && graph.Manifest.Tasks[0].Entry == targetID && len(graph.Nodes) > 0 {
-			graph.Manifest.Tasks[0].Entry = graph.Nodes[0].ID
+		*targetNodes = nodes
+		if targetSF != nil {
+			if targetSF.Entry == targetID {
+				if len(nodes) > 0 {
+					targetSF.Entry = nodes[0].ID
+				} else {
+					targetSF.Entry = ""
+				}
+			}
+		} else if len(graph.Manifest.Tasks) > 0 && graph.Manifest.Tasks[0].Entry == targetID && len(nodes) > 0 {
+			graph.Manifest.Tasks[0].Entry = nodes[0].ID
 		}
 		summary = fmt.Sprintf("已删除节点「%s」", targetID)
 
@@ -1986,6 +2198,56 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, onSc
 				OK:         true,
 				Summary:    summary,
 				TextForLLM: fmt.Sprintf("真机已安装应用（共 %d 个）：\n%s", len(matched), string(encoded)),
+			}
+
+		case "capture_webview_dom":
+			payload := remoteActionPayload{
+				Action:  "webview_dom",
+				Keyword: call.Keyword,
+				Package: call.Package,
+			}
+			data, err := s.executeRemoteActionWithData(ctx, deviceID, payload)
+			if err != nil {
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "抓取 WebView DOM 失败：" + err.Error()}
+			}
+			if len(data) > 24000 {
+				data = data[:24000] + "\n...(DOM 已截断，请传 keyword 缩小范围)"
+			}
+			return aiToolOutput{
+				OK:         true,
+				Summary:    "已获取 WebView DOM 树",
+				TextForLLM: "当前 WebView DOM 快照（JSON）：\n" + data,
+			}
+
+		case "webview_action":
+			if !allowControl {
+				msg := "用户未开启「允许 AI 操控真机」，无法执行 WebView 操作。"
+				return aiToolOutput{OK: false, Summary: "未授权操控真机", TextForLLM: msg}
+			}
+			payload := remoteActionPayload{
+				Action:   "webview_action",
+				Op:       call.Op,
+				Selector: call.Selector,
+				Text:     call.Text,
+				JS:       call.JS,
+				Index:    call.Index,
+				Package:  call.Package,
+			}
+			data, err := s.executeRemoteActionWithData(ctx, deviceID, payload)
+			if err != nil {
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "WebView 操作失败：" + err.Error()}
+			}
+			summary := "执行成功"
+			if strings.TrimSpace(data) != "" {
+				summary = "返回：" + strings.TrimSpace(data)
+				if len([]rune(summary)) > 80 {
+					summary = string([]rune(summary)[:80]) + "…"
+				}
+			}
+			return aiToolOutput{
+				OK:         true,
+				Summary:    summary,
+				TextForLLM: fmt.Sprintf("WebView 操作已成功执行（%s）。返回值：%s", describeToolCall(call), data),
 			}
 
 		case "device_action":
@@ -2340,6 +2602,8 @@ func runWorkflowAssistAgent(
    - "AIAct"（ai:{prompt:"自然语言目标（支持 {{var}}）", maxSteps:3}，用于非标准弹窗/动态页面视觉操作）
    - "WaitForOperator"（人工接管/验证码：intervention:{mode:"code"|"manual", prompt:"...", seconds:180, saveAs:"sms_code", autoInput:true}）
    - "NotifyQR"（截屏推送扫码登录二维码：intervention:{mode:"qr", prompt:"请扫码登录", seconds:180, wait:true}）
+   - "WebView"（webview:{op:"click"|"input"|"exists"|"eval", selector:"CSS选择器", text:"匹配文本或输入内容(支持{{var}})", js:"eval时return结果", saveAs:"可选存入变量", saveRegex:"可选正则"}，需设备开启 WebView 调试如 KernelSU，可直接操作 H5 DOM 并适配 Vue/React 输入框）
+   - "CallSubflow"（subflow:{subflowId:"sf_login", inputs:{"可选变量名":"值"}}，调用子流程并在其结束后自动回到当前节点的 next；流程较长（>15 节点）或存在复用阶段时建议先用 upsert_subflow 创建子流程，再用 upsert_node(subflowId:...) 写入子流程节点）
    - "StopTask"（终点节点，不可有 next/onError）
 5. 识别重试与策略（policy，与 loop 互斥）：
    - 等待元素出现/超时分支示例：policy:{mode:"step", attempts:15, intervalMs:1000, timeoutMs:20000, miss:"branch", onMiss:"fallback_node_id"}（miss 仅支持 "stop"|"skip"|"branch"，等待长耗时页面建议 timeoutMs>=15000）

@@ -211,6 +211,50 @@ func (s *server) releaseWorkflow(c *gin.Context, publish bool) {
 	}
 }
 
+func (s *server) exportWorkflowArchive(c *gin.Context) {
+	noStore(c)
+	id := strings.TrimSpace(c.Param("id"))
+	var data []byte
+	var filename string
+	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var draft WorkflowDraft
+		if err := tx.First(&draft, "plugin_id = ?", id).Error; err != nil {
+			return err
+		}
+		var graph Workflow
+		if err := json.Unmarshal(draft.Graph, &graph); err != nil {
+			return err
+		}
+		images, err := workflowImages(tx, draft.PluginID, true)
+		if err != nil {
+			return err
+		}
+		models, err := workflowModels(tx, draft.PluginID, true)
+		if err != nil {
+			return err
+		}
+		archive, err := packageWorkflow(graph, images, models...)
+		if err != nil {
+			if all := validateWorkflowAll(graph, images, models...); len(all) > 1 {
+				return multiValidationError{issues: all}
+			}
+			return err
+		}
+		data = archive
+		ver := strings.TrimSpace(graph.Manifest.Version)
+		if ver == "" {
+			ver = "draft"
+		}
+		filename = draft.PluginID + "-" + ver + "-draft.zip"
+		return nil
+	})
+	if report(c, err) {
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(200, "application/zip", data)
+}
+
 func (s *server) convertWorkflow(c *gin.Context) {
 	var input struct {
 		Version string `json:"version"`

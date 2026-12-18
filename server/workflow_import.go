@@ -50,7 +50,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			if err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
-			if err := workflowFields(fields, "id", "name", "version", "description", "tasks", "defaults", "taskDefaults"); err != nil {
+			if err := workflowFields(fields, "id", "name", "version", "description", "tasks", "defaults", "taskDefaults", "subflowGraph"); err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
 			var tasks []json.RawMessage
@@ -70,6 +70,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 				Manifest
 				Defaults     *WorkflowDefaults            `json:"defaults,omitempty"`
 				TaskDefaults map[string]*WorkflowDefaults `json:"taskDefaults,omitempty"`
+				SubflowGraph *packagedSubflowGraph        `json:"subflowGraph,omitempty"`
 			}
 			if err := json.Unmarshal(data, &pkg); err != nil {
 				return graph, assets, badRequest("plugin.json：字段格式无效")
@@ -77,6 +78,10 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			graph.Manifest = pkg.Manifest
 			graph.Defaults = pkg.Defaults
 			graph.TaskDefaults = pkg.TaskDefaults
+			if pkg.SubflowGraph != nil && len(pkg.SubflowGraph.Subflows) > 0 {
+				graph.Nodes = pkg.SubflowGraph.Nodes
+				graph.Subflows = pkg.SubflowGraph.Subflows
+			}
 		case strings.HasPrefix(file.Name, "image/"):
 			image, err := decodeWorkflowImage(strings.TrimPrefix(file.Name, "image/"), data)
 			if err != nil {
@@ -108,6 +113,12 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 		default:
 			return graph, assets, badRequest(file.Name + "：文件类型不支持转换")
 		}
+	}
+	if len(graph.Subflows) > 0 {
+		if _, err := compileWorkflow(graph, assets.Images, assets.Models...); err != nil {
+			return graph, assets, err
+		}
+		return graph, assets, nil
 	}
 	nodes, loops, returns, err := collapseWorkflowLoops(rawNodes)
 	if err != nil {
@@ -353,7 +364,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != wakeUpAction && name != clearInputAction && name != typeKeysAction && name != httpRequestAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != wakeUpAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
@@ -374,6 +385,15 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			}
 			node.Action = "TypeKeys"
 			node.InputText = tk.Text
+			break
+		}
+		if name == webViewAction {
+			var wv WorkflowWebView
+			if err := read("custom_action_param", &wv); err != nil || wv.validate(incomplete) != nil {
+				return node, fmt.Errorf("WebView 操作参数无效")
+			}
+			node.Action = "WebView"
+			node.WebView = &wv
 			break
 		}
 		if name == httpRequestAction {

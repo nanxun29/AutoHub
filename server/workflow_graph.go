@@ -15,6 +15,7 @@ import (
 type Workflow struct {
 	Manifest     Manifest                     `json:"manifest"`
 	Nodes        []WorkflowNode               `json:"nodes"`
+	Subflows     []WorkflowSubflow            `json:"subflows,omitempty"`
 	Viewport     *WorkflowViewport            `json:"viewport,omitempty"`
 	Defaults     *WorkflowDefaults            `json:"defaults,omitempty"`
 	TaskDefaults map[string]*WorkflowDefaults `json:"taskDefaults,omitempty"`
@@ -62,6 +63,8 @@ type WorkflowNode struct {
 	AI           *WorkflowAIAct              `json:"ai,omitempty"`
 	Variable     *WorkflowVariable           `json:"variable,omitempty"`
 	HTTP         *WorkflowHTTP               `json:"http,omitempty"`
+	WebView      *WorkflowWebView            `json:"webview,omitempty"`
+	Subflow      *WorkflowSubflowCall        `json:"subflow,omitempty"`
 	SaveAs       string                      `json:"saveAs,omitempty"`
 	SaveRegex    string                      `json:"saveRegex,omitempty"`
 	Note         string                      `json:"note,omitempty"`
@@ -129,7 +132,7 @@ func validateWorkflowShape(graph Workflow, incomplete bool) error {
 		(!incomplete || m.Version != "") && !versionPattern.MatchString(m.Version) || len(m.Description) > 4000 {
 		return badRequest("请填写有效的插件标识、名称和版本（例如 1.0.0）")
 	}
-	if len(graph.Nodes) > 250 || len(m.Tasks) > 100 {
+	if len(graph.Nodes) > maxExpandedNodes || len(m.Tasks) > 100 {
 		return badRequest("节点或任务数量超限")
 	}
 	if err := validateWorkflowDefaults(graph.Defaults); err != nil {
@@ -150,7 +153,7 @@ func validateWorkflowShape(graph Workflow, incomplete bool) error {
 		}
 		ids[node.ID] = true
 	}
-	return nil
+	return validateSubflowsShape(graph, incomplete)
 }
 
 func coordinate(value []int) bool {
@@ -451,6 +454,25 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		fields["action"] = "Custom"
 		fields["custom_action"] = setVarAction
 		fields["custom_action_param"] = v
+	case "WebView":
+		if err := n.WebView.validate(incomplete); err != nil {
+			return invalid(err.Error())
+		}
+		var wv WorkflowWebView
+		if n.WebView != nil {
+			wv = *n.WebView
+		}
+		if strings.TrimSpace(wv.Op) == "" {
+			wv.Op = "click"
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = webViewAction
+		fields["custom_action_param"] = wv
+	case "CallSubflow":
+		if err := n.Subflow.validate(incomplete); err != nil {
+			return invalid(err.Error())
+		}
+		fields["action"] = "DoNothing"
 	case "StopTask":
 		if !incomplete && (len(n.nextNodes()) != 0 || n.OnError != "" || n.ReturnTo != "") {
 			return invalid("停止当前任务是终点，请清除下一步和异常连线")
@@ -469,6 +491,12 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	}
 	if n.HTTP != nil && n.Action != "HttpRequest" {
 		return invalid("此动作不支持 HTTP 请求参数")
+	}
+	if n.WebView != nil && n.Action != "WebView" {
+		return invalid("此动作不支持 WebView 操作参数")
+	}
+	if n.Subflow != nil && n.Action != "CallSubflow" {
+		return invalid("此动作不支持子流程调用参数")
 	}
 	if n.Timeout != nil {
 		if *n.Timeout < 0 || *n.Timeout > 120000 {
@@ -500,7 +528,11 @@ func compileWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	if err := validateManifest(graph.Manifest); err != nil {
 		return nil, badRequest("任务须填写唯一标识、名称和入口节点")
 	}
-	if err := validateWorkflowLinks(graph, false); err != nil {
+	expanded, err := expandSubflows(graph, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateWorkflowLinks(expanded, false); err != nil {
 		return nil, err
 	}
 	resources := map[string]bool{}
@@ -508,7 +540,7 @@ func compileWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		resources[image.Name] = true
 	}
 	modelNames := workflowModelNames(models)
-	return buildWorkflowPipeline(graph, resources, modelNames, false)
+	return buildWorkflowPipeline(expanded, resources, modelNames, false)
 }
 
 func validateWorkflowLinks(graph Workflow, incomplete bool) error {
@@ -588,10 +620,14 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	if err != nil {
 		return nil, err
 	}
+	expanded, err := expandSubflows(graph, false)
+	if err != nil {
+		return nil, err
+	}
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
 	byID := map[string]string{}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		byID[node.ID] = node.Label
 		for _, role := range loopRoles {
 			byID[loopHelper(node.ID, role)] = node.Label + " · " + loopRoleLabels[role]
@@ -621,11 +657,20 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		Manifest
 		Defaults     *WorkflowDefaults            `json:"defaults,omitempty"`
 		TaskDefaults map[string]*WorkflowDefaults `json:"taskDefaults,omitempty"`
+		SubflowGraph *packagedSubflowGraph        `json:"subflowGraph,omitempty"`
+	}
+	var sfMeta *packagedSubflowGraph
+	if len(graph.Subflows) > 0 {
+		sfMeta = &packagedSubflowGraph{
+			Nodes:    graph.Nodes,
+			Subflows: graph.Subflows,
+		}
 	}
 	if err := write("plugin.json", encoded(packagedManifest{
 		Manifest:     graph.Manifest,
 		Defaults:     graph.Defaults,
 		TaskDefaults: graph.TaskDefaults,
+		SubflowGraph: sfMeta,
 	})); err != nil {
 		return nil, err
 	}
@@ -633,7 +678,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	for _, m := range models {
 		needsInstall = needsInstall || m.Kind == "apk"
 	}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		needsInstall = needsInstall || node.Install != nil
 	}
 	if needsInstall {
@@ -644,7 +689,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {
 		return nil, err
 	}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		if usesWidgetV2(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetV2(*node.Loop.Condition) {
 			if err := write(widgetV2Marker, []byte(`{"version":2}`)); err != nil {
 				return nil, err
@@ -652,7 +697,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		if usesWidgetRecognition(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetRecognition(*node.Loop.Condition) {
 			if err := write(widgetMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -661,7 +706,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		}
 	}
 	needsPolicy := false
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		if node.Policy != nil {
 			needsPolicy = true
 			break
@@ -682,7 +727,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			return nil, err
 		}
 	}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		if isAppTest(node.Action) {
 			if err := write(appTestMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -690,7 +735,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		if node.Action == "WaitForOperator" || node.Action == "NotifyQR" {
 			if err := write(interactiveMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -698,7 +743,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		if node.Loop != nil && node.Loop.Mode == "screen" {
 			if err := write(loopScreenMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -706,7 +751,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range graph.Nodes {
+	for _, node := range expanded.Nodes {
 		if len(node.Coordinates) != 0 {
 			if err := write(coordinateMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err

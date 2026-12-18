@@ -251,9 +251,11 @@ class MaaConnection(private val context: Context) {
         }
     }
 
-    suspend fun remoteAction(payloadJson: String) = withContext(Dispatchers.IO) {
+    suspend fun remoteAction(payloadJson: String): String = withContext(Dispatchers.IO) {
         val runner = connect()
-        val error = runner.remoteAction(payloadJson)
-        check(error.isEmpty()) { error }
+        val resp = runner.remoteAction(payloadJson)
+        if (resp.isEmpty()) return@withContext ""
+        if (resp.startsWith("OK:")) return@withContext resp.substring(3)
+        error(resp)
     }
 }

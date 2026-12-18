@@ -282,6 +282,7 @@ func (s *server) routes(web string) *gin.Engine {
 	workflow.POST("/convert", s.convertWorkflow)
 	workflow.POST("/validate", s.validateWorkflow)
 	workflow.POST("/publish", s.publishWorkflow)
+	workflow.GET("/export", s.exportWorkflowArchive)
 	workflow.GET("/images", s.getWorkflowImage)
 	workflow.POST("/images", s.addWorkflowImage)
 	workflow.DELETE("/images", s.deleteWorkflowImage)

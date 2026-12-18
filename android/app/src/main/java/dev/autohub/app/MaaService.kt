@@ -99,8 +99,8 @@ class MaaService : IMaaService.Stub() {
     override fun remoteAction(payloadJson: String): String {
         if (!running.compareAndSet(false, true)) return "设备正在执行任务，暂时无法远程操控"
         return try {
-            executeRemoteAction(payloadJson)
-            ""
+            val data = executeRemoteAction(payloadJson)
+            if (data.isNotEmpty()) "OK:$data" else ""
         } catch (error: Exception) {
             error.message ?: "远程操控执行失败"
         } finally {
@@ -193,6 +193,36 @@ class MaaService : IMaaService.Stub() {
                     if (local.typeKeys(resolved, intervalMs)) 1.toByte() else 0.toByte()
                 }.getOrElse {
                     diagnostics.stage("逐键输入异常 · ${it.message ?: it.javaClass.simpleName}")
+                    0.toByte()
+                }
+            }
+            val webViewAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
+                    val op = cfg.optString("op", "click").trim()
+                    val selector = variables.resolve(cfg.optString("selector"))
+                    val text = variables.resolve(cfg.optString("text"))
+                    val jsCode = variables.resolve(cfg.optString("js"))
+                    val index = cfg.optInt("index", 0)
+                    val pkg = variables.resolve(cfg.optString("packageName"))
+                    diagnostics.stage("正在执行 WebView 操作 ($op)")
+                    val result = WebViewCdp.executeAction(
+                        op = op,
+                        selector = selector,
+                        text = text,
+                        jsCode = jsCode,
+                        index = index,
+                        packageName = pkg,
+                    )
+                    val saveAs = cfg.optString("saveAs").trim()
+                    if (saveAs.isNotEmpty()) {
+                        val extracted = WorkflowVariables.extractText(result, cfg.optString("saveRegex"))
+                        variables.set(saveAs, extracted)
+                        variables.set("last_text", extracted)
+                    }
+                    1.toByte()
+                }.getOrElse {
+                    diagnostics.stage("WebView 操作失败 · ${it.message ?: it.javaClass.simpleName}")
                     0.toByte()
                 }
             }
@@ -359,6 +389,9 @@ class MaaService : IMaaService.Stub() {
                 }
                 check(maa.MaaResourceRegisterCustomAction(resource, TYPE_KEYS_ACTION, typeKeysAction, null).toInt() != 0) {
                     "无法注册内置逐键输入动作"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, WEBVIEW_ACTION, webViewAction, null).toInt() != 0) {
+                    "无法注册内置 WebView DOM 动作"
                 }
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubHttp", httpAction, null).toInt() != 0) {
                     "无法注册内置 HTTP 请求动作"

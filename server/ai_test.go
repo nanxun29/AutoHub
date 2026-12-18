@@ -340,8 +340,8 @@ func TestRunWorkflowAssistConversationalAndProposal(t *testing.T) {
 		if len(receivedRoles) != 4 || receivedRoles[0] != "system" || receivedRoles[1] != "user" || receivedRoles[2] != "assistant" || receivedRoles[3] != "user" {
 			t.Fatalf("unexpected forwarded roles: %v", receivedRoles)
 		}
-		if len(receivedTools) != 6 {
-			t.Fatalf("expected 6 tools registered, got %v", receivedTools)
+		if len(receivedTools) != 8 {
+			t.Fatalf("expected 8 tools registered, got %v", receivedTools)
 		}
 		if !res.Valid || res.Workflow == nil || len(res.Workflow.Nodes) != 2 {
 			t.Fatalf("expected valid 2-node workflow, got %#v", res)

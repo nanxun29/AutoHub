@@ -52,6 +52,50 @@
   background: #eaa12c;
 }
 .workflow-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.workflow-subflow-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 16px;
+  min-height: 36px;
+  border-bottom: 1px solid var(--workflow-border);
+  background: color-mix(in srgb, var(--workflow-surface) 92%, var(--workflow-base));
+  overflow-x: auto;
+}
+.workflow-subflow-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--workflow-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.workflow-subflow-tab:hover {
+  background: color-mix(in srgb, var(--workflow-border) 35%, transparent);
+  color: inherit;
+}
+.workflow-subflow-tab-active {
+  background: var(--workflow-surface);
+  border-color: var(--workflow-primary);
+  color: var(--workflow-primary);
+  font-weight: 600;
+}
+.workflow-subflow-count {
+  font-size: 11px;
+  opacity: 0.72;
+}
+.workflow-step-subflow {
+  border-style: double !important;
+  border-width: 3px !important;
+  border-color: var(--workflow-node-vision) !important;
+}
 .workflow-canvas { position: absolute; inset: 0; outline: none; }
 .workflow-canvas .react-flow {
   --xy-connectionline-stroke: var(--workflow-primary);

@@ -1,14 +1,14 @@
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
-import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Empty, Flex, Form, Image, Input, Modal, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Flex, Form, Image, Input, Modal, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ApartmentOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, RobotOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { PageContainer, ProForm, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
 import { history, Link, useLocation } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import defaultSettings from '../../config/defaultSettings';
-import { APIError, active, api, displayTime, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
+import { APIError, active, api, displayTime, downloadFile, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
 import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
@@ -563,6 +563,30 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
           { title: '操作', valueType: 'option', render: (_, item) => {
             const published = data.versions.find((version) => version.pluginId === item.id);
             const hasWorkflow = data.workflowIds?.includes(item.id);
+            const exportPublished = () => published && void action(async () => {
+              await downloadFile(`/plugins/${encodeURIComponent(item.id)}/versions/${encodeURIComponent(published.version)}/download`, `${item.id}-${published.version}.zip`);
+              void message.success(`已导出 ${item.draft.name} v${published.version}`);
+            });
+            const exportDraft = () => void action(async () => {
+              await downloadFile(`${workflowPath(item.id)}/export`, `${item.id}-${item.draft.version || 'draft'}-draft.zip`);
+              void message.success(`已导出「${item.draft.name}」在线草稿 ZIP`);
+            });
+            const exportAction = published && hasWorkflow ? (
+              <Dropdown key="export" trigger={['click']} menu={{
+                items: [
+                  { key: 'published', label: `导出已发布版本 (v${published.version})`, onClick: exportPublished },
+                  { key: 'draft', label: '导出在线草稿 ZIP', onClick: exportDraft },
+                ],
+              }}>
+                <Button type="link">导出</Button>
+              </Dropdown>
+            ) : published ? (
+              <Button key="export" type="link" onClick={exportPublished}>导出</Button>
+            ) : hasWorkflow ? (
+              <Button key="export" type="link" onClick={exportDraft}>导出</Button>
+            ) : (
+              <Tooltip key="export" title="暂无已发布版本或在线草稿可导出"><span tabIndex={0}><Button type="link" disabled>导出</Button></span></Tooltip>
+            );
             return [
               hasWorkflow ? <Button key="edit" type="link" onClick={() => history.push(editorPath(item.id))}>节点编辑</Button>
                 : <Button key="edit" type="link" onClick={() => setDetail({ kind: 'plugin', id: item.id })}>编辑草稿</Button>,
@@ -570,6 +594,7 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
                 ? <Tooltip key="convert" title="已有在线草稿，请打开节点编辑"><span tabIndex={0}><Button type="link" disabled>转为节点草稿</Button></span></Tooltip>
                 : <Button key="convert" type="link" onClick={() => setDetail({ kind: 'convert', id: item.id })}>转为节点草稿</Button>),
               <Button key="publish" type="link" onClick={() => setDetail({ kind: 'publish', id: item.id })}>{published ? '上传新版本' : '上传插件包'}</Button>,
+              exportAction,
               <Button key="distribute" type="link" disabled={!published} onClick={() => setDetail({ kind: 'distribute', id: item.id })}>分发</Button>,
               <Popconfirm key="delete" title={`删除全局插件「${item.draft.name}」？`}
                 description="将永久删除草稿、资源和全部发布版本。执行记录保留。" okText="确认删除" okButtonProps={{ danger: true }}

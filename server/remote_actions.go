@@ -28,11 +28,17 @@ type remoteActionPayload struct {
 	KeyCode    int    `json:"keyCode,omitempty"`
 	Package    string `json:"package,omitempty"`
 	DurationMs int    `json:"durationMs,omitempty"`
+	Op         string `json:"op,omitempty"`
+	Selector   string `json:"selector,omitempty"`
+	JS         string `json:"js,omitempty"`
+	Keyword    string `json:"keyword,omitempty"`
+	Index      int    `json:"index,omitempty"`
 }
 
 type remoteActionResult struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	Data  string `json:"data,omitempty"`
 }
 
 type remoteActionEnvelope struct {
@@ -145,6 +151,20 @@ func validateRemoteAction(a *remoteActionPayload) error {
 			a.DurationMs = 1000
 		}
 		a.DurationMs = clampInt(a.DurationMs, 100, 5000)
+	case "webview_dom":
+		a.Keyword = strings.TrimSpace(a.Keyword)
+		a.Package = strings.TrimSpace(a.Package)
+	case "webview_action":
+		a.Op = strings.ToLower(strings.TrimSpace(a.Op))
+		if a.Op == "" {
+			a.Op = "click"
+		}
+		if a.Op != "click" && a.Op != "input" && a.Op != "exists" && a.Op != "eval" {
+			return badRequest("不支持的 WebView 操作类型")
+		}
+		if len(a.Selector) > 1000 || len(a.Text) > 2000 || len(a.JS) > 8192 {
+			return badRequest("WebView 操作参数过长")
+		}
 	default:
 		return badRequest(fmt.Sprintf("不支持的远程操作类型：%s", a.Action))
 	}
@@ -226,7 +246,7 @@ func (s *remoteActionStore) finish(device, id string, res remoteActionResult) bo
 
 func (s *server) finishRemoteAction(c *gin.Context) {
 	noStore(c)
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var res remoteActionResult
 	if c.ShouldBindJSON(&res) != nil {
 		res = remoteActionResult{OK: false, Error: "设备返回的操作结果格式无效"}
@@ -427,19 +447,24 @@ func (s *server) listLauncherAppsSync(ctx context.Context, deviceID string) (lau
 	}
 }
 
-func (s *server) executeRemoteActionSync(ctx context.Context, deviceID string, action remoteActionPayload) error {
+func (s *server) executeRemoteActionWithData(ctx context.Context, deviceID string, action remoteActionPayload) (string, error) {
 	if err := s.ensureDeviceIdle(ctx, deviceID); err != nil {
-		return err
+		return "", err
 	}
 	res, err := s.remoteActions.dispatch(ctx, deviceID, action)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !res.OK {
 		if strings.TrimSpace(res.Error) != "" {
-			return errors.New(res.Error)
+			return "", errors.New(res.Error)
 		}
-		return errors.New("真机执行操作失败")
+		return "", errors.New("真机执行操作失败")
 	}
-	return nil
+	return res.Data, nil
+}
+
+func (s *server) executeRemoteActionSync(ctx context.Context, deviceID string, action remoteActionPayload) error {
+	_, err := s.executeRemoteActionWithData(ctx, deviceID, action)
+	return err
 }

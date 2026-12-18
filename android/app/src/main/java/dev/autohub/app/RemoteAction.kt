@@ -36,7 +36,7 @@ private fun escapeInputText(raw: String): String {
     return sb.toString()
 }
 
-internal fun executeRemoteAction(payloadJson: String) {
+internal fun executeRemoteAction(payloadJson: String): String {
     check(Process.myUid() == 2000 || Process.myUid() == 0) { "执行进程未以 shell 或 root 身份运行" }
     val obj = JSONObject(payloadJson)
     val action = obj.optString("action").trim()
@@ -108,6 +108,23 @@ internal fun executeRemoteAction(payloadJson: String) {
             val durationMs = obj.optInt("durationMs", 1000).coerceIn(100, 5000)
             Thread.sleep(durationMs.toLong())
         }
+        "webview_dom" -> {
+            return WebViewCdp.captureDomSnapshot(
+                keyword = obj.optString("keyword"),
+                packageName = obj.optString("package"),
+            )
+        }
+        "webview_action" -> {
+            return WebViewCdp.executeAction(
+                op = obj.optString("op", "click"),
+                selector = obj.optString("selector"),
+                text = obj.optString("text"),
+                jsCode = obj.optString("js"),
+                index = obj.optInt("index", 0),
+                packageName = obj.optString("package"),
+            )
+        }
         else -> error("不支持的远程操作类型：$action")
     }
+    return ""
 }

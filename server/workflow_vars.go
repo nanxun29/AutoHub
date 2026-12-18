@@ -9,7 +9,63 @@ const setVarAction = "AutoHubSetVar"
 const wakeUpAction = "AutoHubWakeUp"
 const clearInputAction = "AutoHubClearInput"
 const typeKeysAction = "AutoHubTypeKeys"
+const webViewAction = "AutoHubWebView"
 const httpRequestAction = "AutoHubHttp"
+
+type WorkflowWebView struct {
+	Op          string `json:"op"`                    // "click" | "input" | "exists" | "eval"
+	Selector    string `json:"selector,omitempty"`    // CSS selector
+	Text        string `json:"text,omitempty"`        // match text (click/exists) or input value (input)
+	JS          string `json:"js,omitempty"`          // JS expression/body for eval
+	Index       int    `json:"index,omitempty"`       // 0-based match index
+	PackageName string `json:"packageName,omitempty"` // optional preferred app package
+	SaveAs      string `json:"saveAs,omitempty"`
+	SaveRegex   string `json:"saveRegex,omitempty"`
+}
+
+func (w *WorkflowWebView) validate(incomplete bool) error {
+	if w == nil {
+		if incomplete {
+			return nil
+		}
+		return badRequest("请填写 WebView DOM 操作参数")
+	}
+	op := strings.ToLower(strings.TrimSpace(w.Op))
+	if op == "" {
+		op = "click"
+	}
+	switch op {
+	case "click", "exists":
+		if !incomplete && strings.TrimSpace(w.Selector) == "" && strings.TrimSpace(w.Text) == "" {
+			return badRequest("WebView 点击/检查须填写 CSS 选择器或元素文本")
+		}
+	case "input":
+		if !incomplete && w.Text == "" {
+			return badRequest("WebView 输入须填写要写入的文本或变量")
+		}
+	case "eval":
+		if !incomplete && strings.TrimSpace(w.JS) == "" {
+			return badRequest("WebView JS 执行须填写脚本内容")
+		}
+	default:
+		return badRequest("不支持的 WebView 操作类型，仅支持 click / input / exists / eval")
+	}
+	if len(w.Selector) > 1000 || len(w.Text) > 2000 || len(w.JS) > 8192 {
+		return badRequest("WebView 参数内容过长")
+	}
+	if w.Index < 0 || w.Index > 100 {
+		return badRequest("WebView 匹配序号须在 0 至 100")
+	}
+	if w.SaveAs != "" && !varNamePattern.MatchString(w.SaveAs) {
+		return badRequest("WebView 结果存入变量名无效")
+	}
+	if w.SaveRegex != "" {
+		if _, err := regexp.Compile(w.SaveRegex); err != nil {
+			return badRequest("WebView 提取正则无效：" + err.Error())
+		}
+	}
+	return nil
+}
 
 type WorkflowHTTP struct {
 	Method         string            `json:"method,omitempty"`
@@ -77,14 +133,19 @@ func validateWorkflowAll(graph Workflow, images []WorkflowImage, models ...Workf
 	if err := validateManifest(graph.Manifest); err != nil {
 		addErr(badRequest("任务须填写唯一标识、名称和入口节点"))
 	}
-	addErr(validateWorkflowLinks(graph, false))
+	expanded, err := expandSubflows(graph, false)
+	if err != nil {
+		addErr(err)
+		return issues
+	}
+	addErr(validateWorkflowLinks(expanded, false))
 	resources := map[string]bool{}
 	for _, img := range images {
 		resources[img.Name] = true
 	}
 	modelNames := workflowModelNames(models)
-	defaultsByNode := resolveNodeDefaults(graph)
-	for _, node := range graph.Nodes {
+	defaultsByNode := resolveNodeDefaults(expanded)
+	for _, node := range expanded.Nodes {
 		effective, _ := applyNodeDefaults(node, defaultsByNode[node.ID])
 		if _, err := buildNodePipeline(effective, resources, modelNames, false); err != nil {
 			addErr(err)

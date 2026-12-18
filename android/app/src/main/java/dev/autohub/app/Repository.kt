@@ -479,7 +479,7 @@ class Repository(private val context: Context) {
         }
         if (socket !== source) return
         val body = outcome.fold(
-            onSuccess = { JSONObject().put("ok", true) },
+            onSuccess = { data -> JSONObject().put("ok", true).apply { if (data.isNotEmpty()) put("data", data) } },
             onFailure = { JSONObject().put("ok", false).put("error", it.message ?: "远程操控执行失败") },
         ).toString().toRequestBody(JSON_TYPE)
         runCatching { client.newCall(deviceRequest("/remote-actions/$id").put(body).build()).execute().close() }

@@ -50,7 +50,7 @@ import './AIAssistModal.css';
 import type { AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
 
-type WorkflowPayload = { manifest: Manifest; nodes: any[] };
+type WorkflowPayload = { manifest: Manifest; nodes: any[]; subflows?: any[] };
 
 type SlashActionKey = 'explore' | 'edit' | 'inspect' | 'plan' | 'fix';
 
@@ -1040,18 +1040,55 @@ export default function AIAssistModal({
       if (buffer.trim()) {
         handleEventBlock(buffer);
       }
-      if (!finished && !receivedAnyData) {
-        setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+      const finalizeRunningSteps = (reason: string) => {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            const patchStep = (s: ToolStep): ToolStep =>
+              s.status === 'running' ? { ...s, status: 'done', ok: false, summary: s.summary || reason } : s;
+            return {
+              ...m,
+              toolSteps: m.toolSteps?.map(patchStep),
+              parts: m.parts?.map((p) => (p.type === 'tool' ? { type: 'tool', step: patchStep(p.step) } : p)),
+            };
+          }),
+        );
+      };
+
+      if (!finished) {
+        if (!receivedAnyData) {
+          setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+        } else {
+          finalizeRunningSteps('连接已中断');
+        }
       }
     } catch (err) {
+      const finalizeRunningSteps = (reason: string) => {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            const patchStep = (s: ToolStep): ToolStep =>
+              s.status === 'running' ? { ...s, status: 'done', ok: false, summary: s.summary || reason } : s;
+            return {
+              ...m,
+              toolSteps: m.toolSteps?.map(patchStep),
+              parts: m.parts?.map((p) => (p.type === 'tool' ? { type: 'tool', step: patchStep(p.step) } : p)),
+            };
+          }),
+        );
+      };
       if ((err as Error).name === 'AbortError') {
         if (!receivedAnyData) {
           setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+        } else {
+          finalizeRunningSteps('已手动停止');
         }
         return;
       }
       if (!receivedAnyData) {
         setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+      } else {
+        finalizeRunningSteps('执行中断');
       }
       setError((err as Error).message);
     } finally {
@@ -1550,7 +1587,7 @@ export default function AIAssistModal({
                           ) : (
                             <div key={part.step.id} className="ai-chat-tool-item">
                               <Space size={6}>
-                                {part.step.status === 'running' ? (
+                                {part.step.status === 'running' && isStreaming ? (
                                   <Spin size="small" />
                                 ) : part.step.ok ? (
                                   <CheckCircleOutlined style={{ color: token.colorSuccess }} />
@@ -1559,8 +1596,10 @@ export default function AIAssistModal({
                                 )}
                                 <span>{part.step.label}</span>
                               </Space>
-                              {part.step.summary && (
-                                <div className="ai-chat-tool-summary">{part.step.summary}</div>
+                              {(part.step.summary || (part.step.status === 'running' && !isStreaming)) && (
+                                <div className="ai-chat-tool-summary">
+                                  {part.step.summary || '已停止'}
+                                </div>
                               )}
                               {part.step.imageBase64 && (
                                 <div className="ai-chat-tool-thumb">
