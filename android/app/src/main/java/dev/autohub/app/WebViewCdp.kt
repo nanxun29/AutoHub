@@ -2,6 +2,7 @@ package dev.autohub.app
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.os.Process
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +12,7 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.OutputStream
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 
 internal const val WEBVIEW_ACTION = "AutoHubWebView"
 
@@ -20,35 +22,158 @@ internal data class WebViewSocketInfo(
     val packageName: String,
 )
 
+private data class DiscoveryResult(
+    val sockets: List<WebViewSocketInfo>,
+    val diagnostic: String,
+)
+
 internal object WebViewCdp {
-    private val socketPattern = Regex("""@((?:webview|xweb|tencent_tbs)_devtools_remote_(\d+))""")
+    private val socketPattern = Regex("""@([A-Za-z0-9_.:-]*devtools_remote[A-Za-z0-9_.:-]*)""")
+    private val trailingPidPattern = Regex("""_(\d+)$""")
+    private val focusedPkgPattern = Regex("""([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)/""")
     private val random = SecureRandom()
 
-    fun discoverSockets(preferredPackage: String = ""): List<WebViewSocketInfo> {
-        val raw = runCatching { File("/proc/net/unix").readText() }.getOrDefault("")
-        if (raw.isEmpty()) return emptyList()
-        val seen = LinkedHashSet<String>()
-        val results = ArrayList<WebViewSocketInfo>()
-        for (match in socketPattern.findAll(raw)) {
-            val name = match.groupValues[1]
-            if (!seen.add(name)) continue
-            val pid = match.groupValues[2].toIntOrNull() ?: continue
-            val pkg = runCatching {
-                File("/proc/$pid/cmdline").readBytes()
-                    .takeWhile { it != 0.toByte() }
-                    .toByteArray()
-                    .toString(Charsets.UTF_8)
-                    .trim()
-            }.getOrDefault("")
-            results.add(WebViewSocketInfo(name, pid, pkg))
+    private fun runCmdSilent(vararg args: String, timeoutSec: Long = 3): String {
+        return try {
+            val proc = ProcessBuilder(*args).redirectErrorStream(false).start()
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
+            if (!proc.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return ""
+            }
+            out
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun readProcNetUnix(): Pair<String, String> {
+        val directErr: String
+        try {
+            val text = File("/proc/net/unix").readText()
+            if (text.isNotEmpty()) return text to "direct(${text.length}B)"
+            directErr = "empty"
+        } catch (e: Throwable) {
+            directErr = e.javaClass.simpleName + ":" + (e.message ?: "")
+        }
+        val catText = runCmdSilent("/system/bin/cat", "/proc/net/unix")
+        if (catText.isNotEmpty()) return catText to "cat(${catText.length}B)"
+        val suText = runCmdSilent("su", "-c", "cat /proc/net/unix")
+        if (suText.isNotEmpty()) return suText to "su(${suText.length}B)"
+        return "" to "denied($directErr)"
+    }
+
+    private fun detectForegroundPackage(): String {
+        val winOut = runCmdSilent("/system/bin/dumpsys", "window")
+        for (line in winOut.lineSequence()) {
+            if (line.contains("mCurrentFocus") || line.contains("mFocusedApp")) {
+                val m = focusedPkgPattern.find(line)
+                if (m != null) {
+                    val pkg = m.groupValues[1]
+                    if (pkg != "dev.autohub.app" && pkg != "com.android.systemui") return pkg
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun canConnectAbstract(socketName: String): Boolean {
+        return try {
+            LocalSocket().use { sock ->
+                sock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun probeByPids(preferredPackage: String, fgPackage: String): Pair<List<WebViewSocketInfo>, Int> {
+        val psOut = runCmdSilent("/system/bin/ps", "-A", "-o", "PID,NAME")
+        if (psOut.isBlank()) return emptyList<WebViewSocketInfo>() to 0
+        val candidates = ArrayList<Pair<Int, String>>()
+        for (line in psOut.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("PID")) continue
+            val parts = trimmed.split(Regex("\\s+"), limit = 2)
+            if (parts.size < 2) continue
+            val pid = parts[0].toIntOrNull() ?: continue
+            val name = parts[1].trim()
+            if (!name.contains('.') || name.startsWith("dev.autohub.app")) continue
+            candidates.add(pid to name)
         }
         val pref = preferredPackage.trim()
-        return results.sortedWith(
+        val sorted = candidates.sortedWith(
+            compareByDescending<Pair<Int, String>> { pref.isNotEmpty() && it.second.startsWith(pref) }
+                .thenByDescending { fgPackage.isNotEmpty() && it.second.startsWith(fgPackage) }
+                .thenByDescending { it.first },
+        ).take(80)
+
+        val found = ArrayList<WebViewSocketInfo>()
+        val seen = LinkedHashSet<String>()
+        val prefixes = listOf(
+            "webview_devtools_remote_",
+            "xweb_devtools_remote_",
+            "tencent_tbs_devtools_remote_",
+        )
+        for ((pid, pkg) in sorted) {
+            for (prefix in prefixes) {
+                val sockName = "$prefix$pid"
+                if (seen.contains(sockName)) continue
+                if (canConnectAbstract(sockName)) {
+                    seen.add(sockName)
+                    found.add(WebViewSocketInfo(sockName, pid, pkg))
+                }
+            }
+        }
+        if (seen.add("chrome_devtools_remote") && canConnectAbstract("chrome_devtools_remote")) {
+            found.add(WebViewSocketInfo("chrome_devtools_remote", 0, fgPackage))
+        }
+        return found to sorted.size
+    }
+
+    private fun discoverSocketsWithDiag(preferredPackage: String = ""): DiscoveryResult {
+        val (raw, procStatus) = readProcNetUnix()
+        val seen = LinkedHashSet<String>()
+        val results = ArrayList<WebViewSocketInfo>()
+        if (raw.isNotEmpty()) {
+            for (match in socketPattern.findAll(raw)) {
+                val name = match.groupValues[1]
+                if (!seen.add(name)) continue
+                val pid = trailingPidPattern.find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val pkg = if (pid > 0) {
+                    runCatching {
+                        File("/proc/$pid/cmdline").readBytes()
+                            .takeWhile { it != 0.toByte() }
+                            .toByteArray()
+                            .toString(Charsets.UTF_8)
+                            .trim()
+                    }.getOrDefault("")
+                } else {
+                    ""
+                }
+                results.add(WebViewSocketInfo(name, pid, pkg))
+            }
+        }
+        val fgPkg = if (results.isEmpty() || preferredPackage.isBlank()) detectForegroundPackage() else ""
+        var probedCount = 0
+        if (results.isEmpty()) {
+            val (probed, count) = probeByPids(preferredPackage, fgPkg)
+            probedCount = count
+            results.addAll(probed)
+        }
+        val pref = preferredPackage.trim().ifEmpty { fgPkg }
+        val sorted = results.sortedWith(
             compareByDescending<WebViewSocketInfo> { pref.isNotEmpty() && it.packageName.startsWith(pref) }
                 .thenByDescending { it.socketName.startsWith("webview_devtools_remote_") }
                 .thenByDescending { it.pid },
         )
+        val diag = "uid=${Process.myUid()}, proc=$procStatus, fg=${fgPkg.ifEmpty { "-" }}, probed=$probedCount"
+        return DiscoveryResult(sorted, diag)
     }
+
+    fun discoverSockets(preferredPackage: String = ""): List<WebViewSocketInfo> =
+        discoverSocketsWithDiag(preferredPackage).sockets
 
     private fun openSocket(socketName: String, timeoutMs: Int = 8000): LocalSocket {
         val socket = LocalSocket()
@@ -95,16 +220,17 @@ internal object WebViewCdp {
     }
 
     private fun resolveTarget(preferredPackage: String = ""): Pair<WebViewSocketInfo, JSONObject> {
-        val sockets = discoverSockets(preferredPackage)
+        val discovery = discoverSocketsWithDiag(preferredPackage)
+        val sockets = discovery.sockets
         check(sockets.isNotEmpty()) {
-            "未检测到可调试的 WebView（请在 KernelSU 中开启目标应用的 WebView 调试并打开 H5 页面）"
+            "未检测到可调试的 WebView（${discovery.diagnostic}）。请在 KernelSU 中开启目标应用的 WebView 调试并打开 H5 页面"
         }
         var lastError: String? = null
         for (sock in sockets) {
             val pagesJson = try {
                 httpGet(sock.socketName, "/json")
             } catch (e: Throwable) {
-                lastError = e.message
+                lastError = "${sock.socketName}: ${e.message}"
                 continue
             }
             val arr = runCatching { JSONArray(pagesJson) }.getOrNull() ?: continue
@@ -127,7 +253,7 @@ internal object WebViewCdp {
             ).first()
             return sock to best
         }
-        error(lastError ?: "已发现 WebView 调试端口，但当前没有活跃的 H5 页面")
+        error(lastError ?: "已发现 WebView 调试端口（${sockets.joinToString { it.socketName }}），但当前没有活跃的 H5 页面")
     }
 
     private fun writeWsFrame(out: OutputStream, opcode: Int, payload: ByteArray) {
