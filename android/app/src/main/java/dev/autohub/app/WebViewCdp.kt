@@ -101,8 +101,10 @@ internal object WebViewCdp {
         }
         var lastError: String? = null
         for (sock in sockets) {
-            val pagesJson = runCatching { httpGet(sock.socketName, "/json") }.getOrElse {
-                lastError = it.message
+            val pagesJson = try {
+                httpGet(sock.socketName, "/json")
+            } catch (e: Throwable) {
+                lastError = e.message
                 continue
             }
             val arr = runCatching { JSONArray(pagesJson) }.getOrNull() ?: continue
