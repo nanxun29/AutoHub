@@ -1035,9 +1035,6 @@ func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) 
 		if content == "" {
 			continue
 		}
-		if len([]rune(content)) > 4000 {
-			return nil, badRequest("单条对话消息不能超过 4000 字")
-		}
 		cleaned = append(cleaned, aiAssistHistoryItem{Role: role, Content: content})
 	}
 	if len(cleaned) > 20 {
