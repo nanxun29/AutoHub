@@ -147,12 +147,34 @@ internal class WidgetTreeSession : Closeable {
         return null
     }
 
+    private fun refreshCache(service: UiAutomation) {
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            service.clearCache()
+            return
+        }
+        // Older releases have a shared cache. Some vendor builds hide both
+        // overloads, in which case rely on normal accessibility events.
+        try {
+            val type = Class.forName("android.view.accessibility.AccessibilityInteractionClient")
+            val client = type.getMethod("getInstance").invoke(null)
+            val shared = type.methods.firstOrNull { it.name == "clearCache" && it.parameterCount == 0 }
+            if (shared != null) {
+                shared.invoke(client)
+            } else {
+                val id = UiAutomation::class.java.getMethod("getConnectionId").invoke(service)
+                type.getMethod("clearCache", Int::class.javaPrimitiveType).invoke(client, id)
+            }
+        } catch (_: ReflectiveOperationException) {
+            // Cache invalidation is optional for reading the active window.
+        } catch (_: SecurityException) {
+            // Hidden APIs may be restricted by the device.
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun setFocusedText(text: String): Boolean {
         val service = connect()
-        if (android.os.Build.VERSION.SDK_INT >= 34) {
-            service.clearCache()
-        }
+        refreshCache(service)
         val root = activeAppRoot(service)
         try {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -185,14 +207,7 @@ internal class WidgetTreeSession : Closeable {
     fun read(): WidgetTree {
         val geometry = currentDisplay()
         val service = connect()
-        if (android.os.Build.VERSION.SDK_INT >= 34) {
-            service.clearCache()
-        } else {
-            // Android 13 exposes cache invalidation through the accessibility client of UiAutomation.
-            val client = Class.forName("android.view.accessibility.AccessibilityInteractionClient")
-            val connectionId = UiAutomation::class.java.getMethod("getConnectionId").invoke(service)
-            client.getMethod("clearCache", Int::class.javaPrimitiveType).invoke(client.getMethod("getInstance").invoke(null), connectionId)
-        }
+        refreshCache(service)
         val root = activeAppRoot(service)
         try {
             val widgets = ArrayList<AndroidWidget>()

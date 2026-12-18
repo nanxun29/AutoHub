@@ -19,7 +19,7 @@ android {
     }
     defaultConfig {
         applicationId = "dev.autohub.app"
-        minSdk = 33
+        minSdk = 30
         targetSdk = 35
         versionCode = providers.gradleProperty("autohubVersionCode").orNull?.toInt() ?: 10
         versionName = providers.gradleProperty("autohubVersionName").getOrElse("0.2.8")

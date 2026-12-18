@@ -216,9 +216,7 @@ class MaaConnection(private val context: Context) {
         val (source, destination) = ParcelFileDescriptor.createPipe()
         val result = async(Dispatchers.IO) {
             ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
-                input.readNBytes(2 * 1024 * 1024 + 1).also {
-                    check(it.size <= 2 * 1024 * 1024) { "控件快照超出大小限制" }
-                }
+                input.readSnapshot("控件")
             }
         }
         val error = destination.use { runner.widgetSnapshot(it) }
@@ -231,9 +229,7 @@ class MaaConnection(private val context: Context) {
         val (source, destination) = ParcelFileDescriptor.createPipe()
         val result = async(Dispatchers.IO) {
             ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
-                input.readNBytes(2 * 1024 * 1024 + 1).also {
-                    check(it.size <= 2 * 1024 * 1024) { "OCR 快照超出大小限制" }
-                }
+                input.readSnapshot("OCR ")
             }
         }
         val error = context.assets.openFd("maa-ocr/zh-cn.ocrpack").use { ocr ->

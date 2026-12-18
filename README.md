@@ -158,7 +158,7 @@ Android AutoHub 0.2.7 起，在「设备管理」或「执行详情」打开「�
 
 ## Android 和测试插件
 
-需要 JDK 17+、Gradle 8.14、Android SDK 35 和 ARM64 Android 13+ 设备。将服务端 `public-key` 的输出作为调试 APK 的 `autohubPublicKey` 构建属性，签名私钥仅保留在服务端。
+需要 JDK 17+、Gradle 8.14、Android SDK 35 和 ARM64 Android 11+ 设备（API 30 及以上）。将服务端 `public-key` 的输出作为调试 APK 的 `autohubPublicKey` 构建属性，签名私钥仅保留在服务端。
 
 ```powershell
 & ./scripts/setup-maa.ps1

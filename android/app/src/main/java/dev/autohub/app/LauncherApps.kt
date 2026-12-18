@@ -2,7 +2,6 @@ package dev.autohub.app
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.Base64
@@ -11,10 +10,11 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 // Query only launcher activities in the current profile, on explicit editor requests.
+@Suppress("DEPRECATION") // The Int flags overload also works on Android 11 and 12.
 internal fun launcherApps(context: Context, tests: Map<String, Boolean>): JSONObject {
     val pm = context.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-    val entries = pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+    val entries = pm.queryIntentActivities(intent, 0)
         .associateBy { it.activityInfo.packageName }
     val apps = JSONArray()
     val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)

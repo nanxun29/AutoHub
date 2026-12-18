@@ -17,18 +17,19 @@ internal data class TestCandidate(val pkg: String, val file: File?, val version:
 
 // A private, per-binding directory. An empty file authorizes testing an installed app only.
 // A nonempty file is the exact single APK approved on this device.
+@Suppress("DEPRECATION") // Use the API 30-compatible PackageManager overloads.
 internal class TestApps(private val context: Context, binding: String) {
     private val root = File(context.noBackupFilesDir, "test-apps")
     private val dir = File(root, binding.also { require(it.matches(Regex("[a-zA-Z0-9_-]+"))) })
     private val pm = context.packageManager
-    private val flags = PackageManager.PackageInfoFlags.of(0)
+    private val flags = 0
 
     fun list(): Map<String, Boolean> = dir.listFiles().orEmpty().filter { it.isFile && validTestPackage(it.name) }
         .associate { it.name to (it.length() > 0) }
 
     fun choices(): List<Pair<String, String>> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        return pm.queryIntentActivities(intent, 0)
             .filter { validTestPackage(it.activityInfo.packageName) &&
                 it.activityInfo.applicationInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0 }
             .distinctBy { it.activityInfo.packageName }
@@ -79,7 +80,7 @@ internal class TestApps(private val context: Context, binding: String) {
     private fun pin(pkg: String) = File(File(dir, ".signers"), pkg)
 
     private fun signer(pkg: String, file: File?): String {
-        val signing = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val signing = PackageManager.GET_SIGNING_CERTIFICATES
         val info = if (file == null) pm.getPackageInfo(pkg, signing) else pm.getPackageArchiveInfo(file.path, signing)
         check(info != null && info.packageName == pkg) { "APK 包名不匹配或安装包无效" }
         val certs = info.signingInfo?.apkContentsSigners
