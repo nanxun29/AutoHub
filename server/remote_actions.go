@@ -468,3 +468,27 @@ func (s *server) executeRemoteActionSync(ctx context.Context, deviceID string, a
 	_, err := s.executeRemoteActionWithData(ctx, deviceID, action)
 	return err
 }
+
+func (s *server) captureWebViewDom(c *gin.Context) {
+	noStore(c)
+	deviceID := strings.TrimSpace(c.Param("device"))
+	var input struct {
+		Keyword string `json:"keyword"`
+		Package string `json:"package"`
+	}
+	_ = c.ShouldBindJSON(&input)
+	data, err := s.executeRemoteActionWithData(c.Request.Context(), deviceID, remoteActionPayload{
+		Action:  "webview_dom",
+		Keyword: strings.TrimSpace(input.Keyword),
+		Package: strings.TrimSpace(input.Package),
+	})
+	if err != nil {
+		fail(c, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(data) == "" {
+		c.JSON(200, gin.H{"elements": []any{}})
+		return
+	}
+	c.Data(200, "application/json; charset=utf-8", []byte(data))
+}

@@ -1,7 +1,8 @@
 import { Button, Flex, Input, InputNumber, Select } from 'antd';
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, type Device } from '../api';
 import type { AIConfigItem } from './AISettings';
+import { WebViewPickerModal } from './WebViewPicker';
 import { Field } from './WorkflowRecognition';
 
 export type AIActSpec = { prompt: string; maxSteps?: number; configId?: string };
@@ -241,23 +242,49 @@ export function SubflowCallFields({
   </>;
 }
 
-export function WebViewFields({ value, update }: { value?: WebViewSpec; update: (value: WebViewSpec) => void }) {
+export function WebViewFields({
+  value,
+  devices = [],
+  preferredDevice,
+  update,
+}: {
+  value?: WebViewSpec;
+  devices?: Device[];
+  preferredDevice?: string;
+  update: (value: WebViewSpec) => void;
+}) {
+  const [pickerOpen, setPickerOpen] = useState(false);
   const cur: WebViewSpec = value ?? { op: 'click' };
   const op = cur.op ?? 'click';
   return <>
     <Field label="WebView 操作类型（需开启 WebView 调试，如 KernelSU）">
-      <Select
-        aria-label="WebView 操作类型"
-        value={op}
-        onChange={(nextOp) => update({ ...cur, op: nextOp })}
-        options={[
-          { value: 'click', label: '点击 DOM 元素 (click)' },
-          { value: 'input', label: '填入 H5 输入框 (input · 适配 Vue/React)' },
-          { value: 'exists', label: '检查元素可见 (exists)' },
-          { value: 'eval', label: '执行 JS 表达式 (eval)' },
-        ]}
-      />
+      <Flex vertical gap={6}>
+        <Select
+          aria-label="WebView 操作类型"
+          value={op}
+          onChange={(nextOp) => update({ ...cur, op: nextOp })}
+          options={[
+            { value: 'click', label: '点击 DOM 元素 (click)' },
+            { value: 'input', label: '填入 H5 输入框 (input · 适配 Vue/React)' },
+            { value: 'exists', label: '检查元素可见 (exists)' },
+            { value: 'eval', label: '执行 JS 表达式 (eval)' },
+          ]}
+        />
+        {op !== 'eval' && (
+          <Button size="small" onClick={() => setPickerOpen(true)}>
+            从真机抓取并拾取 DOM 元素
+          </Button>
+        )}
+      </Flex>
     </Field>
+    <WebViewPickerModal
+      open={pickerOpen}
+      devices={devices}
+      preferredDevice={preferredDevice}
+      op={op}
+      onClose={() => setPickerOpen(false)}
+      onPick={(patch) => update({ ...cur, ...patch })}
+    />
     {op !== 'eval' && (
       <Field label="CSS 选择器（支持 {{变量}}，留空则按下方文本匹配）">
         <Input

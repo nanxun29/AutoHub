@@ -686,7 +686,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {step.action === 'AIAct' && <AIActFields value={step.ai} update={(ai) => update({ ai })} />}
     {step.action === 'SetVariable' && <SetVariableFields value={step.variable} update={(variable) => update({ variable })} />}
     {step.action === 'HttpRequest' && <HttpRequestFields value={step.http} update={(http) => update({ http })} />}
-    {step.action === 'WebView' && <WebViewFields value={step.webview} update={(webview) => update({ webview })} />}
+    {step.action === 'WebView' && <WebViewFields value={step.webview} devices={devices} preferredDevice={appDevice} update={(webview) => update({ webview })} />}
     {step.action === 'CallSubflow' && (
       <SubflowCallFields
         value={step.subflow}

@@ -294,6 +294,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/devices/batch-install", s.batchInstallPlugin)
 	admin.POST("/devices/:device/self-update", s.selfUpdateDevice)
 	admin.POST("/devices/:device/widget-snapshots", s.startWidgetSnapshot)
+	admin.POST("/devices/:device/webview-dom", s.captureWebViewDom)
 	admin.GET("/devices/:device/widget-snapshots/:snapshot", s.readWidgetSnapshot)
 	admin.DELETE("/devices/:device/widget-snapshots/:snapshot", s.deleteWidgetSnapshot)
 	admin.POST("/devices/:device/ocr-snapshots", s.startOcrSnapshot)
