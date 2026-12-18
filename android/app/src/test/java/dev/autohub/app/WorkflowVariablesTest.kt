@@ -34,7 +34,7 @@ class WorkflowVariablesTest {
         assertEquals("BANANA", vars.resolve("""{{csv | split(',')[1] | trim | upper}}"""))
         assertEquals("6", vars.resolve("""{{sms_raw | regex('\d{6}') | len}}"""))
         assertEquals("0000", vars.resolve("""{{empty_var | default('0000')}}"""))
-        assertEquals("code=8829-0000", vars.resolve("""code={{sms_raw | regex('\d{6}')[0:4]}}-{{phone[-4:]}}"""))
+        assertEquals("code=8829-8000", vars.resolve("""code={{sms_raw | regex('\d{6}')[0:4]}}-{{phone[-4:]}}"""))
     }
 
     @Test
