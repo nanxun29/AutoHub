@@ -8,6 +8,7 @@ import (
 const setVarAction = "AutoHubSetVar"
 const wakeUpAction = "AutoHubWakeUp"
 const clearInputAction = "AutoHubClearInput"
+const typeKeysAction = "AutoHubTypeKeys"
 const httpRequestAction = "AutoHubHttp"
 
 type WorkflowHTTP struct {
@@ -98,6 +99,7 @@ type WorkflowVariable struct {
 	Name  string `json:"name"`
 	Value string `json:"value,omitempty"`
 	Op    string `json:"op,omitempty"` // "set" (default) or "inc"
+	Regex string `json:"regex,omitempty"`
 }
 
 func (v *WorkflowVariable) validate(incomplete bool) error {
@@ -119,6 +121,14 @@ func (v *WorkflowVariable) validate(incomplete bool) error {
 	}
 	if v.Op != "" && v.Op != "set" && v.Op != "inc" {
 		return badRequest("变量操作类型仅支持 set 或 inc")
+	}
+	if v.Regex != "" {
+		if len(v.Regex) > 500 {
+			return badRequest("变量提取正则过长")
+		}
+		if _, err := regexp.Compile(v.Regex); err != nil {
+			return badRequest("变量提取正则无效：" + err.Error())
+		}
 	}
 	return nil
 }

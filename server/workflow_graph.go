@@ -412,6 +412,13 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		fields["action"] = "Custom"
 		fields["custom_action"] = clearInputAction
 		fields["custom_action_param"] = map[string]any{}
+	case "TypeKeys":
+		if !incomplete && n.InputText == "" {
+			return invalid("请输入要逐键发送的文本或变量")
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = typeKeysAction
+		fields["custom_action_param"] = map[string]any{"text": n.InputText}
 	case "HttpRequest":
 		if err := n.HTTP.validate(incomplete); err != nil {
 			return invalid(err.Error())

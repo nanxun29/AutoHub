@@ -6,6 +6,7 @@ import {
   CloseCircleOutlined,
   CloseOutlined,
   CompassOutlined,
+  CopyOutlined,
   DeleteOutlined,
   DownOutlined,
   EditOutlined,
@@ -14,8 +15,10 @@ import {
   MobileOutlined,
   PictureOutlined,
   QuestionCircleOutlined,
+  ReloadOutlined,
   RightOutlined,
   RobotOutlined,
+  RollbackOutlined,
   SendOutlined,
   StopOutlined,
   ThunderboltOutlined,
@@ -505,6 +508,8 @@ export default function AIAssistModal({
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [streamingStage, setStreamingStage] = useState('');
   const [error, setError] = useState('');
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
   const autoScrollRef = useRef<boolean>(true);
   const lastScrollTopRef = useRef<number>(0);
@@ -1147,11 +1152,130 @@ export default function AIAssistModal({
     abortRef.current?.abort();
     setMessages([]);
     setError('');
+    setEditingMsgId(null);
+    setEditingDraft('');
     saveMessages(pluginId, saved, []);
     const trimmedId = pluginId.trim();
     if (saved && trimmedId) {
       void api(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`, { method: 'DELETE' }).catch(() => undefined);
     }
+  };
+
+  const getMessagePlainText = (msg: ChatMessage): string => {
+    if (msg.role === 'assistant' && msg.parts && msg.parts.length > 0) {
+      const joined = msg.parts
+        .filter((p): p is { type: 'text'; text: string } => p.type === 'text' && p.text.trim().length > 0)
+        .map((p) => p.text)
+        .join('\n\n')
+        .trim();
+      if (joined) return joined;
+    }
+    return msg.content;
+  };
+
+  const handleCopyMessage = async (msg: ChatMessage) => {
+    const text = getMessagePlainText(msg).trim();
+    if (!text) {
+      message.info('该消息暂无可复制的文本');
+      return;
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      message.success('已复制消息内容');
+    } catch {
+      message.error('复制失败，请手动选中复制');
+    }
+  };
+
+  const handleStartEdit = (msg: ChatMessage) => {
+    if (loading) return;
+    setEditingMsgId(msg.id);
+    setEditingDraft(getMessagePlainText(msg));
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMsgId(null);
+    setEditingDraft('');
+  };
+
+  const handleSaveEdit = async (msgId: string, resend: boolean) => {
+    if (loading) return;
+    const trimmed = editingDraft.trim();
+    if (!trimmed) {
+      message.warning('消息内容不能为空');
+      return;
+    }
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const target = messages[idx];
+    setEditingMsgId(null);
+    setEditingDraft('');
+    setError('');
+
+    if (target.role === 'user') {
+      const updatedUser: ChatMessage = { ...target, content: trimmed };
+      if (resend) {
+        const nextMessages = [...messages.slice(0, idx), updatedUser];
+        setMessages(nextMessages);
+        await sendHistory(nextMessages, updatedUser.action, updatedUser.imageBase64);
+      } else {
+        setMessages((prev) => prev.map((m) => (m.id === msgId ? updatedUser : m)));
+        message.success('已保存修改');
+      }
+      return;
+    }
+
+    // Assistant message: update content (and preserve any tool steps if present).
+    const toolParts = (target.parts ?? []).filter((p) => p.type === 'tool');
+    const updatedAssistant: ChatMessage = {
+      ...target,
+      content: trimmed,
+      parts: toolParts.length > 0 ? [...toolParts, { type: 'text', text: trimmed }] : undefined,
+    };
+    setMessages((prev) => prev.map((m) => (m.id === msgId ? updatedAssistant : m)));
+    message.success('已保存修改');
+  };
+
+  const handleDeleteMessage = (msgId: string, cascade: boolean) => {
+    if (loading) return;
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const nextMessages = cascade ? messages.slice(0, idx) : messages.filter((m) => m.id !== msgId);
+    setMessages(nextMessages);
+    setError('');
+    if (editingMsgId && !nextMessages.some((m) => m.id === editingMsgId)) {
+      setEditingMsgId(null);
+      setEditingDraft('');
+    }
+    message.success(cascade ? '已删除该条及之后的全部消息' : '已删除该条消息');
+  };
+
+  const handleRegenerate = async (msgId: string) => {
+    if (loading) return;
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const prefix = messages.slice(0, idx);
+    const lastUser = [...prefix].reverse().find((m) => m.role === 'user');
+    if (!lastUser) {
+      message.warning('该消息前没有用户提问，无法重新生成');
+      return;
+    }
+    setEditingMsgId(null);
+    setEditingDraft('');
+    setError('');
+    setMessages(prefix);
+    await sendHistory(prefix, lastUser.action, lastUser.imageBase64);
   };
 
   const handleApplyProposal = (msgId: string, proposal: ChatProposal) => {
@@ -1334,25 +1458,73 @@ export default function AIAssistModal({
               </div>
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, msgIdx) => {
               const isStreaming = msg.id === streamingId;
+              const isEditing = editingMsgId === msg.id;
+              const hasFollowing = msgIdx < messages.length - 1;
               const renderParts = msg.role === 'assistant' ? resolveRenderParts(msg) : [];
               const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && renderParts.length === 0;
               return (
                 <div
                   key={msg.id}
-                  className={`ai-chat-row ${msg.role === 'user' ? 'ai-chat-row-user' : 'ai-chat-row-assistant'}`}
+                  className={`ai-chat-row ${msg.role === 'user' ? 'ai-chat-row-user' : 'ai-chat-row-assistant'}${isEditing ? ' ai-chat-row-editing' : ''}`}
                 >
                   <div
                     className={`ai-chat-bubble ${
                       msg.role === 'user' ? 'ai-chat-bubble-user' : 'ai-chat-bubble-assistant'
-                    }`}
+                    }${isEditing ? ' ai-chat-bubble-editing' : ''}`}
                   >
-                    {msg.role === 'assistant' && msg.reasoning && (
+                    {msg.role === 'assistant' && msg.reasoning && !isEditing && (
                       <ReasoningBlock text={msg.reasoning} streaming={isReasoningOnly} />
                     )}
 
-                    {msg.role === 'user' ? (
+                    {isEditing ? (
+                      <div className="ai-chat-inline-edit">
+                        <Input.TextArea
+                          autoFocus
+                          autoSize={{ minRows: 2, maxRows: 10 }}
+                          value={editingDraft}
+                          onChange={(e) => setEditingDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCancelEdit();
+                            } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void handleSaveEdit(msg.id, msg.role === 'user');
+                            }
+                          }}
+                        />
+                        <Flex justify="flex-end" gap={6} wrap>
+                          <Button size="small" onClick={handleCancelEdit}>
+                            取消
+                          </Button>
+                          {msg.role === 'user' ? (
+                            <>
+                              <Button size="small" onClick={() => void handleSaveEdit(msg.id, false)}>
+                                仅保存
+                              </Button>
+                              <Button
+                                size="small"
+                                type="primary"
+                                icon={<SendOutlined />}
+                                onClick={() => void handleSaveEdit(msg.id, true)}
+                              >
+                                保存并重发
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="small"
+                              type="primary"
+                              onClick={() => void handleSaveEdit(msg.id, false)}
+                            >
+                              保存
+                            </Button>
+                          )}
+                        </Flex>
+                      </div>
+                    ) : msg.role === 'user' ? (
                       <div>
                         {msg.action && (
                           <Tag color="geekblue" style={{ marginBottom: 4, marginInlineEnd: 6 }}>
@@ -1476,9 +1648,85 @@ export default function AIAssistModal({
                       />
                     )}
                   </div>
-                  {msg.role === 'assistant' && msg.model && (
-                    <div className="ai-chat-meta">
-                      <span>{msg.model}</span>
+                  {!isStreaming && !isEditing && (
+                    <div className={`ai-chat-meta ${msg.role === 'user' ? 'ai-chat-meta-user' : ''}`}>
+                      {msg.role === 'assistant' && msg.model && <span>{msg.model}</span>}
+                      <div className="ai-chat-msg-actions">
+                        <Tooltip title="复制内容">
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<CopyOutlined />}
+                            aria-label="复制消息"
+                            onClick={() => void handleCopyMessage(msg)}
+                          />
+                        </Tooltip>
+                        <Tooltip title={msg.role === 'user' ? '编辑消息（支持保存并重发）' : '编辑回复内容'}>
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<EditOutlined />}
+                            aria-label="编辑消息"
+                            disabled={loading}
+                            onClick={() => handleStartEdit(msg)}
+                          />
+                        </Tooltip>
+                        {msg.role === 'assistant' && (
+                          <Tooltip title="重新生成此回复">
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<ReloadOutlined />}
+                              aria-label="重新生成"
+                              disabled={loading}
+                              onClick={() => void handleRegenerate(msg.id)}
+                            />
+                          </Tooltip>
+                        )}
+                        {hasFollowing ? (
+                          <Dropdown
+                            trigger={['click']}
+                            disabled={loading}
+                            menu={{
+                              onClick: ({ key }) => handleDeleteMessage(msg.id, key === 'cascade'),
+                              items: [
+                                {
+                                  key: 'single',
+                                  icon: <DeleteOutlined />,
+                                  label: '仅删除此条消息',
+                                },
+                                {
+                                  key: 'cascade',
+                                  icon: <RollbackOutlined />,
+                                  danger: true,
+                                  label: '删除此条及之后全部（回滚）',
+                                },
+                              ] satisfies MenuProps['items'],
+                            }}
+                          >
+                            <Tooltip title="删除或从此条回滚">
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<DeleteOutlined />}
+                                aria-label="删除消息"
+                                disabled={loading}
+                              />
+                            </Tooltip>
+                          </Dropdown>
+                        ) : (
+                          <Tooltip title="删除此条消息">
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<DeleteOutlined />}
+                              aria-label="删除消息"
+                              disabled={loading}
+                              onClick={() => handleDeleteMessage(msg.id, false)}
+                            />
+                          </Tooltip>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>

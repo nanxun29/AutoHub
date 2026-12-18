@@ -96,12 +96,63 @@
   width: 100%;
 }
 
+.ai-chat-row-editing {
+  width: 100%;
+  max-width: 100%;
+}
+
+.ai-chat-bubble-editing {
+  width: 100%;
+  background: var(--ai-chat-card-bg);
+  color: inherit;
+  border: 1px solid var(--ai-chat-user-bg);
+  white-space: normal;
+}
+
+.ai-chat-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .ai-chat-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   color: var(--ai-chat-muted);
+  width: 100%;
+  min-height: 22px;
+}
+
+.ai-chat-meta-user {
+  justify-content: flex-end;
+}
+
+.ai-chat-msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+}
+
+.ai-chat-row:hover .ai-chat-msg-actions,
+.ai-chat-row:focus-within .ai-chat-msg-actions {
+  opacity: 1;
+}
+
+.ai-chat-msg-actions .ant-btn {
+  color: var(--ai-chat-muted);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 12px;
+}
+
+.ai-chat-msg-actions .ant-btn:hover {
+  color: inherit;
 }
 
 .ai-chat-stage {

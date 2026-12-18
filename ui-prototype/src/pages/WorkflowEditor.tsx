@@ -30,7 +30,7 @@ import type { Receiver } from './NotificationSettings';
 import AIAssistModal from './AIAssistModal';
 import { AIActFields, DefaultsFields, HttpRequestFields, SetVariableFields, type AIActSpec, type HttpRequestSpec, type VariableSpec, type WorkflowDefaults } from './WorkflowAuxPanels';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ClearInput' | 'HttpRequest';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ClearInput' | 'HttpRequest';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[]; saveAs?: string; autoInput?: boolean };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
@@ -108,7 +108,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
   DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
-  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
+  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
 };
 const keyPresets = [
   { value: 4, label: '返回 (4)' }, { value: 3, label: '主页 (3)' }, { value: 187, label: '多任务 (187)' },
@@ -121,7 +121,7 @@ const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
   DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
-  InputText: FontSizeOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
+  InputText: FontSizeOutlined, TypeKeys: KeyOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
 };
 const recognitionIcons: Record<RecognitionSpec['recognition'], typeof AimOutlined> = {
   DirectHit: CheckCircleOutlined, ColorMatch: HighlightOutlined, TemplateMatch: PictureOutlined, OCR: ScanOutlined,
@@ -710,8 +710,11 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         <Button icon={<PlusOutlined />} onClick={() => update({ keyCodes: [...(step.keyCodes ?? []), 0] })}>添加键码</Button>
       </Flex>
     </Field>}
-    {step.action === 'InputText' && <Field label="要输入的文本（支持 {{last_code}} / {{var}} / {{var[0]}}）">
-      <Input.TextArea aria-label="要输入的文本" rows={3} placeholder="支持中文与流程变量，例如 {{sms_code}} 或 {{sms_code[0]}}" value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
+    {step.action === 'InputText' && <Field label="要输入的文本（支持 {{var[1]}} / {{var[0:4]}} / {{var | regex('\\d+')}} / 拼接）">
+      <Input.TextArea aria-label="要输入的文本" rows={3} placeholder="支持中文与流程变量，例如 {{sms_code}}、{{sms_code[0:4]}}、{{raw | regex('\\d{6}')}}" value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
+    </Field>}
+    {step.action === 'TypeKeys' && <Field label="要逐键发送的文本（仅 ASCII，支持变量/索引/正则/拼接）">
+      <Input.TextArea aria-label="要逐键发送的文本" rows={2} placeholder="模拟键盘逐字符按键，适合自定义验证码框/屏蔽粘贴的输入框，例如 {{sms_code}} 或 {{raw | regex('\\d{4}')}}" value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
     </Field>}
     </details>
     <details><summary>分组与备注</summary>

@@ -60,6 +60,22 @@ func TestWorkflowVariablesAndDefaultsRoundTrip(t *testing.T) {
 				Recognition: "DirectHit",
 				Action:      "InputText",
 				InputText:   "{{sms_code}}-{{order_no}}",
+				Next:        "extract_code",
+			},
+			{
+				ID:          "extract_code",
+				Label:       "正则提取前4位",
+				Recognition: "DirectHit",
+				Action:      "SetVariable",
+				Variable:    &WorkflowVariable{Name: "short_code", Value: "{{sms_code}}", Op: "set", Regex: `(\d{4})`},
+				Next:        "type_code",
+			},
+			{
+				ID:          "type_code",
+				Label:       "逐键输入验证码",
+				Recognition: "DirectHit",
+				Action:      "TypeKeys",
+				InputText:   "{{short_code}}",
 			},
 		},
 	}
@@ -76,6 +92,9 @@ func TestWorkflowVariablesAndDefaultsRoundTrip(t *testing.T) {
 	attach, _ := pipeline["ocr_read"]["attach"].(map[string]any)
 	if attach == nil || attach["autohubDefaultPolicy"] != true || attach["autohubSaveAs"] != "order_no" {
 		t.Fatalf("unexpected ocr_read attach: %#v", attach)
+	}
+	if pipeline["type_code"]["custom_action"] != typeKeysAction {
+		t.Fatalf("expected AutoHubTypeKeys custom action, got %#v", pipeline["type_code"])
 	}
 	// Package and re-import round trip
 	archive, err := packageWorkflow(graph, nil)
@@ -104,5 +123,11 @@ func TestWorkflowVariablesAndDefaultsRoundTrip(t *testing.T) {
 	}
 	if byID["set_var"].Action != "SetVariable" || byID["set_var"].Variable == nil || byID["set_var"].Variable.Name != "retry_cnt" || byID["set_var"].Variable.Op != "inc" {
 		t.Fatalf("set_var import mismatch: %#v", byID["set_var"])
+	}
+	if byID["extract_code"].Variable == nil || byID["extract_code"].Variable.Regex != `(\d{4})` {
+		t.Fatalf("extract_code regex lost on import: %#v", byID["extract_code"])
+	}
+	if byID["type_code"].Action != "TypeKeys" || byID["type_code"].InputText != "{{short_code}}" {
+		t.Fatalf("type_code import mismatch: %#v", byID["type_code"])
 	}
 }

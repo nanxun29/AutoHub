@@ -5,7 +5,7 @@ import type { AIConfigItem } from './AISettings';
 import { Field } from './WorkflowRecognition';
 
 export type AIActSpec = { prompt: string; maxSteps?: number; configId?: string };
-export type VariableSpec = { name: string; value?: string; op?: 'set' | 'inc' };
+export type VariableSpec = { name: string; value?: string; op?: 'set' | 'inc'; regex?: string };
 export type WorkflowDefaults = { timeout?: number; attempts?: number; intervalMs?: number };
 export type HttpRequestSpec = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -56,12 +56,18 @@ export function SetVariableFields({ value, update }: { value?: VariableSpec; upd
     </Field>
     <Field label="操作方式">
       <Select aria-label="变量操作" value={cur.op ?? 'set'} onChange={(op) => update({ ...cur, op })}
-        options={[{ value: 'set', label: '赋值（支持 {{变量}} 拼接）' }, { value: 'inc', label: '数值递增（如 +1）' }]} />
+        options={[{ value: 'set', label: '赋值（支持索引/切片/正则/拼接）' }, { value: 'inc', label: '数值递增（如 +1）' }]} />
     </Field>
-    <Field label={cur.op === 'inc' ? '递增步长（默认 1）' : '变量值（支持 {{last_code}} 等插值）'}>
-      <Input aria-label="变量值" placeholder={cur.op === 'inc' ? '1' : '例如：验证码 {{last_code}}'} value={cur.value ?? ''}
+    <Field label={cur.op === 'inc' ? '递增步长（默认 1）' : '变量值（支持 {{var[1]}} / {{var[0:4]}} / {{var | regex(\'\\d+\')}} / 拼接）'}>
+      <Input aria-label="变量值" placeholder={cur.op === 'inc' ? '1' : '例如：{{raw_sms | regex(\'\\d{6}\')}} 或 {{a}}-{{b[0:4]}}'} value={cur.value ?? ''}
         onChange={(e) => update({ ...cur, value: e.target.value })} />
     </Field>
+    {(cur.op ?? 'set') === 'set' && (
+      <Field label="正则提取（可选，对上方结果再做正则提取，优先取第 1 捕获组）">
+        <Input aria-label="变量提取正则" placeholder="例如：(\d{6}) 或 验证码[:：](\d+)" value={cur.regex ?? ''}
+          onChange={(e) => update({ ...cur, regex: e.target.value || undefined })} />
+      </Field>
+    )}
   </>;
 }
 

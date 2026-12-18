@@ -353,7 +353,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != wakeUpAction && name != clearInputAction && name != httpRequestAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != wakeUpAction && name != clearInputAction && name != typeKeysAction && name != httpRequestAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
@@ -363,6 +363,17 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		}
 		if name == clearInputAction {
 			node.Action = "ClearInput"
+			break
+		}
+		if name == typeKeysAction {
+			var tk struct {
+				Text string `json:"text"`
+			}
+			if err := read("custom_action_param", &tk); err != nil {
+				return node, fmt.Errorf("逐键输入参数无效")
+			}
+			node.Action = "TypeKeys"
+			node.InputText = tk.Text
 			break
 		}
 		if name == httpRequestAction {

@@ -161,6 +161,20 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         key(KeyEvent.KEYCODE_DEL, false)
     }.toInt() == 1
 
+    fun typeKeys(text: String, intervalMs: Long = 25L): Boolean = perform("逐键输入") {
+        check(text.isNotEmpty()) { "逐键输入内容为空" }
+        val keyMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+        val delay = intervalMs.coerceIn(0L, 500L)
+        for ((index, ch) in text.withIndex()) {
+            val events = keyMap.getEvents(charArrayOf(ch))
+            checkNotNull(events) { "逐键输入仅支持 ASCII 字符（数字、字母、符号），无法输入「$ch」" }
+            events.forEach { send(it) }
+            if (delay > 0L && index < text.length - 1) {
+                SystemClock.sleep(delay)
+            }
+        }
+    }.toInt() == 1
+
     fun operatorInput(action: org.json.JSONObject): Boolean {
         val kind = action.getString("kind")
         val frame = action.optJSONObject("frame")

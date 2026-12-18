@@ -180,6 +180,22 @@ class MaaService : IMaaService.Stub() {
             val clearInputAction = CustomAction { _, _, _, _, _, _, _, _ ->
                 if (local.clearInput()) 1.toByte() else 0.toByte()
             }
+            val typeKeysAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
+                    val rawText = cfg.optString("text")
+                    val resolved = variables.resolve(rawText)
+                    val intervalMs = cfg.optLong("intervalMs", 25L)
+                    if (resolved.isEmpty()) {
+                        diagnostics.stage("逐键输入失败 · 渲染后的文本为空")
+                        return@runCatching 0.toByte()
+                    }
+                    if (local.typeKeys(resolved, intervalMs)) 1.toByte() else 0.toByte()
+                }.getOrElse {
+                    diagnostics.stage("逐键输入异常 · ${it.message ?: it.javaClass.simpleName}")
+                    0.toByte()
+                }
+            }
             val httpAction = CustomAction { _, _, _, _, params, _, _, _ ->
                 runCatching {
                     val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
@@ -227,8 +243,15 @@ class MaaService : IMaaService.Stub() {
                     if (name.isEmpty()) return@runCatching 0.toByte()
                     val op = cfg.optString("op", "set").trim().lowercase()
                     val rawVal = cfg.optString("value")
-                    val resolved = if (op == "inc") variables.increment(name, variables.resolve(rawVal))
-                        else variables.resolve(rawVal).also { variables.set(name, it) }
+                    val regex = cfg.optString("regex").trim()
+                    val resolved = if (op == "inc") {
+                        variables.increment(name, variables.resolve(rawVal))
+                    } else {
+                        val interpolated = variables.resolve(rawVal)
+                        val finalVal = if (regex.isNotEmpty()) WorkflowVariables.extractText(interpolated, regex) else interpolated
+                        variables.set(name, finalVal)
+                        finalVal
+                    }
                     diagnostics.stage("变量「$name」已设置为「${resolved.take(30)}」")
                     1.toByte()
                 }.getOrDefault(0.toByte())
@@ -333,6 +356,9 @@ class MaaService : IMaaService.Stub() {
                 }
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubClearInput", clearInputAction, null).toInt() != 0) {
                     "无法注册内置清空输入框动作"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, TYPE_KEYS_ACTION, typeKeysAction, null).toInt() != 0) {
+                    "无法注册内置逐键输入动作"
                 }
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubHttp", httpAction, null).toInt() != 0) {
                     "无法注册内置 HTTP 请求动作"
