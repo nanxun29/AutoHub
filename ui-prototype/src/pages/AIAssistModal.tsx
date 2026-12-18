@@ -95,6 +95,7 @@ const SLASH_ACTIONS: SlashActionDef[] = [
 ];
 
 type ToolStep = {
+  durationMs?: number;
   id: string;
   tool: string;
   label: string;
@@ -153,6 +154,7 @@ type ChatProposal = {
 };
 
 type ChatMessage = {
+  reasoningMs?: number;
   id: string;
   role: 'user' | 'assistant';
   content: string;
@@ -342,18 +344,97 @@ function extractLeadingSlashAction(text: string): { action?: SlashActionKey; res
   };
 }
 
-function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
+type TurnSection = { type: 'text'; text: string } | { type: 'tools'; steps: ToolStep[] };
+
+function turnSections(parts: ChatPart[]): TurnSection[] {
+  const sections: TurnSection[] = [];
+  for (const part of parts) {
+    const last = sections[sections.length - 1];
+    if (part.type === 'text') {
+      if (part.text.trim()) sections.push(part);
+    } else if (last?.type === 'tools') {
+      last.steps.push(part.step);
+    } else {
+      sections.push({ type: 'tools', steps: [part.step] });
+    }
+  }
+  return sections;
+}
+
+function elapsed(ms?: number) {
+  if (ms == null) return '';
+  return ms < 100 ? '< 0.1 秒' : (ms / 1000).toFixed(1) + ' 秒';
+}
+
+function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean }) {
+  const { token } = theme.useToken();
+  const running = streaming && steps.find(step => step.status === 'running');
+  const failed = steps.filter(step => step.status === 'done' && step.ok === false).length;
+  const stopped = !streaming && steps.some(step => step.status === 'running');
+  const [expanded, setExpanded] = useState<boolean>();
+  const open = expanded ?? Boolean(running);
+  const total = steps.every(s => s.durationMs != null)
+    ? steps.reduce((sum, s) => sum + s.durationMs!, 0) : undefined;
+  return (
+    <div className="ai-tool-group">
+      <button className="ai-tool-toggle" type="button" aria-expanded={open} onClick={() => setExpanded(!open)}>
+        {open ? <DownOutlined /> : <RightOutlined />}
+        {running ? <Spin size="small" /> : failed || stopped
+          ? <CloseCircleOutlined style={{ color: token.colorError }} />
+          : <CheckCircleOutlined style={{ color: token.colorSuccess }} />}
+        <span>{running ? running.label + '…' : steps.length === 1 ? steps[0].label : `${steps.length} 次工具调用`}</span>
+        {failed > 0 && <span style={{ color: token.colorError }}>{failed} 失败</span>}
+        {stopped && <span>已停止</span>}
+        <span className="ai-tool-time">{elapsed(total)}</span>
+      </button>
+      {open && <div className="ai-chat-tools">
+        {steps.map(step => (
+          <div key={step.id} className="ai-chat-tool-item">
+            <div className="ai-tool-title">
+              {step.status === 'running' && streaming ? <Spin size="small" /> : step.ok
+                ? <CheckCircleOutlined style={{ color: token.colorSuccess }} />
+                : <CloseCircleOutlined style={{ color: token.colorError }} />}
+              <span>{step.label}</span>
+              <span className="ai-tool-time">{elapsed(step.durationMs)}</span>
+            </div>
+            {step.summary && <div className="ai-chat-tool-summary">
+              {step.summary.length > 160 || /[\r\n]|^\s*[[{]/.test(step.summary)
+                ? <details><summary>查看输出</summary><pre>{step.summary}</pre></details>
+                : step.summary}
+            </div>}
+            {step.imageBase64 && <div className="ai-chat-tool-thumb">
+              <Image src={imageDataSrc(step.imageBase64)} width={84} alt="真机画面" />
+            </div>}
+          </div>
+        ))}
+      </div>}
+    </div>
+  );
+}
+
+function TurnContent({ parts, streaming }: { parts: ChatPart[]; streaming: boolean }) {
+  const sections = turnSections(parts);
+  return <div className="ai-chat-segments">
+    {sections.map((section, index) => section.type === 'tools'
+      ? <ToolGroup key={section.steps[0].id} steps={section.steps} streaming={streaming} />
+      : <div key={index} className={index === sections.length - 1 ? 'ai-reply' : 'ai-progress'}>
+          <MarkdownView content={section.text} />
+        </div>)}
+  </div>;
+}
+
+function ReasoningBlock({ text, streaming, duration }: { text: string; streaming: boolean; duration?: number }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <div className="ai-chat-reasoning">
       <button
         type="button"
-        className="ai-chat-reasoning-toggle"
+        className="ai-chat-reasoning-toggle" aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
       >
         {expanded ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
         {streaming && <Spin size="small" />}
-        <span>{streaming ? '正在深度思考…（点击展开）' : `思考过程（${text.length} 字，点击${expanded ? '收起' : '展开'}）`}</span>
+        <span>{streaming ? '正在深度思考…（点击展开）' : `思考过程 · ${elapsed(duration) || text.length + " 字"}`}</span>
       </button>
       {expanded && <div className="ai-chat-reasoning-body">{text}</div>}
     </div>
@@ -791,6 +872,17 @@ export default function AIAssistModal({
       { id: assistantId, role: 'assistant', content: '', parts: [], createdAt: Date.now() },
     ]);
 
+    // Timings reflect the events observed by this client, excluding gaps between reasoning phases.
+    const toolStarts = new Map<string, number>();
+    let reasoningStart: number | undefined;
+    let reasoningMs = 0;
+    const finishReasoning = () => {
+      if (reasoningStart == null) return;
+      reasoningMs += performance.now() - reasoningStart;
+      reasoningStart = undefined;
+      const duration = Math.round(reasoningMs);
+      setMessages(prev => prev.map(m => m.id === assistantId ? {...m, reasoningMs: duration} : m));
+    };
     let receivedAnyData = false;
     let finished = false;
     let undoRecordedForTurn = false;
@@ -831,7 +923,7 @@ export default function AIAssistModal({
           let nextParts: ChatPart[] = (m.parts ?? [])
             .map((p): ChatPart => {
               if (p.type === 'tool') {
-                return { type: 'tool', step: finalToolMap.get(p.step.id) ?? { ...p.step, status: 'done' } };
+                return { type: 'tool', step: { ...p.step, status: 'done', ...finalToolMap.get(p.step.id) } };
               }
               return { type: 'text', text: p.text.trim() };
             })
@@ -844,8 +936,10 @@ export default function AIAssistModal({
             if (replyText) {
               nextParts.push({ type: 'text', text: replyText });
             }
-          } else if (!nextParts.some((p) => p.type === 'text') && replyText) {
-            nextParts = [...nextParts, { type: 'text', text: replyText }];
+          } else if (nextParts[nextParts.length - 1].type === 'tool' && replyText) {
+            const prefix = nextParts.flatMap(p => p.type === 'text' ? [p.text] : []).join('\n\n');
+            const tail = replyText.startsWith(prefix) ? replyText.slice(prefix.length).trim() : replyText;
+            if (tail) nextParts.push({ type: 'text', text: tail });
           }
 
           return {
@@ -931,6 +1025,8 @@ export default function AIAssistModal({
         } catch {
           return;
         }
+        if (eventName === 'reasoning') reasoningStart ??= performance.now();
+        else if (eventName !== 'status') finishReasoning();
         if (eventName === 'delta' && typeof parsed.text === 'string' && parsed.text) {
           receivedAnyData = true;
           setStreamingStage('');
@@ -953,6 +1049,7 @@ export default function AIAssistModal({
         } else if (eventName === 'tool_call' && parsed?.id) {
           receivedAnyData = true;
           setStreamingStage('');
+          toolStarts.set(parsed.id, performance.now());
           const step: ToolStep = {
             id: parsed.id,
             tool: parsed.tool,
@@ -971,6 +1068,9 @@ export default function AIAssistModal({
             ),
           );
         } else if (eventName === 'tool_result' && parsed?.id) {
+          const start = toolStarts.get(parsed.id);
+          const durationMs = start == null ? undefined : Math.round(performance.now() - start);
+          toolStarts.delete(parsed.id);
           receivedAnyData = true;
           setMessages((prev) =>
             prev.map((m) => {
@@ -980,6 +1080,7 @@ export default function AIAssistModal({
                   ? {
                       ...s,
                       status: 'done',
+                      durationMs,
                       ok: Boolean(parsed.ok),
                       summary: parsed.summary,
                       imageBase64: parsed.imageBase64,
@@ -1273,12 +1374,24 @@ export default function AIAssistModal({
       return;
     }
 
-    // Assistant message: update content (and preserve any tool steps if present).
-    const toolParts = (target.parts ?? []).filter((p) => p.type === 'tool');
+    // Keep tools anchored between the edited stages. When the user rewrites
+    // the entire reply, retain the tool history without guessing new boundaries.
+    const original = resolveRenderParts(target);
+    const toolParts = original.filter(p => p.type === 'tool');
+    const paragraphs = trimmed.split('\n\n');
+    const sizes = original.flatMap(p => p.type === 'text' ? [p.text.split('\n\n').length] : []);
+    const preserveStages = sizes.reduce((sum, n) => sum + n, 0) === paragraphs.length;
+    let offset = 0;
+    const editedParts: ChatPart[] = preserveStages ? original.map(p => {
+      if (p.type === 'tool') return p;
+      const start = offset;
+      offset += p.text.split('\n\n').length;
+      return { type: 'text', text: paragraphs.slice(start, offset).join('\n\n') };
+    }) : [...toolParts, {type: 'text', text: trimmed}];
     const updatedAssistant: ChatMessage = {
       ...target,
       content: trimmed,
-      parts: toolParts.length > 0 ? [...toolParts, { type: 'text', text: trimmed }] : undefined,
+      parts: editedParts,
     };
     setMessages((prev) => prev.map((m) => (m.id === msgId ? updatedAssistant : m)));
     message.success('已保存修改');
@@ -1512,7 +1625,7 @@ export default function AIAssistModal({
                     }${isEditing ? ' ai-chat-bubble-editing' : ''}`}
                   >
                     {msg.role === 'assistant' && msg.reasoning && !isEditing && (
-                      <ReasoningBlock text={msg.reasoning} streaming={isReasoningOnly} />
+                      <ReasoningBlock text={msg.reasoning} streaming={isReasoningOnly} duration={msg.reasoningMs} />
                     )}
 
                     {isEditing ? (
@@ -1580,40 +1693,7 @@ export default function AIAssistModal({
                         )}
                       </div>
                     ) : renderParts.length > 0 ? (
-                      <div className="ai-chat-segments">
-                        {renderParts.map((part, idx) =>
-                          part.type === 'text' ? (
-                            <MarkdownView key={`${msg.id}-txt-${idx}`} content={part.text} />
-                          ) : (
-                            <div key={part.step.id} className="ai-chat-tool-item">
-                              <Space size={6}>
-                                {part.step.status === 'running' && isStreaming ? (
-                                  <Spin size="small" />
-                                ) : part.step.ok ? (
-                                  <CheckCircleOutlined style={{ color: token.colorSuccess }} />
-                                ) : (
-                                  <CloseCircleOutlined style={{ color: token.colorError }} />
-                                )}
-                                <span>{part.step.label}</span>
-                              </Space>
-                              {(part.step.summary || (part.step.status === 'running' && !isStreaming)) && (
-                                <div className="ai-chat-tool-summary">
-                                  {part.step.summary || '已停止'}
-                                </div>
-                              )}
-                              {part.step.imageBase64 && (
-                                <div className="ai-chat-tool-thumb">
-                                  <Image
-                                    src={imageDataSrc(part.step.imageBase64)}
-                                    width={108}
-                                    alt="真机画面"
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          ),
-                        )}
-                      </div>
+                      <TurnContent parts={renderParts} streaming={isStreaming} />
                     ) : isStreaming && !msg.reasoning ? (
                       <Space size={8}>
                         <Spin size="small" />
