@@ -15,6 +15,8 @@ import (
 )
 
 type deviceMessage struct {
+	Result    string            `json:"result"`
+	Detail    string            `json:"detail"`
 	Debug     *debugState       `json:"debug"`
 	Kind      string            `json:"kind"`
 	ID        string            `json:"id"`
@@ -55,7 +57,11 @@ func (s *server) socket(c *gin.Context) {
 			case "debugState":
 				s.debug.update(id, connection, message.Debug)
 			case "ack":
-				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND acknowledged_at IS NULL", message.ID, id).Update("acknowledged_at", time.Now()).Error; err != nil {
+				result := message.Result
+				if result != "failed" && result != "success" && result != "accepted" {
+					result = "received"
+				}
+				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND acknowledged_at IS NULL", message.ID, id).Updates(map[string]any{"acknowledged_at": time.Now(), "result": result, "result_message": shortText(cleanNote(message.Detail), 350)}).Error; err != nil {
 					return
 				}
 			case "inventory":
@@ -108,6 +114,7 @@ func (s *server) socket(c *gin.Context) {
 		s.launchers.Delete(id)
 	}
 	lastPreview := ""
+	lastSent := map[string]time.Time{}
 	for {
 		select {
 		case <-done:
@@ -160,11 +167,25 @@ func (s *server) socket(c *gin.Context) {
 					return
 				}
 			}
-			var pending []Command
-			if s.db.Where("device_id = ? AND acknowledged_at IS NULL", id).Order("created_at, id").Limit(64).Find(&pending).Error != nil {
+			if err := promoteWaiting(s.db, id); err != nil {
 				return
 			}
+			var pending []Command
+			if s.db.Where("device_id = ? AND acknowledged_at IS NULL AND (kind NOT IN ('run','debugRun') OR EXISTS (SELECT 1 FROM runs WHERE runs.id = (commands.payload->>'id') AND runs.device_id = commands.device_id AND runs.status IN ('queued','running')))", id).Order("created_at, id").Limit(64).Find(&pending).Error != nil {
+				return
+			}
+			now := time.Now()
+			for key, sent := range lastSent {
+				if now.Sub(sent) > 10*time.Second {
+					delete(lastSent, key)
+				}
+			}
 			for _, command := range pending {
+				if sent, ok := lastSent[command.ID]; ok && now.Sub(sent) < 5*time.Second {
+					continue
+				}
+				command.SentAt = time.Now().UTC()
+				lastSent[command.ID] = now
 				_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
 				if connection.WriteJSON(command) != nil {
 					return
@@ -219,22 +240,25 @@ func (s *server) receiveEvents(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		if run.DeviceID != device {
+		if run.DeviceID != device || run.Status == "waiting" {
 			return gorm.ErrRecordNotFound
 		}
 		var items []Item
 		if err := json.Unmarshal(run.Items, &items); err != nil {
 			return err
 		}
-		if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&last).Error; err != nil {
+		var cursor struct{ Timeline, Device int }
+		if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence),0) AS timeline, count(*) FILTER (WHERE NOT server_event) AS device").Scan(&cursor).Error; err != nil {
 			return err
 		}
+		last = cursor.Device
+		closed := terminal(run.Status)
 		changed := false
 		for _, event := range input.Events {
 			if event.Sequence > 0 && event.Sequence <= last {
 				continue
 			}
-			if event.Sequence != last+1 || terminal(run.Status) || (event.Status != "running" && !terminal(event.Status)) ||
+			if event.Sequence != last+1 || (!closed && terminal(run.Status)) || (event.Status != "running" && !terminal(event.Status)) ||
 				event.CurrentItem < run.CurrentItem || event.CurrentItem > len(items) || event.Progress < run.Progress || event.Progress > 100 || len(event.Message) > 4000 || strings.TrimSpace(event.Message) == "" {
 				return badRequest("运行事件顺序或状态无效")
 			}
@@ -242,7 +266,8 @@ func (s *server) receiveEvents(c *gin.Context) {
 				event.Time = time.Now()
 			}
 			last = event.Sequence
-			entry := RunEvent{DeviceID: device, RunID: run.ID, Sequence: last, Status: event.Status, CurrentItem: event.CurrentItem, Progress: event.Progress, Message: event.Message, CreatedAt: event.Time}
+			cursor.Timeline++
+			entry := RunEvent{DeviceID: device, RunID: run.ID, Sequence: cursor.Timeline, Status: event.Status, CurrentItem: event.CurrentItem, Progress: event.Progress, Message: event.Message, CreatedAt: event.Time}
 			// The lock orders stream IDs by commit as well as by insertion, so SSE cursors cannot skip a concurrent commit.
 			if !changed {
 				if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
@@ -253,13 +278,16 @@ func (s *server) receiveEvents(c *gin.Context) {
 				return err
 			}
 			changed = true
-			if run.Status != "stopping" || terminal(event.Status) {
+			if closed {
+				continue
+			}
+			if (run.Status != "stopping" && run.Status != "unconfirmed") || terminal(event.Status) {
 				run.Status = event.Status
 			}
 			run.CurrentItem, run.Progress = event.CurrentItem, event.Progress
 			lastMessage = event.Message
 		}
-		if !changed {
+		if !changed || closed {
 			return nil
 		}
 		if terminal(run.Status) {
@@ -282,7 +310,16 @@ func (s *server) receiveEvents(c *gin.Context) {
 
 func (s *server) runEvents(c *gin.Context) {
 	entries := []RunEvent{}
-	if !report(c, s.db.Where("run_id = ?", c.Param("id")).Order("sequence").Find(&entries).Error) {
+	after, err := strconv.Atoi(c.DefaultQuery("after", "0"))
+	if err != nil || after < 0 {
+		fail(c, 400, "无效的日志起点")
+		return
+	}
+	q := s.db.WithContext(c.Request.Context()).Where("run_id = ? AND sequence > ?", c.Param("id"), after).Order("sequence")
+	if c.Query("after") != "" {
+		q = q.Limit(500)
+	}
+	if !report(c, q.Find(&entries).Error) {
 		c.JSON(200, entries)
 	}
 }

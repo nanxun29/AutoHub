@@ -12,13 +12,14 @@ export function latestVersions(data: Workspace) {
 export async function deliver(device: Device, plugin: string, version?: string) {
   if (!online(device)) throw new Error('设备离线');
   const root = '/devices/' + encodeURIComponent(device.id);
-  await api(version ? root + '/install' : root + '/plugins/' + encodeURIComponent(plugin),
+  const cmd = await api<{commandId?:string} | undefined>(version ? root + '/install' : root + '/plugins/' + encodeURIComponent(plugin),
     version ? json('POST', { pluginId: plugin, version }) : { method: 'DELETE' });
   const deadline = Date.now() + 60000;
   while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 1300));
-    const reply = await api<{ installed: Device['installed']; online: boolean }>(root + '/plugins', { cache: 'no-store' });
-    if (reply.installed[plugin] === version) return;
+    const reply = await api<{ installed: Device['installed']; online: boolean;result?:string;detail?:string }>(root + '/plugins' + (cmd?.commandId ? '?commandId='+encodeURIComponent(cmd.commandId) : ''), { cache: 'no-store' });
+    if (reply.result==='failed') throw new Error(reply.detail || '设备操作失败');
+    if ((!cmd?.commandId || reply.result) && reply.installed[plugin] === version) return;
     if (!reply.online) throw new Error('设备已离线，无法确认结果');
   }
   throw new Error('未收到设备确认，请检查手机提示和本地计划');

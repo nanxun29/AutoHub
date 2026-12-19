@@ -1,0 +1,292 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+type toolPolicy struct {
+	schema    aiToolDefinition
+	parallel  bool
+	resources []string
+	timeout   time.Duration
+}
+type toolRegistry map[string]toolPolicy
+
+func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry {
+	reg := toolRegistry{}
+	for _, d := range defs {
+		p := toolPolicy{schema: d, timeout: 10 * time.Second}
+		switch d.Function.Name {
+		case "parallel_review":
+			p.timeout = 120 * time.Second
+		case "search_docs", "search_runs", "search_project", "search_templates", "get_recent_runs":
+			p.parallel = true
+		case "web_search":
+			p.timeout = 65 * time.Second
+			p.parallel = true
+		case "copy_template", "save_template_image":
+			p.resources = []string{"plugin/" + plugin}
+			p.timeout = 30 * time.Second
+		case "crop_template_image":
+			p.resources = []string{"plugin/" + plugin, "device/" + device}
+			p.timeout = 30 * time.Second
+		case "capture_widgets", "capture_ocr", "capture_webview_dom", "device_action", "webview_action", "list_apps", "test_recognition", "run_draft_debug":
+			p.resources = []string{"device/" + device}
+			p.timeout = 30 * time.Second
+		default:
+			if isWorkflowMutationTool(d.Function.Name) {
+				p.resources = []string{"plugin/" + plugin}
+			}
+		}
+		reg[d.Function.Name] = p
+	}
+	return reg
+}
+func (p toolPolicy) budget(call aiToolCall) time.Duration {
+	if call.Tool != "run_draft_debug" {
+		return p.timeout
+	}
+	n := call.TimeoutSec
+	if n <= 0 {
+		n = 90
+	}
+	return time.Duration(max(15, min(n, 300))+15) * time.Second
+}
+
+// Scope the locks to the resource, not the chat. All compound acquisitions
+// use plugin before device. Canceled waiters never dispatch the tool.
+var resourceLocks sync.Map
+
+func acquireResources(ctx context.Context, keys []string) (func(), error) {
+	var held []chan struct{}
+	release := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			<-held[i]
+		}
+	}
+	for _, key := range keys {
+		v, _ := resourceLocks.LoadOrStore(key, make(chan struct{}, 1))
+		ch := v.(chan struct{})
+		select {
+		case ch <- struct{}{}:
+			held = append(held, ch)
+		case <-ctx.Done():
+			release()
+			return nil, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+type agentExecutor struct {
+	cb                          aiAssistCallbacks
+	deviceCtx                   *aiAssistDeviceContext
+	action                      string
+	readOnlyMode                bool
+	graph                       Workflow
+	images                      []WorkflowImage
+	models                      []WorkflowModel
+	mutated, hadIssue, repaired bool
+	summary                     string
+	reg                         toolRegistry
+}
+
+func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutput {
+	p, ok := e.reg[call.Tool]
+	if !ok {
+		return toolAnswer("", fmt.Errorf("未授权或不可用的工具 %s", call.Tool))
+	}
+	toolCtx, cancel := context.WithTimeout(ctx, p.budget(call))
+	defer cancel()
+	release, err := acquireResources(toolCtx, p.resources)
+	if err != nil {
+		return toolAnswer("", err)
+	}
+	defer release()
+	if e.cb.Workspace != nil && e.cb.Workspace.run != nil && e.cb.Workspace.run.hasInput() {
+		return toolAnswer("", fmt.Errorf("用户已追加指令，暂缓执行"))
+	}
+	if toolCtx.Err() != nil {
+		return toolAnswer("", toolCtx.Err())
+	}
+	out := e.dispatch(toolCtx, call)
+	if toolCtx.Err() == context.DeadlineExceeded {
+		out = toolAnswer("", fmt.Errorf("%s 超时", call.Tool))
+		out.Unknown = len(p.resources) > 0
+		return out
+	}
+	return out
+}
+
+// Only pre-dispatch a contiguous group of read-only tools. Deliver outcomes
+// in the model's order and never cross a mutation, question or invalid call.
+func (e *agentExecutor) reads(ctx context.Context, wire []aiWireToolCall, limit int) []aiToolOutput {
+	var calls []aiToolCall
+	web := false
+	for _, tc := range wire {
+		name := strings.ToLower(strings.TrimSpace(tc.Function.Name))
+		if len(calls) >= min(4, limit) || !e.reg[name].parallel || name == "web_search" && web {
+			break
+		}
+		var call aiToolCall
+		if json.Unmarshal([]byte(tc.Function.Arguments), &call) != nil {
+			break
+		}
+		call.Tool = name
+		calls = append(calls, call)
+		web = web || name == "web_search"
+	}
+	if len(calls) < 2 {
+		return nil
+	}
+	out := make([]aiToolOutput, len(calls))
+	var group sync.WaitGroup
+	for i, call := range calls {
+		group.Add(1)
+		go func() { defer group.Done(); out[i] = e.execute(ctx, call) }()
+	}
+	group.Wait()
+	return out
+}
+
+func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToolOutput {
+	cb, readOnlyMode, action, deviceCtx := e.cb, e.readOnlyMode, e.action, e.deviceCtx
+	var toolOut aiToolOutput
+	if cb.Workspace != nil && cb.Workspace.handles(call.Tool) {
+		var img WorkflowImage
+		img, toolOut = cb.Workspace.execute(toolCtx, call, e.graph, readOnlyMode)
+		if img.Name != "" && toolOut.OK {
+			e.images = append(e.images, img)
+		}
+	} else if call.Tool == "validate_workflow" {
+		if _, err := compileWorkflow(e.graph, e.images, e.models...); err != nil {
+			toolOut = aiToolOutput{
+				OK:         false,
+				Summary:    "校验未通过",
+				TextForLLM: fmt.Sprintf("当前画布（共 %d 个节点）校验未通过：%s", len(e.graph.Nodes), err.Error()),
+			}
+		} else {
+			toolOut = aiToolOutput{
+				OK:         true,
+				Summary:    fmt.Sprintf("校验通过（共 %d 个节点）", len(e.graph.Nodes)),
+				TextForLLM: fmt.Sprintf("当前画布（共 %d 个节点）校验通过，无结构或参数错误。", len(e.graph.Nodes)),
+			}
+		}
+	} else if call.Tool == "get_recent_runs" {
+		if cb.FetchRecentRuns != nil {
+			toolOut = cb.FetchRecentRuns(toolCtx, call.Limit)
+		} else {
+			toolOut = aiToolOutput{OK: false, Summary: "暂不可用", TextForLLM: "当前环境不支持读取运行记录。"}
+		}
+	} else if call.Tool == "test_recognition" {
+		if cb.TestRecognition == nil {
+			toolOut = aiToolOutput{OK: false, Summary: "未关联真机", TextForLLM: "当前未关联在线真机，无法测试识别规则。"}
+		} else {
+			var target WorkflowNode
+			found := false
+			if call.Node != nil && strings.TrimSpace(call.Node.Recognition) != "" {
+				target = *call.Node
+				found = true
+			} else if nid := strings.TrimSpace(call.NodeID); nid != "" {
+				for _, n := range e.graph.Nodes {
+					if n.ID == nid {
+						target = n
+						found = true
+						break
+					}
+				}
+				if !found {
+					toolOut = aiToolOutput{OK: false, Summary: "节点不存在", TextForLLM: fmt.Sprintf("当前画布中找不到节点 id=%q。", nid)}
+				}
+			} else {
+				toolOut = aiToolOutput{OK: false, Summary: "缺少参数", TextForLLM: "请传入 nodeId（当前画布节点 ID）或 node（临时识别配置）。"}
+			}
+			if found {
+				fresh := true
+				if call.Fresh != nil {
+					fresh = *call.Fresh
+				}
+				toolOut = cb.TestRecognition(toolCtx, target, fresh)
+			}
+		}
+	} else if call.Tool == "run_draft_debug" {
+		if readOnlyMode {
+			msg := fmt.Sprintf("当前处于 /%s 只读模式，禁止在真机上试跑草稿。", action)
+			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
+		} else if deviceCtx == nil || !deviceCtx.AllowControl {
+			toolOut = aiToolOutput{OK: false, Summary: "未授权操控真机", TextForLLM: "请先关联真机并开启「允许 AI 操控真机」后再试跑草稿。"}
+		} else if cb.RunDraftDebug != nil {
+			toolOut = cb.RunDraftDebug(toolCtx, cloneWorkflow(e.graph), e.images, e.models, call.Entry, call.DebugNode, call.TimeoutSec)
+		} else {
+			toolOut = aiToolOutput{OK: false, Summary: "暂不可用", TextForLLM: "当前环境不支持真机草稿试跑。"}
+		}
+	} else if call.Tool == "crop_template_image" {
+		if readOnlyMode {
+			msg := fmt.Sprintf("当前处于 /%s 只读模式，不允许保存模板图片。", action)
+			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
+		} else if cb.CropTemplateImage != nil {
+			overwrite := false
+			if call.Overwrite != nil {
+				overwrite = *call.Overwrite
+			}
+			savedImg, out := cb.CropTemplateImage(toolCtx, call.Name, call.X, call.Y, call.Width, call.Height, overwrite)
+			toolOut = out
+			if out.OK && savedImg.Name != "" {
+				replaced := false
+				for i := range e.images {
+					if strings.EqualFold(e.images[i].Name, savedImg.Name) {
+						e.images[i] = savedImg
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					e.images = append(e.images, savedImg)
+				}
+			}
+		} else {
+			toolOut = aiToolOutput{OK: false, Summary: "暂不可用", TextForLLM: "当前未关联在线真机或不支持裁剪模板图片。"}
+		}
+	} else if isWorkflowMutationTool(call.Tool) {
+		if readOnlyMode {
+			msg := fmt.Sprintf("当前处于 /%s 只读模式，不允许修改画布，请直接向用户输出文字分析或方案。", action)
+			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
+		} else {
+			ok, sum, valid, valErr, llmText := applyWorkflowMutation(&e.graph, call, e.images, e.models)
+			toolOut = aiToolOutput{OK: ok, Summary: sum, TextForLLM: llmText}
+			if ok {
+				e.mutated = true
+				e.summary = sum
+				if !valid {
+					e.hadIssue = true
+				} else if e.hadIssue {
+					e.repaired = true
+				}
+				if cb.OnWorkflowUpdate != nil {
+					cb.OnWorkflowUpdate(cloneWorkflow(e.graph), sum, valid, valErr)
+				}
+			}
+		}
+	} else if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
+		if readOnlyMode && (call.Tool == "device_action" || call.Tool == "webview_action") {
+			msg := fmt.Sprintf("当前处于 /%s 只读模式，禁止操控真机，请仅使用只读采集或输出文字。", action)
+			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
+		} else {
+			toolOut = deviceCtx.ExecuteTool(toolCtx, call)
+		}
+	} else {
+		msg := "当前未关联在线真机，无法调用真机工具：" + call.Tool
+		toolOut = aiToolOutput{OK: false, Summary: "未关联真机", TextForLLM: msg}
+	}
+
+	return toolOut
+}

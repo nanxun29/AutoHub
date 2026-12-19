@@ -45,6 +45,7 @@ import {
 } from 'antd';
 import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, TouchEvent, WheelEvent } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import AgentContext, { applies, type Compact, type Usage } from './AgentContext';
 import { api, json, online, type Device, type Manifest } from '../api';
 import './AIAssistModal.css';
 import type { AIConfigItem } from './AISettings';
@@ -52,7 +53,7 @@ import MarkdownView from './MarkdownView';
 
 type WorkflowPayload = { manifest: Manifest; nodes: any[]; subflows?: any[] };
 
-type SlashActionKey = 'explore' | 'edit' | 'inspect' | 'plan' | 'fix';
+type SlashActionKey = 'context' | 'compact' | 'explore' | 'edit' | 'inspect' | 'plan' | 'fix';
 
 type SlashActionDef = {
   key: SlashActionKey;
@@ -62,6 +63,8 @@ type SlashActionDef = {
 };
 
 const SLASH_ACTIONS: SlashActionDef[] = [
+  {key:'context',label:'上下文与项目记忆',desc:'查看用量和管理当前插件的记忆',icon:<CompassOutlined />},
+  {key:'compact',label:'压缩对话',desc:'保留最近消息和重要约束',icon:<CompassOutlined />},
   {
     key: 'explore',
     label: '边探索真机边建节点',
@@ -154,6 +157,7 @@ type ChatProposal = {
 };
 
 type ChatMessage = {
+  attachmentId?: string;
   reasoningMs?: number;
   id: string;
   role: 'user' | 'assistant';
@@ -399,7 +403,7 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
             </div>
             {step.summary && <div className="ai-chat-tool-summary">
               {step.summary.length > 160 || /[\r\n]|^\s*[[{]/.test(step.summary)
-                ? <details><summary>查看输出</summary><pre>{step.summary}</pre></details>
+                ? <details><summary>查看输出</summary><pre>{step.summary.length > 6000 ? step.summary.slice(0, 6000) + '…' : step.summary}</pre></details>
                 : step.summary}
             </div>}
             {step.imageBase64 && <div className="ai-chat-tool-thumb">
@@ -550,7 +554,39 @@ function QuestionCard({
   );
 }
 
+type TaskSnapshot = {
+  Completed?: number[];
+  Status: string;
+  Tokens: number; Window: number; Estimated: boolean; Retries: number;
+  DeviceID: string; Summary: string; AttachmentID: string; Inbox?: string[];
+  Goal: string; Stage: string; Tasks?: string[]; Reply: string; Error: string;
+  Sequence: number; Workflow?: WorkflowPayload; Revision: number; Valid: boolean;
+  Question?: ChatQuestion;
+  Steps?: { Label: string; Summary: string; OK: boolean; Pending: boolean; Unknown: boolean; Elapsed: number }[];
+};
+
+type TaskRow = { ID: string; Status: string; Goal: string; UpdatedAt: string };
+type TaskEvent = { Seq: number; Kind: string; CreatedAt: string; Payload: Record<string, unknown> };
+const taskLabels: Record<string, string> = {
+  queued: '等待执行', running: '执行中', waiting_user: '等待输入', paused: '已暂停',
+  pausing: '暂停中', canceling: '停止中', canceled: '已取消', interrupted: '异常中断',
+  completed: '已完成', failed: '执行失败',
+};
+const taskActive = (status?: string) => ['running', 'queued', 'pausing', 'canceling'].includes(status ?? '');
+
+async function originalPng(file: File) {
+  if (file.type !== 'image/png') return '';
+  if (file.size > 16 * 1024 * 1024) throw new Error('PNG 原图不能超过 16 MiB');
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取 PNG 失败'));
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function AIAssistModal({
+  revision, onResources,
   open,
   pluginId,
   saved = true,
@@ -564,6 +600,8 @@ export default function AIAssistModal({
   open: boolean;
   pluginId: string;
   saved?: boolean;
+  revision: number;
+  onResources: (revision: number, images: { name: string; width: number; height: number }[]) => void;
   graph: WorkflowPayload;
   selectedNodeId?: string;
   devices?: Device[];
@@ -586,6 +624,98 @@ export default function AIAssistModal({
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState(false);
+  const original = useRef<{preview: string; png: string} | undefined>(undefined);
+  const [reviews, setReviews] = useState<{id:string;question:string;status:string;millis:number;tokens:number;estimated:boolean;result:string}[]>([]);
+  const [completed,setCompleted] = useState<number[]>([]);
+  const [tasks, setTasks] = useState<string[]>([]);
+  const [snapshot, setSnapshot] = useState<TaskSnapshot>();
+  const taskKey = storageKey(pluginId, saved) + ':active';
+  const taskURL = '/plugins/' + encodeURIComponent(pluginId) + '/ai-tasks/';
+  const activeTask = useRef('');
+  const [taskRows, setTaskRows] = useState<TaskRow[]>([]);
+  const [selectedTask, setSelectedTask] = useState('');
+  const [eventLog, setEventLog] = useState<TaskEvent[]>([]);
+  const [progress, setProgress] = useState<Usage>();
+  const [contextFocus, setContextFocus] = useState<string>();
+  const [compact, setCompact] = useState<Compact>();
+  const memoryPlugin = saved ? pluginId.trim() : '';
+  useEffect(() => {setCompact(undefined);setContextFocus(undefined);}, [memoryPlugin]);
+  const [retries, setRetries] = useState(0);
+  const [extraInput, setExtraInput] = useState('');
+  const [visibleCount, setVisibleCount] = useState(30);
+  const [taskNotice, setTaskNotice] = useState('');
+  const busyTask = taskActive(snapshot?.Status);
+  useEffect(() => {
+    setSnapshot(undefined); setReviews([]); setTasks([]); setTaskRows([]); setSelectedTask('');
+    setGlobalSearch(false); setProgress(undefined); setRetries(0); setTaskNotice('');
+    setEventLog([]); setExtraInput(''); setVisibleCount(30);
+    original.current = undefined;
+    activeTask.current = '';
+  }, [taskKey]);
+
+  useEffect(() => {
+    if (!saved || !open || loading) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let failures = 0;
+    let after = 0;
+    let id = selectedTask || sessionStorage.getItem(taskKey) || '';
+    const poll = async () => {
+      try {
+        if (!after) {
+          const history = await api<{ tasks: TaskRow[] }>(taskURL.slice(0, -1));
+          if (disposed) return;
+          const rows = history.tasks ?? [];
+          setTaskRows(rows);
+          if (!id) id = rows.find(row => taskActive(row.Status))?.ID ?? '';
+          if (!id) { setTaskNotice(''); return; }
+        }
+        const path = taskURL + encodeURIComponent(id);
+        const state = await api<TaskSnapshot>(path);
+        if (disposed) return;
+        activeTask.current = id;
+        if (!after) setEventLog([]);
+        setSnapshot(state);
+        setTasks(state.Tasks ?? []);setCompleted(state.Completed ?? []);
+        setProgress(state); setRetries(state.Retries);
+        const data = await api<{ events: TaskEvent[] }>(path + '/events?after=' + after);
+        if (disposed) return;
+        const events = data.events ?? [];
+        if (events.length) {
+          after = events[events.length - 1].Seq;
+          setEventLog(prev => [...prev, ...events].slice(-200));
+        }
+        failures = 0;
+        setTaskNotice('');
+        if (taskActive(state.Status) || events.length === 100) timer = setTimeout(poll, events.length === 100 ? 20 : 1800);
+      } catch (err) {
+        if (disposed) return;
+        if ((err as {status?: number}).status === 404) {
+          sessionStorage.removeItem(taskKey);
+          setTaskNotice('任务已过期或未创建，可从历史列表重新选择。');
+          return;
+        }
+        setTaskNotice('连接中断，正在重试…');
+        timer = setTimeout(poll, Math.min(15000, 1000 * 2 ** failures++));
+      }
+    };
+    void poll();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [saved, open, loading, taskKey, taskURL, selectedTask]);
+  const forgetTask = () => {
+    sessionStorage.removeItem(taskKey);
+    activeTask.current = '';
+    setSelectedTask(''); setEventLog([]); setSnapshot(undefined);
+  };
+  const controlTask = async (op: 'input' | 'pause') => {
+    if (!activeTask.current) return;
+    try {
+      await api(taskURL + encodeURIComponent(activeTask.current) + '/' + op, json('POST', { text: extraInput.trim() }));
+      if (op === 'input') { setExtraInput(''); message.success('指令已排队，将在下一步处理'); }
+      else message.info('正在暂停，等待当前操作结束');
+    } catch (err) { message.error((err as Error).message); }
+  };
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [streamingStage, setStreamingStage] = useState('');
   const [error, setError] = useState('');
@@ -601,7 +731,26 @@ export default function AIAssistModal({
   const sessionKeyRef = useRef<string>(storageKey(pluginId, saved));
   const prevSavedRef = useRef<boolean>(saved);
   const serverHydratedKeyRef = useRef<string>('');
-  const serverSyncTimerRef = useRef<number | null>(null);
+  const syncState = useRef({revision:0, written:'', queue:Promise.resolve(), blocked:false});
+  const liveMessages = useRef(messages);
+  liveMessages.current = messages;
+  const [syncError, setSyncError] = useState('');
+  const [reloadCounter, reloadSession] = useState(0);
+  const writeSession = (id:string, rows:ChatMessage[]) => {
+    const state = syncState.current;
+    const payload = stripHeavyFields(rows);
+    const serialized = JSON.stringify(payload);
+    state.queue = state.queue.then(async () => {
+      if (state.blocked || state.written === serialized) return;
+      const result = await api<{revision:number}>('/plugins/'+encodeURIComponent(id)+'/ai-session',
+        json('PUT',{revision:state.revision, messages:payload}));
+      state.revision = result.revision;
+      state.written = serialized;
+    }).catch((e: Error)=>{
+      state.blocked = true;
+      if (syncState.current === state) setSyncError('对话未同步。' + e.message);
+    });
+  };
   const abortRef = useRef<AbortController | null>(null);
 
   const effectiveReadOnly = locked || permissionMode === 'readonly';
@@ -638,9 +787,7 @@ export default function AIAssistModal({
   }, [slashQuery, slashMenuOpen]);
 
   useEffect(() => {
-    if (!deviceId && onlineDevices.length === 1) {
-      setDeviceId(onlineDevices[0].id);
-    } else if (deviceId && !onlineDevices.some((d) => d.id === deviceId)) {
+    if (deviceId && !onlineDevices.some((d) => d.id === deviceId)) {
       setDeviceId(undefined);
     }
   }, [onlineDevices, deviceId]);
@@ -651,6 +798,10 @@ export default function AIAssistModal({
     const wasUnsaved = !prevSavedRef.current;
     prevSavedRef.current = saved;
 
+    if (sessionKeyRef.current !== nextKey) {
+      syncState.current = {revision:0,written:'',queue:Promise.resolve(),blocked:false};
+      setSyncError('');
+    }
     if (wasUnsaved && saved && pluginId.trim()) {
       sessionKeyRef.current = nextKey;
       serverHydratedKeyRef.current = nextKey;
@@ -661,9 +812,7 @@ export default function AIAssistModal({
       } catch {
         // Ignore storage failures
       }
-      if (toMigrate.length > 0) {
-        void api(`/plugins/${encodeURIComponent(pluginId.trim())}/ai-session`, json('PUT', { messages: toMigrate })).catch(() => undefined);
-      }
+      if (toMigrate.length > 0) writeSession(pluginId.trim(),toMigrate);
       return;
     }
 
@@ -688,7 +837,9 @@ export default function AIAssistModal({
     const key = storageKey(trimmedId, true);
     if (serverHydratedKeyRef.current === key) return;
     let canceled = false;
-    api<{ messages?: ChatMessage[] }>(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`)
+    const originalRows = liveMessages.current;
+    const state = syncState.current;
+    api<{ messages?: ChatMessage[]; revision?: number }>(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`)
       .then((res) => {
         if (canceled) return;
         serverHydratedKeyRef.current = key;
@@ -701,48 +852,34 @@ export default function AIAssistModal({
                 typeof item.content === 'string',
             )
           : [];
-        if (remote.length > 0) {
+        if (state !== syncState.current) return;
+        if (liveMessages.current !== originalRows) {
+          state.blocked = true;
+          setSyncError('加载期间对话已变化，已保留本地内容。');
+          return;
+        }
+        state.revision = res.revision ?? 0;
+        state.written = JSON.stringify(stripHeavyFields(remote));
+        setSyncError('');
+        if (state.revision > 0) {
           setMessages(remote);
-          saveMessages(trimmedId, true, remote);
-        } else {
-          const local = loadMessages(trimmedId, true);
-          if (local.length > 0) {
-            void api(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`, json('PUT', { messages: stripHeavyFields(local) })).catch(() => undefined);
-          }
+          saveMessages(trimmedId,true,remote);
+        } else if (originalRows.length) {
+          writeSession(trimmedId,originalRows);
         }
       })
-      .catch(() => {
-        if (!canceled) {
-          serverHydratedKeyRef.current = key;
-        }
+      .catch((e:Error) => {
+        if (!canceled) setSyncError('历史加载失败，本地对话暂未同步。' + e.message);
       });
-    return () => {
-      canceled = true;
-    };
-  }, [open, saved, pluginId]);
+    return () => { canceled = true; };
+  }, [open, saved, pluginId, reloadCounter]);
 
-  // Persist messages locally and sync to server when saved & not streaming.
   useEffect(() => {
     if (streamingId) return;
+    const key = storageKey(pluginId,saved);
+    if (sessionKeyRef.current !== key || (saved && serverHydratedKeyRef.current !== key)) return;
     saveMessages(pluginId, saved, messages);
-    const trimmedId = pluginId.trim();
-    const key = storageKey(trimmedId, true);
-    if (!saved || !trimmedId || serverHydratedKeyRef.current !== key) return;
-
-    if (serverSyncTimerRef.current !== null) {
-      window.clearTimeout(serverSyncTimerRef.current);
-    }
-    const payload = stripHeavyFields(messages);
-    serverSyncTimerRef.current = window.setTimeout(() => {
-      serverSyncTimerRef.current = null;
-      void api(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`, json('PUT', { messages: payload })).catch(() => undefined);
-    }, 350);
-    return () => {
-      if (serverSyncTimerRef.current !== null) {
-        window.clearTimeout(serverSyncTimerRef.current);
-        serverSyncTimerRef.current = null;
-      }
-    };
+    if (saved && pluginId.trim() && serverHydratedKeyRef.current === key) writeSession(pluginId.trim(), messages);
   }, [pluginId, saved, messages, streamingId]);
 
   useEffect(() => {
@@ -855,14 +992,23 @@ export default function AIAssistModal({
     historyMessages: ChatMessage[],
     action?: SlashActionKey,
     imageBase64?: string,
+    resumeID?: string,
   ) => {
-    abortRef.current?.abort();
+    if (busyTask || abortRef.current) return;
     const controller = new AbortController();
     abortRef.current = controller;
     autoScrollRef.current = true;
     setShowScrollBottom(false);
 
     const assistantId = makeMessageId();
+    const taskId = saved && revision > 0 ? assistantId : '';
+    const lastUser = [...historyMessages].reverse().find(m => m.role === 'user');
+    const freshPNG = !lastUser?.attachmentId && imageBase64 && original.current?.preview === imageBase64 ? original.current.png : '';
+    setSelectedTask(''); setReviews([]); setEventLog([]); setProgress(undefined); setRetries(0); setTaskNotice('');
+    activeTask.current = taskId;
+    if (taskId) sessionStorage.setItem(taskKey, taskId);
+    setSnapshot(undefined);
+    setTasks([]);
     setLoading(true);
     setStreamingId(assistantId);
     setStreamingStage('');
@@ -888,8 +1034,21 @@ export default function AIAssistModal({
     let undoRecordedForTurn = false;
     let syncedLiveThisTurn = false;
 
+    let pendingText = '';
+    let frame = 0;
+    const flushText = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (!pendingText) return;
+      const chunk = pendingText;
+      pendingText = '';
+      setMessages(prev => prev.map(m => m.id === assistantId
+        ? { ...m, content: m.content + chunk, parts: appendTextPart(m.parts, chunk) }
+        : m));
+    };
     const applyFinalResult = (res: AssistResponse) => {
       finished = true;
+      if (activeTask.current === taskId) forgetTask();
       const replyText = (res.reply || res.summary || '已收到你的消息。').trim();
       const proposal: ChatProposal | undefined = res.workflow
         ? {
@@ -957,14 +1116,16 @@ export default function AIAssistModal({
     };
 
     try {
-      const historyPayload = historyMessages.slice(-20).map((m) => ({
+      const outgoing = applies(compact,memoryPlugin,historyMessages) ?
+        [{role:'user' as const,content:'历史进度摘要（以最新要求为准）\n'+compact.summary,proposal:undefined},...historyMessages.slice(compact.prefix.length)] : historyMessages;
+      const historyPayload = outgoing.slice(-60).map((m) => ({
         role: m.role,
         content: m.proposal?.summary
           ? `${m.content}\n[已提供修改方案：${m.proposal.summary}]`
           : m.content,
       }));
       const effectivePluginId = saved && pluginId.trim() ? pluginId.trim() : '_unsaved';
-      const response = await fetch(`/api/v1/plugins/${encodeURIComponent(effectivePluginId)}/ai-assist`, {
+      const response = await fetch(resumeID ? `/api/v1${taskURL}${encodeURIComponent(resumeID)}/resume` : `/api/v1/plugins/${encodeURIComponent(effectivePluginId)}/ai-assist`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -972,6 +1133,8 @@ export default function AIAssistModal({
           Accept: 'text/event-stream',
         },
         body: JSON.stringify({
+          taskId, revision, globalSearch,
+          originalPNG: freshPNG, attachmentID: lastUser?.attachmentId, confirmed: Boolean(resumeID),
           configId: configId ?? '',
           messages: historyPayload,
           graph,
@@ -987,6 +1150,7 @@ export default function AIAssistModal({
       });
 
       if (!response.ok) {
+        if (activeTask.current === taskId) forgetTask();
         if (response.status === 401) {
           window.dispatchEvent(new Event('autohub:unauthorized'));
         }
@@ -994,6 +1158,9 @@ export default function AIAssistModal({
         throw new Error(body?.error ?? `请求失败（${response.status}）`);
       }
 
+      if (freshPNG && taskId && lastUser) {
+        setMessages(prev => prev.map(m => m.id === lastUser.id ? { ...m, attachmentId: taskId } : m));
+      }
       const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase();
       if (!contentType.includes('text/event-stream') || !response.body) {
         const res = (await response.json()) as AssistResponse;
@@ -1025,18 +1192,19 @@ export default function AIAssistModal({
         } catch {
           return;
         }
+        if (eventName !== 'delta') flushText();
+        if (eventName === 'context') { setProgress(parsed); return; }
+        if (eventName === 'retry') { setRetries(n => n + 1); return; }
+        if (eventName === 'review') {setReviews(prev=>[...prev.filter(r=>r.id!==parsed.id),parsed]);return;}
+        if (eventName === 'tasks') { setTasks(parsed.tasks ?? []);setCompleted(parsed.completed ?? []);return; }
+        if (eventName === 'resources') { onResources(parsed.revision, parsed.images); return; }
         if (eventName === 'reasoning') reasoningStart ??= performance.now();
         else if (eventName !== 'status') finishReasoning();
         if (eventName === 'delta' && typeof parsed.text === 'string' && parsed.text) {
           receivedAnyData = true;
           setStreamingStage('');
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId
-                ? { ...m, content: m.content + parsed.text, parts: appendTextPart(m.parts, parsed.text) }
-                : m,
-            ),
-          );
+          pendingText += parsed.text;
+          if (!frame) frame = requestAnimationFrame(flushText);
         } else if (eventName === 'reasoning' && typeof parsed.text === 'string' && parsed.text) {
           receivedAnyData = true;
           setMessages((prev) =>
@@ -1193,6 +1361,7 @@ export default function AIAssistModal({
       }
       setError((err as Error).message);
     } finally {
+      flushText();
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -1203,6 +1372,9 @@ export default function AIAssistModal({
   };
 
   const selectSlashAction = (actionKey: SlashActionKey) => {
+    if (actionKey === 'compact' || actionKey === 'context') {
+      setContextFocus('');setInput('');setSlashMenuForceOpen(false);return;
+    }
     setSelectedAction(actionKey);
     setSlashMenuForceOpen(false);
     if (slashQuery !== null) {
@@ -1216,7 +1388,9 @@ export default function AIAssistModal({
       return;
     }
     try {
+      const png = await originalPng(file);
       const dataUrl = await compressImageFileToDataURL(file);
+      original.current = { preview: dataUrl, png };
       setAttachedImage(dataUrl);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '读取图片失败');
@@ -1248,7 +1422,10 @@ export default function AIAssistModal({
 
   const handleSend = async (overrideText?: string) => {
     const rawText = (overrideText ?? input).trim();
+    const local = /^\/(compact|context)(?:\s+(.*))?$/s.exec(rawText);
+    if (local) {setContextFocus(local[2] ?? '');setInput('');return;}
     const imgToSend = overrideText === undefined ? attachedImage : undefined;
+    if (busyTask) return;
     if ((!rawText && !selectedAction && !imgToSend) || loading) return;
 
     const extracted = extractLeadingSlashAction(rawText);
@@ -1276,8 +1453,19 @@ export default function AIAssistModal({
     await sendHistory(nextMessages, effectiveAction, imgToSend);
   };
 
-  const handleStop = () => {
-    abortRef.current?.abort();
+  const handleStop = async () => {
+    const id = activeTask.current;
+    if (!id) { abortRef.current?.abort(); return; }
+    // A stop click can precede the response headers for a large attachment.
+    for (let attempt = 0; attempt < 5 && activeTask.current === id; attempt++) {
+      try {
+        await api(taskURL + encodeURIComponent(id), { method: 'DELETE' });
+        return;
+      } catch {
+        await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
+      }
+    }
+    if (activeTask.current === id) setError('停止请求未确认，请检查任务状态');
   };
 
   const handleRetry = () => {
@@ -1287,16 +1475,16 @@ export default function AIAssistModal({
   };
 
   const handleClear = () => {
+    if (loading || busyTask) return;
+    forgetTask(); setTasks([]); original.current = undefined;
     abortRef.current?.abort();
+    setCompact(undefined);
     setMessages([]);
     setError('');
     setEditingMsgId(null);
     setEditingDraft('');
     saveMessages(pluginId, saved, []);
-    const trimmedId = pluginId.trim();
-    if (saved && trimmedId) {
-      void api(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`, { method: 'DELETE' }).catch(() => undefined);
-    }
+    if (saved && serverHydratedKeyRef.current === storageKey(pluginId,true)) writeSession(pluginId.trim(),[]);
   };
 
   const getMessagePlainText = (msg: ChatMessage): string => {
@@ -1546,7 +1734,7 @@ export default function AIAssistModal({
             <Select
               allowClear
               size="small"
-              placeholder={onlineDevices.length > 0 ? '选择联动真机' : '暂无在线真机'}
+              placeholder={onlineDevices.length > 0 ? '选择设备' : '暂无在线设备'}
               disabled={onlineDevices.length === 0 || loading}
               style={{ width: 145 }}
               value={deviceId}
@@ -1555,12 +1743,12 @@ export default function AIAssistModal({
             />
           </Space>
           <Space size={10}>
-            <Tooltip title={effectiveReadOnly ? '当前为只读权限，已禁止操控真机' : '开启后，AI 可在对话中自主点击、滑动、打开应用切换页面。'}>
+            <Tooltip title={effectiveReadOnly ? '当前为只读权限，已禁止允许操作设备' : '开启后，AI 可在对话中自主点击、滑动、打开应用切换页面。'}>
               <Space size={4}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>操控真机</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>允许操作设备</Typography.Text>
                 <Switch
                   size="small"
-                  checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
+                  aria-label="允许操作设备" checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
                   disabled={!deviceId || effectiveReadOnly || loading}
                   onChange={setAllowControl}
                 />
@@ -1568,10 +1756,10 @@ export default function AIAssistModal({
             </Tooltip>
             <Tooltip title={effectiveReadOnly ? '当前为只读权限，不会修改画布' : '开启后，AI 每写入或修改一个节点会实时同步到左侧画布（可按一次 Ctrl+Z 整轮撤销）。'}>
               <Space size={4}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>实时同步画布</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>自动应用修改</Typography.Text>
                 <Switch
                   size="small"
-                  checked={!effectiveReadOnly && liveSync}
+                  aria-label="自动应用修改" checked={!effectiveReadOnly && liveSync}
                   disabled={effectiveReadOnly || loading}
                   onChange={setLiveSync}
                 />
@@ -1580,6 +1768,79 @@ export default function AIAssistModal({
           </Space>
         </div>
 
+        <div style={{ padding: '6px 16px', maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
+          <Space size={6}>
+            <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={loading} onChange={setGlobalSearch} />
+            <Typography.Text type="secondary" style={{fontSize: 12}}>插件搜索范围 · {globalSearch ? '所有插件' : '仅当前插件'}</Typography.Text>
+          </Space>
+          {syncError && <Alert type="warning" title={syncError} action={<Popconfirm title="用服务器记录替换当前对话？请先复制未同步的内容。" onConfirm={()=>{
+            serverHydratedKeyRef.current='';
+            syncState.current={revision:0,written:'',queue:Promise.resolve(),blocked:false};
+            reloadSession(n=>n+1);
+          }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
+          <Button size="small" type="link" onClick={()=>setContextFocus('')}>上下文与记忆</Button>
+          {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
+            usage={progress} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} />}
+          {reviews.length > 0 && <details open><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
+            {reviews.map(r=><details key={r.id}><summary>{r.status} · {r.question}</summary>
+              {r.result && <div>{r.result}<br />耗时 {r.millis} ms · 输入 {r.estimated?'约 ':''}{r.tokens} tokens</div>}
+            </details>)}</details>}
+          {tasks.length > 0 && <details open><summary>任务进度 · {completed.length}/{tasks.length}</summary>
+            {tasks.map((t,i) => <div key={i}>{completed.includes(i+1)?'已完成':'待处理'} · {t}</div>)}</details>}
+          {saved && <Flex wrap="wrap" align="center" gap={8}>
+            <Select size="small" showSearch optionFilterProp="label" placeholder="搜索任务历史" style={{ width: 210 }} disabled={loading}
+              value={selectedTask || undefined} allowClear
+              options={taskRows.map(row => ({value:row.ID,label:(taskLabels[row.Status] ?? row.Status) + ' · ' + row.Goal}))}
+              onChange={id => {forgetTask(); setTasks([]); setSelectedTask(id ?? '');}} />
+            {progress?.Window ? <Button size="small" type="link" onClick={()=>setContextFocus('')}>
+              上下文 {progress.Estimated ? '约 ' : ''}{progress.Tokens.toLocaleString()} / {progress.Window.toLocaleString()} · 重试 {retries}
+            </Button> : null}
+            {loading && <Button size="small" onClick={() => void controlTask('pause')}>暂停</Button>}
+          </Flex>}
+          {taskNotice && <div>{taskNotice}</div>}
+          {saved && (loading || busyTask) && <Space.Compact block style={{ marginTop: 6 }}>
+            <Input size="small" value={extraInput} maxLength={4000} placeholder="给执行中的任务追加指令"
+              onChange={e => setExtraInput(e.target.value)} />
+            <Button size="small" disabled={!extraInput.trim()} onClick={() => void controlTask('input')}>追加</Button>
+          </Space.Compact>}
+          {snapshot && <div>
+            <strong>{taskLabels[snapshot.Status]} {busyTask && snapshot.Stage}</strong>
+            <div>{snapshot.Goal}</div>
+            {snapshot.Summary && <details><summary>上下文摘要</summary><pre style={{whiteSpace:'pre-wrap'}}>{snapshot.Summary}</pre></details>}
+            {eventLog.length > 0 && <details><summary>执行记录 · 最近 {eventLog.length} 条</summary>
+              {eventLog.map(event => <div key={event.Seq}>#{event.Seq} {new Date(event.CreatedAt).toLocaleTimeString()} {event.Kind} {String(event.Payload?.label ?? event.Payload?.stage ?? event.Payload?.status ?? '')}</div>)}
+            </details>}
+            {snapshot.Steps?.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}</div>)}
+            {snapshot.Error && <div>{snapshot.Error}</div>}
+            {snapshot.Reply && <MarkdownView content={snapshot.Reply} />}
+            {snapshot.Inbox?.map((v,i) => <div key={i}>待处理 · {v}</div>)}
+            {busyTask ? <Space>
+              <Button onClick={() => void controlTask('pause')}>暂停</Button>
+              <Button onClick={handleStop}>停止任务</Button>
+            </Space> : <>
+              {snapshot.Revision !== revision && <div>草稿版本已变化，请核对修改后发起新任务。</div>}
+              {snapshot.DeviceID && snapshot.DeviceID !== deviceId && <div>续做前请连接原设备 {snapshot.DeviceID}</div>}
+              {snapshot.Workflow && <Popconfirm title="用任务检查点替换当前画布？可撤销本次修改。" onConfirm={() => onApply(snapshot.Workflow!)}>
+                <Button disabled={locked || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
+              </Popconfirm>}
+              {['interrupted','paused','failed','waiting_user'].includes(snapshot.Status) &&
+                <Popconfirm title="已核对设备、当前画布和结果未知的操作？" description="将使用当前画布和输入框中的补充说明继续，不会自动重放操作。"
+                  onConfirm={() => {
+                    const m:ChatMessage = {id:makeMessageId(),role:'user',content:input.trim() || '已核对当前状态，请从未完成步骤继续。',createdAt:Date.now()};
+                    const parent = activeTask.current;
+                    setMessages(prev => [...prev,m]); setInput('');
+                    void sendHistory([m],undefined,undefined,parent);
+                  }}>
+                  <Button disabled={locked || snapshot.Revision !== revision || (snapshot.DeviceID || '') !== (deviceId || '')}>核对后续做</Button>
+                </Popconfirm>}
+              <Button onClick={() => {
+                setMessages(prev => [...prev, {id: makeMessageId(), role:'assistant',
+                  content: snapshot.Reply || snapshot.Error || snapshot.Goal, question: snapshot.Question, createdAt:Date.now()}]);
+                forgetTask();
+              }}>收回对话</Button>
+            </>}
+          </div>}
+        </div>
         <div className="ai-chat-messages-wrap">
         <div
           className="ai-chat-messages"
@@ -1589,6 +1850,7 @@ export default function AIAssistModal({
           onTouchStart={handleMessagesTouchStart}
           onTouchMove={handleMessagesTouchMove}
         >
+          {messages.length > visibleCount && <Button type="link" onClick={() => setVisibleCount(n => n+30)}>查看较早消息</Button>}
           {messages.length === 0 ? (
             <div className="ai-chat-empty">
               <Typography.Text type="secondary">
@@ -1608,10 +1870,10 @@ export default function AIAssistModal({
               </div>
             </div>
           ) : (
-            messages.map((msg, msgIdx) => {
+            messages.slice(-visibleCount).map((msg, msgIdx, visible) => {
               const isStreaming = msg.id === streamingId;
               const isEditing = editingMsgId === msg.id;
-              const hasFollowing = msgIdx < messages.length - 1;
+              const hasFollowing = msgIdx < visible.length - 1;
               const renderParts = msg.role === 'assistant' ? resolveRenderParts(msg) : [];
               const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && renderParts.length === 0;
               return (
@@ -2035,7 +2297,7 @@ export default function AIAssistModal({
                 type="primary"
                 size="small"
                 icon={<SendOutlined />}
-                disabled={!input.trim() && !selectedAction && !attachedImage}
+                disabled={busyTask || (!input.trim() && !selectedAction && !attachedImage)}
                 onClick={() => void handleSend()}
               >
                 发送

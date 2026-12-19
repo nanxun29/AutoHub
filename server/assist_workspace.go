@@ -1,0 +1,256 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+type assistWorkspace struct {
+	completed                        []int
+	reviews                          int
+	initialInvalid                   bool
+	run                              *agentRun
+	prior                            *assistSnapshot
+	deviceID, parentID, attachmentID string
+
+	cooldown map[string]time.Time
+	db       *gorm.DB
+	plugin   string
+	global   bool
+	revision int64
+	png      []byte
+	cfg      AIConfig
+	docs     string
+	emit     func(string, any)
+	tasks    []string
+}
+
+var workspaceDescriptions = map[string]string{
+	"parallel_review":     "复杂问题可交给只读子助手并行分析当前插件。tasks 为 1 至 4 个独立问题，source 选 graph 流程、logs 日志或 templates 模板，query 可筛选日志与模板。结果须由主助手核实。",
+	"search_project":      "检索流程、节点和脚本。当前草稿优先。query 为关键词",
+	"search_templates":    "按名称搜索 PNG 模板，query 为空列出模板。跨插件使用前先 copy_template",
+	"search_docs":         "搜索内置节点规则及使用说明。query 为关键词",
+	"search_runs":         "按关键词查询历史运行事件和错误",
+	"web_search":          "自主联网查询公开资料。query 仅包含公开关键词，严禁发送私有数据、日志、凭据或设备标识",
+	"todo_write":          "以 tasks 字符串数组更新完整任务计划，completed 是从 1 开始的已完成步骤编号数组",
+	"todo_read":           "读取本次任务计划",
+	"save_template_image": "将本轮用户上传的 PNG 原图保存到当前插件。name 为目标 PNG 文件名",
+	"copy_template":       "从 source 指定的插件 ID 复制名为 name 的模板到当前插件",
+}
+
+func (w *assistWorkspace) handles(name string) bool { return workspaceDescriptions[name] != "" }
+func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
+	var out []aiToolDefinition
+	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template"} {
+		if name == "save_template_image" && (ro || len(w.png) == 0 || w.revision <= 0) || name == "copy_template" && (ro || !w.global || w.revision <= 0) {
+			continue
+		}
+		props := gin.H{}
+		required := []string{}
+		switch name {
+		case "parallel_review":
+			props["tasks"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "minItems": 1, "maxItems": 4}
+			props["source"] = gin.H{"type": "string", "enum": []string{"graph", "logs", "templates"}}
+			props["query"] = gin.H{"type": "string"}
+			required = []string{"tasks", "source"}
+		case "todo_write":
+			props["tasks"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "maxItems": 30}
+			props["completed"] = gin.H{"type": "array", "items": gin.H{"type": "integer", "minimum": 1}, "maxItems": 30}
+			required = []string{"tasks", "completed"}
+		case "todo_read":
+		case "save_template_image", "copy_template":
+			required = []string{"name"}
+			if name == "copy_template" {
+				required = append(required, "source")
+			}
+		default:
+			required = []string{"query"}
+		}
+		for _, key := range required {
+			if props[key] == nil {
+				props[key] = gin.H{"type": "string"}
+			}
+		}
+		out = append(out, aiToolDefinition{Type: "function", Function: aiToolFunctionSchema{Name: name, Description: workspaceDescriptions[name], Parameters: gin.H{"type": "object", "properties": props, "required": required}}})
+	}
+	return out
+}
+
+func toolAnswer(s string, err error) aiToolOutput {
+	if err != nil {
+		return aiToolOutput{Summary: err.Error(), TextForLLM: err.Error()}
+	}
+	if s == "" {
+		s = "没有匹配结果"
+	}
+	s = shortText(s, 8000)
+	return aiToolOutput{OK: true, Summary: s, TextForLLM: s}
+}
+
+func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workflow, ro bool) (WorkflowImage, aiToolOutput) {
+	var none WorkflowImage
+	q := strings.TrimSpace(c.Query)
+	db := w.db.WithContext(ctx)
+	switch c.Tool {
+	case "parallel_review":
+		return none, w.review(ctx, c, graph)
+	case "todo_write", "todo_read":
+		if c.Tool == "todo_write" {
+			if len(c.Tasks) > 30 || len(strings.Join(c.Tasks, "")) > 6000 {
+				return none, toolAnswer("", errors.New("任务清单过长"))
+			}
+			seen := map[int]bool{}
+			for _, idx := range c.Completed {
+				if idx < 1 || idx > len(c.Tasks) || seen[idx] {
+					return none, toolAnswer("", errors.New("已完成步骤编号无效"))
+				}
+				seen[idx] = true
+			}
+			w.tasks = c.Tasks
+			w.completed = c.Completed
+			w.emit("tasks", gin.H{"tasks": w.tasks, "completed": w.completed})
+		}
+		return none, toolAnswer(string(encoded(gin.H{"tasks": w.tasks, "completed": w.completed})), nil)
+	case "web_search":
+		s, err := w.web(ctx, q)
+		return none, toolAnswer(s, err)
+	case "save_template_image", "copy_template":
+		if ro || w.revision <= 0 {
+			return none, toolAnswer("", errors.New("请先保存流程并开启编辑"))
+		}
+		data := w.png
+		if c.Tool == "copy_template" {
+			if !w.global || c.Source == "" || c.Source == w.plugin {
+				return none, toolAnswer("", errors.New("未开启跨插件复制或源插件无效"))
+			}
+			var src WorkflowImage
+			if err := db.Where("plugin_id=? AND name=?", c.Source, c.Name).First(&src).Error; err != nil {
+				return none, toolAnswer("", err)
+			}
+			data = src.Content
+		}
+		img, err := decodeWorkflowImage(c.Name, data)
+		if err == nil {
+			err = w.save(ctx, &img)
+		}
+		if err != nil {
+			return none, toolAnswer("", err)
+		}
+		return img, toolAnswer("已保存模板 "+img.Name, nil)
+	}
+	var b strings.Builder
+	add := func(source, s string) {
+		if b.Len() > 10000 {
+			return
+		}
+		pos := strings.Index(strings.ToLower(s), strings.ToLower(q))
+		if pos < 0 {
+			return
+		}
+		start := max(0, pos-120)
+		end := min(len(s), pos+550)
+		if start >= end {
+			return
+		}
+		fmt.Fprintf(&b, "%s: %s\n", source, strings.ToValidUTF8(s[start:end], ""))
+	}
+	var err error
+	switch c.Tool {
+	case "search_docs":
+		for _, line := range strings.Split(w.docs+"\n"+assistGuide, "\n") {
+			add("内置说明", line)
+		}
+	case "search_project":
+		raw, _ := json.Marshal(graph)
+		add("当前草稿", string(raw))
+		if w.global {
+			var drafts []WorkflowDraft
+			err = db.Where("plugin_id <> ? AND strpos(lower(graph::text),lower(?))>0", w.plugin, q).Order("plugin_id").Limit(15).Find(&drafts).Error
+			for _, d := range drafts {
+				add(d.PluginID, string(d.Graph))
+			}
+		}
+	case "search_templates":
+		var imgs []WorkflowImage
+		if !w.global {
+			db = db.Where("plugin_id=?", w.plugin)
+		}
+		err = db.Select("plugin_id,name,width,height").Where("strpos(lower(name),lower(?))>0", q).Order("plugin_id,name").Limit(60).Find(&imgs).Error
+		for _, im := range imgs {
+			add(im.PluginID, fmt.Sprintf("%s %dx%d", im.Name, im.Width, im.Height))
+		}
+	case "search_runs":
+		var rows []struct {
+			Plugin, Message, Status, RunID string
+			CreatedAt                      time.Time
+		}
+		stmt := db.Table("run_events e").Joins("JOIN runs r ON r.id=e.run_id AND e.current_item>0").Select("r.items->(e.current_item-1)->>'pluginId' AS plugin,e.message,e.status,e.run_id,e.created_at").Where("strpos(lower(e.message || ' ' || e.status),lower(?))>0", q)
+		if !w.global {
+			stmt = stmt.Where("r.items->(e.current_item-1)->>'pluginId' = ?", w.plugin)
+		}
+		err = stmt.Order("e.created_at DESC").Limit(25).Scan(&rows).Error
+		for _, row := range rows {
+			add(row.Plugin+" "+row.RunID+" "+row.CreatedAt.Format(time.RFC3339), row.Message+" "+row.Status)
+		}
+	}
+	return none, toolAnswer(b.String(), err)
+}
+
+const assistGuide = `TemplateMatch 使用已保存 PNG 模板，上传原图或从设备截图裁剪后引用实际文件名。
+AndroidWidget 优先匹配稳定的控件标识或文字，先调用 test_recognition 检查是否唯一命中。
+OCR 适合找不到原生控件的文字区域，使用 test_recognition 检查范围。
+/plan 只读讨论方案，/inspect 只读分析，/fix 结合运行记录排错。
+run_draft_debug 需要开启设备控制。编译成功不能代替真机验证。`
+
+func (w *assistWorkspace) save(ctx context.Context, img *WorkflowImage) error {
+	var names []WorkflowImage
+	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		draft, err := lockWorkflow(tx, w.plugin, w.revision)
+		if err != nil {
+			return err
+		}
+		if err := archiveDraft(tx, draft, true); err != nil {
+			return err
+		}
+		var size int64
+		if err = tx.Model(&WorkflowImage{}).Where("plugin_id=?", w.plugin).Select("coalesce(sum(octet_length(content)),0)").Scan(&size).Error; err != nil {
+			return err
+		}
+		names, err = workflowImages(tx, w.plugin, false)
+		if err != nil {
+			return err
+		}
+		if len(names) >= 997 || size+int64(len(img.Content)) > 64<<20 {
+			return errors.New("图片资源数量或总大小超限")
+		}
+		used := map[string]bool{}
+		for _, v := range names {
+			used[strings.ToLower(v.Name)] = true
+		}
+		base := img.Name[:len(img.Name)-4]
+		for i := 2; used[strings.ToLower(img.Name)]; i++ {
+			img.Name = fmt.Sprintf("%s_%d.png", base, i)
+		}
+		if !imageName(img.Name) {
+			return errors.New("模板名过长")
+		}
+		img.PluginID = w.plugin
+		if err = tx.Create(img).Error; err != nil {
+			return err
+		}
+		return tx.Model(&draft).Update("revision", draft.Revision+1).Error
+	})
+	if err == nil {
+		w.revision++
+		w.emit("resources", gin.H{"revision": w.revision, "images": append(names, *img)})
+	}
+	return err
+}

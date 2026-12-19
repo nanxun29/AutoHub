@@ -126,6 +126,7 @@ type Run struct {
 }
 
 type RunEvent struct {
+	ServerEvent bool      `json:"serverEvent,omitempty"`
 	StreamID    int64     `gorm:"autoIncrement" json:"streamId"`
 	DeviceID    string    `json:"-"`
 	RunID       string    `gorm:"primaryKey" json:"runId"`
@@ -138,6 +139,9 @@ type RunEvent struct {
 }
 
 type Command struct {
+	Result         string     `json:"-"`
+	ResultMessage  string     `json:"-"`
+	SentAt         time.Time  `gorm:"-" json:"sentAt"`
 	ID             string     `gorm:"primaryKey" json:"id"`
 	DeviceID       string     `json:"-"`
 	Kind           string     `json:"kind"`

@@ -164,7 +164,7 @@ func (s *server) startDraftDebugRun(c *gin.Context) {
 		payload["breakpoints"] = input.Breakpoints
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&run).Error; err != nil {
+		if err := reserveRun(tx, &run); err != nil {
 			return workflowConflict("设备已有运行中的任务批次")
 		}
 		return tx.Create(&Command{

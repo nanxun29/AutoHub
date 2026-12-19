@@ -14,10 +14,17 @@ func (s *server) inventory(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(200, gin.H{"installed": d.Installed, "online": available(d)})
+	var command Command
+	if commandID := c.Query("commandId"); commandID != "" {
+		if report(c, s.db.Select("result,result_message").First(&command, "id=? AND device_id=? AND kind IN ?", commandID, d.ID, []string{"install", "uninstall"}).Error) {
+			return
+		}
+	}
+	c.JSON(200, gin.H{"installed": d.Installed, "online": available(d), "result": command.Result, "detail": command.ResultMessage})
 }
 
 func (s *server) uninstall(c *gin.Context) {
+	commandID := randomID()
 	id, plugin := c.Param("device"), c.Param("plugin")
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var d Device
@@ -44,16 +51,16 @@ func (s *server) uninstall(c *gin.Context) {
 		if count > 0 {
 			return workflowConflict("请先移除该设备上引用此插件的任务")
 		}
-		if err := tx.Model(&Run{}).Where("device_id = ? AND status IN ?", id, []string{"queued", "running", "stopping"}).Count(&count).Error; err != nil {
+		if err := tx.Model(&Run{}).Where("device_id = ? AND status IN ?", id, busyStatuses).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {
 			return workflowConflict("请等待设备任务结束后再卸载")
 		}
-		return tx.Create(&Command{ID: randomID(), DeviceID: id, Kind: "uninstall", Payload: encoded(gin.H{"pluginId": plugin, "version": installed[plugin]})}).Error
+		return tx.Create(&Command{ID: commandID, DeviceID: id, Kind: "uninstall", Payload: encoded(gin.H{"pluginId": plugin, "version": installed[plugin]})}).Error
 	})
 	if !report(c, err) {
-		c.Status(202)
+		c.JSON(202, gin.H{"commandId": commandID})
 	}
 }
 
@@ -85,6 +92,12 @@ func (s *server) deletePlugin(c *gin.Context) {
 		}
 		if count > 0 {
 			return workflowConflict("仍有任务引用此插件，请先移除相关任务")
+		}
+		if err := tx.Model(&Schedule{}).Where("plugin_id = ?", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return workflowConflict("仍有定时计划引用此插件，请先移除相关计划")
 		}
 		if err := tx.Where("plugin_id = ?", id).Delete(&Version{}).Error; err != nil {
 			return err

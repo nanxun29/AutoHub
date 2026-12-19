@@ -1,5 +1,5 @@
-import { ApiOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, RobotOutlined, StarFilled, UploadOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Card, Empty, Flex, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table, Tag, Typography, Upload } from 'antd';
+import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined, StarFilled } from '@ant-design/icons';
+import { App, Button, Card, Empty, Flex, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { api, displayTime, json } from '../api';
 
@@ -12,6 +12,7 @@ export type AIConfigItem = {
   model: string;
   vision: boolean;
   maxTokens?: number;
+  contextWindow?: number;
   isDefault: boolean;
   updatedAt: string;
 };
@@ -56,6 +57,7 @@ export default function AISettings() {
       apiKey: '',
       model: item.model,
       vision: item.vision,
+      contextWindow: item.contextWindow || undefined,
       maxTokens: item.maxTokens && item.maxTokens > 0 ? item.maxTokens : undefined,
       isDefault: item.isDefault,
     } : {
@@ -64,6 +66,7 @@ export default function AISettings() {
       apiKey: '',
       model: 'qwen-vl-max',
       vision: true,
+      contextWindow: undefined,
       maxTokens: undefined,
       isDefault: configs.length === 0,
     });
@@ -79,6 +82,7 @@ export default function AISettings() {
         baseUrl: values.baseUrl,
         model: values.model,
         vision: Boolean(values.vision),
+        contextWindow: values.contextWindow || 0,
         maxTokens: typeof values.maxTokens === 'number' && values.maxTokens > 0 ? Math.round(values.maxTokens) : 0,
         isDefault: Boolean(values.isDefault),
       };
@@ -124,29 +128,10 @@ export default function AISettings() {
 
   return (
     <Flex vertical gap="middle">
-      <Alert
-        showIcon
-        type="info"
-        icon={<RobotOutlined />}
-        message="OpenAI 兼容多模态模型网关"
-        description="API Key 仅保存在服务端数据库，不下发到手机端。支持运行时「AI 视觉操作」节点、失败现场一键 AI 诊断以及编辑器 AI 编排助手。建议配置支持视觉（Vision）的模型（如 Qwen-VL、GLM-4V、GPT-4o、Gemini）。"
-      />
       <Card
         title="已配置的 AI 模型"
         extra={
           <Space wrap>
-            <Button icon={<DownloadOutlined />} onClick={() => { window.open('/api/v1/backup/export', '_blank'); }}>导出配置备份</Button>
-            <Upload accept=".json,application/json" showUploadList={false} beforeUpload={(file) => {
-              void file.text().then(async (raw) => {
-                const parsed = JSON.parse(raw);
-                const res = await api<{ importedReceivers?: number; importedAiConfigs: number; importedSchedules: number }>('/backup/import', json('POST', parsed));
-                message.success(`已恢复 ${res.importedReceivers ?? 0} 个通知接收端、${res.importedAiConfigs} 个 AI 模型与 ${res.importedSchedules} 条定时计划`);
-                await refresh();
-              }).catch((err) => message.error((err as Error).message || '备份文件导入失败'));
-              return Upload.LIST_IGNORE;
-            }}>
-              <Button icon={<UploadOutlined />}>导入配置备份</Button>
-            </Upload>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => openModal()}>添加模型</Button>
           </Space>
         }
@@ -156,7 +141,7 @@ export default function AISettings() {
           loading={loading}
           pagination={false}
           dataSource={configs}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂未配置 AI 模型，点击右上角添加" /> }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="添加模型后即可使用 AI 助手和运行诊断"><Button onClick={() => openModal()}>添加模型</Button></Empty> }}
           scroll={{ x: 760 }}
           columns={[
             {
@@ -229,6 +214,9 @@ export default function AISettings() {
           </Form.Item>
           <Form.Item name="apiKey" label="API Key" extra={editing?.hasApiKey ? `已保存密钥（${editing.apiKeyHint}），留空则保持不变` : '本地 Ollama 等免鉴权服务可留空'}>
             <Input.Password placeholder="sk-..." autoComplete="new-password" />
+          </Form.Item>
+          <Form.Item name="contextWindow" label="上下文窗口（Token）" extra="按模型实际容量填写，留空按 65536 估算。">
+            <InputNumber style={{ width: '100%' }} min={4096} max={4000000} step={4096} placeholder="65536" />
           </Form.Item>
           <Form.Item
             name="maxTokens"

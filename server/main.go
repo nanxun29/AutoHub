@@ -124,6 +124,9 @@ func main() {
 	httpServer := &http.Server{Addr: address, Handler: app.routes(os.Getenv("AUTOHUB_WEB_DIR")), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if err := taskStartup(ctx, db); err != nil {
+		log.Fatalf("recover agent tasks: %v", err)
+	}
 	app.startBackgroundLoops(ctx)
 	go func() {
 		<-ctx.Done()
@@ -151,7 +154,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''"} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -262,6 +265,18 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/plugins/:id/versions/:version/download", s.downloadPluginVersion)
 	admin.POST("/plugins/:id/debug-run", s.startDraftDebugRun)
 	admin.POST("/plugins/:id/ai-assist", s.assistWorkflowWithAI)
+	admin.GET("/plugins/:id/ai-tasks/:task", s.assistTask)
+	admin.DELETE("/plugins/:id/ai-tasks/:task", s.controlTask)
+	admin.GET("/plugins/:id/ai-tasks", s.listAssistTasks)
+	admin.GET("/plugins/:id/ai-tasks/:task/events", s.taskEvents)
+	admin.POST("/plugins/:id/ai-tasks/:task/input", s.controlTask)
+	admin.POST("/plugins/:id/ai-tasks/:task/pause", s.controlTask)
+	admin.POST("/plugins/:id/ai-tasks/:task/resume", s.assistWorkflowWithAI)
+	admin.GET("/plugins/:id/memories", s.projectNotes)
+	admin.POST("/plugins/:id/memories", s.projectNotes)
+	admin.PUT("/plugins/:id/memories/:note", s.projectNotes)
+	admin.DELETE("/plugins/:id/memories/:note", s.projectNotes)
+	admin.POST("/ai/summarize", s.summarizeProject)
 	admin.GET("/plugins/:id/ai-session", s.getAIChatSession)
 	admin.PUT("/plugins/:id/ai-session", s.saveAIChatSession)
 	admin.DELETE("/plugins/:id/ai-session", s.deleteAIChatSession)
@@ -278,6 +293,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/workflows/json/export", s.exportWorkflowJSON)
 	admin.POST("/workflows/json/apply", s.applyWorkflowJSON)
 	workflow.GET("", s.getWorkflow)
+	workflow.GET("/history", s.workflowHistory)
+	workflow.POST("/restore", s.restoreDraft)
 	workflow.PUT("", s.saveWorkflow)
 	workflow.POST("/convert", s.convertWorkflow)
 	workflow.POST("/validate", s.validateWorkflow)
@@ -308,6 +325,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.PUT("/tasks/:id", s.saveTask)
 	admin.POST("/tasks/:id/copy", s.copyTaskToDevices)
 	admin.DELETE("/tasks/:id", s.deleteTask)
+	admin.GET("/runs", s.runHistory)
 	admin.POST("/runs", s.startRun)
 	admin.POST("/runs/stop-all", s.stopAllRuns)
 	admin.POST("/runs/:id/rerun", s.rerunRun)

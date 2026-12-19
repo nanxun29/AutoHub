@@ -14,7 +14,7 @@ import {
   type Connection, type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Alert, App, Button, Card, Dropdown, Empty, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
+import { Alert, App, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
 import DevicePreview from './DevicePreview';
@@ -22,6 +22,7 @@ import { compactRunEvents } from './runLogs';
 import { APIError, api, downloadFile, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
+import FlowAnalysisPanel from './FlowAnalysisPanel';
 import { workflowEdgeTypes, type CanvasLink } from './WorkflowLink';
 import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, templatesFor, usesRecognition,
   type ModelKind, type RecognitionSpec, type WorkflowModel } from './WorkflowRecognition';
@@ -872,6 +873,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [error, setError] = useState('');
   const [errorNodeId, setErrorNodeId] = useState<string>();
   const [validationIssues, setValidationIssues] = useState<{ nodeId?: string; message: string }[]>([]);
+  const [analysisOpen,setAnalysisOpen] = useState(false);
+  const [archive,setArchive] = useState<{revision:number;archivedAt:string;version:string;nodes:number;assets:number}[]>();
+  const [saveError, setSaveError] = useState('');
   const [autoSavedAt, setAutoSavedAt] = useState('');
   const editSeqRef = useRef(0);
   const [tab, setTab] = useState<typeof sideTools[number]['key']>();
@@ -904,6 +908,18 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasLink> | null>(null);
   const fitInitially = useRef(true);
   const dragging = useRef(false);
+  const dragSubflow = useRef('');
+  function moveSubflow(from:string,to:string){
+    if(locked || !from || from===to)return;
+    edit(current=>{
+      const list=[...(current.subflows??[])];
+      const source=list.findIndex(sf=>sf.id===from);
+      const target=list.findIndex(sf=>sf.id===to);
+      if(source<0||target<0)return current;
+      list.splice(target,0,list.splice(source,1)[0]);
+      return {...current,subflows:list};
+    });
+  }
   const reconnect = useRef(updateLink);
   reconnect.current = updateLink;
 
@@ -1308,13 +1324,16 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     subflows: (jsonGraph.subflows ?? []).map((sf) => ({ ...sf, viewport: undefined, nodes: sf.nodes.map(({ x, y, label, ...n }) => n) })),
   }), [jsonGraph]);
   const boxes = useMemo(() => canvasNodes.map(n => box({ ...n.data.step, ...n.position }, sizes)), [canvasNodes, sizes]);
+  // Keep obstacle references stable throughout a drag. React Flow updates
+  // endpoints on its own. Rebuild obstacle routes once positions commit.
+  const routeBoxes = useMemo(() => activeNodes.map(n=>box(n,sizes)),[activeNodes,sizes]);
   const edges = useMemo<CanvasLink[]>(() => activeNodes.flatMap((step, index) => {
     const branches = nextNodes(step);
     const make = (port: LinkType, target: string, label: string, targetHandle?: string, order?: number): CanvasLink => {
       const id = linkId(step.id, port, target, targetHandle);
       return { id, type: 'workflowLink', source: step.id, sourceHandle: port, target, targetHandle,
         selected: selectedEdge === id, markerEnd: { type: MarkerType.ArrowClosed, color: port === 'onError' ? token.colorError : token.colorPrimary, width: 15, height: 15, markerUnits: 'userSpaceOnUse' },
-        data: { editable: !locked, boxes, lane: ((order ?? 1)-1 + index + (port === 'onError' ? 1 : 0)) % 4, order, reconnect: (connection) => reconnect.current(connection, target, targetHandle) },
+        data: { editable: !locked, boxes: routeBoxes, lane: ((order ?? 1)-1 + index + (port === 'onError' ? 1 : 0)) % 4, order, reconnect: (connection) => reconnect.current(connection, target, targetHandle) },
         interactionWidth: 24, ariaLabel: `${nodeName(step)} · ${label}`,
         className: port === 'onError' ? 'workflow-edge-error' : 'workflow-edge-next' };
     };
@@ -1326,7 +1345,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       ...(step.policy?.onMiss ? [make('onMiss', step.policy.onMiss, step.policy.cases ? 'Default' : '未命中')] : []),
       ...(step.onError ? [make('onError', step.onError, '异常')] : []),
     ];
-  }), [activeNodes, locked, selectedEdge, boxes, token.colorError, token.colorPrimary]);
+  }), [activeNodes, locked, selectedEdge, routeBoxes, token.colorError, token.colorPrimary]);
   const moveNodes: OnNodesChange<CanvasNode> = (changes) => {
     // React Flow hides controlled nodes until they have measured dimensions.
     const dimensions = changes.flatMap(c => c.type === 'dimensions' && c.dimensions ? [[c.id, c.dimensions] as const] : []);
@@ -1505,6 +1524,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     }));
     if (!draft.revision) { undo.current = []; redo.current = []; }
     setDraft(saved);
+    setSaveError('');
+    setAutoSavedAt('');
     setDirty(false);
     // Keep the current canvas on the first save while making browser refresh reopen this draft.
     if (!id) window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#${editorPath(saved.manifest.id)}`);
@@ -1702,7 +1723,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       const key = event.key.toLowerCase();
       const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],.ant-select,.cm-editor');
       if (editing && !(mod && key === 's')) return;
-      if (key === 'tab' && !event.shiftKey && !mod && event.target instanceof Element &&
+      if (event.target instanceof Element && event.target.closest('.ant-drawer, .ant-dropdown, .ant-modal, [role="dialog"]')) return;
+      if (!mod && event.target instanceof Element && event.target !== document.body && !event.target.closest('.workflow-canvas')) return;
+      if (key === 'f' && event.shiftKey && !mod && event.target instanceof Element &&
           (event.target === document.body || event.target.closest('.workflow-canvas'))) {
         event.preventDefault();
         if (!event.repeat) setFocus(value => !value);
@@ -1751,6 +1774,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         defaults: snapDraft.defaults,
         taskDefaults: snapDraft.taskDefaults,
       })).then((saved) => {
+        setSaveError('');
         setAutoSavedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
         if (editSeqRef.current === snapSeq) {
           setDraft(saved);
@@ -1758,7 +1782,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         } else {
           setDraft((cur) => cur && ({ ...cur, revision: saved.revision }));
         }
-      }).catch(() => {});
+      }).catch((error) => {
+        setAutoSavedAt('');
+        setSaveError(error instanceof Error ? error.message : '请检查网络连接');
+      });
     }, 3000);
     return () => window.clearTimeout(timer);
   }, [draft, dirty, jsonDirty, busy]);
@@ -1880,6 +1907,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       '--workflow-primary': token.colorPrimary, '--workflow-error': token.colorError,
       '--workflow-muted': token.colorTextSecondary,
     } as React.CSSProperties}>
+    {saveError && unsaved && <Alert type="error" showIcon title={'自动保存失败，最新修改尚未保存。' + saveError}
+      action={<Button size="small" disabled={locked} onClick={() => void run(async () => { await save(); })}>重新保存</Button>} />}
     <header className="workflow-header">
       <Button type="text" title="返回插件中心" aria-label="返回插件中心" icon={<ArrowLeftOutlined />} onClick={() => {
         if (!unsaved || window.confirm('离开编辑器？尚有未保存的更改。')) history.push('/plugins');
@@ -1929,7 +1958,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           onClick={() => positionNodes(arrange(boxes, activeSubflow ? (activeSubflow.entry ? [activeSubflow.entry] : []) : draft.manifest.tasks.map(t => t.entry), edges), true)} />
         <Button type="text" aria-label="撤销" title="撤销 (Ctrl+Z)" icon={<UndoOutlined />} disabled={locked || !undo.current.length} onClick={() => command('undo')} />
         <Button type="text" aria-label="重做" title="重做 (Ctrl+Shift+Z)" icon={<RedoOutlined />} disabled={locked || !redo.current.length} onClick={() => command('redo')} />
-        <Button type="text" aria-label={focus ? '退出专注模式' : '专注模式'} title="专注模式 (Tab)"
+        <Button type="text" aria-label={focus ? '退出专注模式' : '专注模式'} title="专注模式 (Shift+F)"
           icon={focus ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={() => {
             setFocus(!focus); canvas.current?.focus();
           }} />
@@ -1940,21 +1969,54 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           if (value === 'json') setJSONOpened(true);
         }} />
       <Space size="small">
+        {analysisOpen && <FlowAnalysisPanel nodes={activeNodes}
+          entries={activeSubflow?[activeSubflow.entry]:manifest.tasks.map(t=>t.entry)}
+          close={()=>setAnalysisOpen(false)} locate={id=>focusNode(id,activeSubflowId)} />}
+        <Modal title="草稿历史" open={!!archive} footer={null} onCancel={()=>setArchive(undefined)}>
+          <Flex vertical gap={12} style={{maxHeight:'65vh',overflow:'auto'}}>
+            {unsaved && <Alert type="warning" title="请先保存当前修改，再恢复历史草稿。" />}
+            {archive?.length===0 && <Empty description="下次保存时会保留当前版本" />}
+            {archive?.map(entry=><Flex key={entry.revision} align="center" justify="space-between">
+              <div><strong>修订 {entry.revision} · {entry.version}</strong>　{entry.nodes} 个主流程节点 · {entry.assets} 个资源<br />
+                <Typography.Text type="secondary">{new Date(entry.archivedAt).toLocaleString()}</Typography.Text></div>
+              <Popconfirm title={'恢复修订 '+entry.revision+' 的流程和资源？'} description="当前内容将归档。不会修改已发布的插件或撤销设备操作。" okText="恢复"
+                onConfirm={()=>run(async()=>{
+                  const restored=await api<Draft>(workflowPath(manifest.id)+'/restore',json('POST',{revision:draft.revision,target:entry.revision}));
+                  undo.current=[];redo.current=[];setGroup([]);setSelected(undefined);setSelectedEdge(undefined);setActiveSubflowId(null);
+                  setDraft(restored);setDirty(false);setSaveError('');setAutoSavedAt('');setArchive(undefined);
+                  void message.success('已创建修订 '+restored.revision);
+                })}>
+                <Button disabled={unsaved||locked}>恢复</Button>
+              </Popconfirm>
+            </Flex>)}
+            {!!archive?.length && archive.length%50===0 && <Button onClick={()=>void run(async()=>{
+              const more=await api<typeof archive>(workflowPath(manifest.id)+'/history?before='+archive[archive.length-1].revision);
+              if (!more?.length) {void message.info('已到最早的版本');return;}
+              setArchive([...archive,...more]);
+            })}>加载更早版本</Button>}
+          </Flex>
+        </Modal>
         <Button icon={<RobotOutlined />} onClick={() => setAiAssistOpen(true)}>AI 助手</Button>
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
-        <Button disabled={locked} onClick={() => void run(async () => {
+        <Dropdown trigger={['click']} menu={{ items: [
+          { key: 'simulate', label: '模拟执行', onClick: () => setAnalysisOpen(true) },
+          { key: 'history', label: '草稿历史', disabled: !draft.revision, onClick: ()=>void run(async()=>{
+          setArchive(await api(workflowPath(manifest.id)+'/history'));
+        }) },
+          { key: 'validate', label: '保存并校验', onClick: () => void run(async () => {
           const current = await save();
           await api(`${workflowPath(current.manifest.id)}/validate`, json('POST', { revision: current.revision }));
           void message.success('校验通过');
-        })}>校验</Button>
-        <Tooltip title="保存并导出当前草稿为插件 ZIP（含图片、模型与子流程）">
-          <Button icon={<DownloadOutlined />} disabled={locked} onClick={() => void run(async () => {
+        }) },
+          { key: 'export', label: '保存并导出 ZIP', icon: <DownloadOutlined />, onClick: () => void run(async () => {
             const current = await save();
             await downloadFile(`${workflowPath(current.manifest.id)}/export`, `${current.manifest.id}-${current.manifest.version || 'draft'}-draft.zip`);
             void message.success('已导出插件 ZIP');
-          })}>导出</Button>
-        </Tooltip>
-        <Popconfirm title={`发布版本 ${manifest.version}？`} okText="确认发布" onConfirm={() => run(async () => {
+          }) },
+        ] }}>
+          <Button disabled={locked} aria-label="更多草稿操作">更多</Button>
+        </Dropdown>
+        <Popconfirm title={`保存并发布「${manifest.name}」版本 ${manifest.version}？`} okText="确认发布" onConfirm={() => run(async () => {
           const current = await save();
           await api(`${workflowPath(current.manifest.id)}/publish`, json('POST', { revision: current.revision }));
           void message.success(`版本 ${current.manifest.version} 已发布`);
@@ -1973,33 +2035,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           <span>主流程</span>
           <span className="workflow-subflow-count">({draft.nodes.length})</span>
         </button>
-        {subflows.map((sf) => (
-          <Dropdown
-            key={sf.id}
-            trigger={['contextMenu']}
-            disabled={locked}
-            menu={{
-              items: [
-                { key: 'rename', label: '重命名子流程', onClick: () => renameSubflow(sf.id) },
-                { key: 'delete', label: '删除子流程', danger: true, onClick: () => deleteSubflow(sf.id) },
-              ],
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeSubflowId === sf.id}
-              className={`workflow-subflow-tab${activeSubflowId === sf.id ? ' workflow-subflow-tab-active' : ''}`}
-              onClick={() => switchCanvas(sf.id)}
-              onDoubleClick={() => renameSubflow(sf.id)}
-              title="单击切换子画布 · 双击或右键重命名/删除"
-            >
-              <ApartmentOutlined style={{ fontSize: 12 }} />
-              <span>{sf.name}</span>
-              <span className="workflow-subflow-count">({sf.nodes.length})</span>
-            </button>
-          </Dropdown>
-        ))}
+        {subflows.map((sf,i) => {
+          const menu = {items:[
+            {key:'rename',label:'重命名',onClick:()=>renameSubflow(sf.id)},
+            {key:'left',label:'向左移动',disabled:i===0,onClick:()=>moveSubflow(sf.id,subflows[i-1].id)},
+            {key:'right',label:'向右移动',disabled:i===subflows.length-1,onClick:()=>moveSubflow(sf.id,subflows[i+1].id)},
+            {key:'delete',label:'删除子流程',danger:true,onClick:()=>deleteSubflow(sf.id)},
+          ]};
+          return <Dropdown key={sf.id} menu={menu} trigger={['contextMenu']} disabled={locked}>
+            <span style={{display:'inline-flex',alignItems:'center',flexShrink:0}} draggable={!locked}
+              onDragStart={e=>{dragSubflow.current=sf.id;e.dataTransfer.setData('text/plain',sf.id);}}
+              onDragEnd={()=>{dragSubflow.current='';}}
+              onDragOver={e=>{if(dragSubflow.current)e.preventDefault();}}
+              onDrop={e=>{if(dragSubflow.current){e.preventDefault();moveSubflow(dragSubflow.current,sf.id);}}}>
+              <button type="button" role="tab" aria-selected={activeSubflowId===sf.id}
+                className={'workflow-subflow-tab'+(activeSubflowId===sf.id?' workflow-subflow-tab-active':'')}
+                onClick={()=>switchCanvas(sf.id)} onDoubleClick={()=>{if(!locked)renameSubflow(sf.id);}}>
+                <ApartmentOutlined style={{fontSize:12}} /> {sf.name} <span className="workflow-subflow-count">({sf.nodes.length})</span>
+              </button>
+              <Dropdown menu={menu} trigger={['click']} disabled={locked}><Button type="text" size="small" disabled={locked} aria-label={sf.name+'更多操作'}>⋯</Button></Dropdown>
+            </span>
+          </Dropdown>;
+        })}
         <Button
           size="small"
           type="dashed"
@@ -2074,7 +2131,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           <span>双击空白添加节点，拖动圆点连线</span>
           <span>Shift + 拖动空白框选，拖动选区批量移动</span>
           <span>右键打开菜单，空格 + 拖动平移</span>
-          <span>Tab 专注模式 · F 适应画布 · Esc 取消选择</span>
+          <span>Shift+F 专注模式 · F 适应画布 · Esc 取消选择</span>
           <span>Ctrl + C / V 复制粘贴 · Ctrl + D 创建副本</span>
           <span>Ctrl + Z 撤销 · Ctrl + Shift + Z 重做</span>
           <span>Delete 删除 · Ctrl + S 保存</span>
@@ -2271,6 +2328,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       open={aiAssistOpen}
       pluginId={manifest.id}
       saved={draft.revision > 0}
+      revision={draft.revision}
+      onResources={(revision, images) => setDraft(current =>
+        current && current.manifest.id === manifest.id && current.revision + 1 === revision
+          ? { ...current, images, revision } : current)}
       graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows }}
       selectedNodeId={selected}
       devices={devices}

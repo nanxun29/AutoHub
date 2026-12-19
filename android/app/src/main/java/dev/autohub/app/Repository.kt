@@ -48,6 +48,10 @@ class Repository(private val context: Context) {
     private val incoming = Channel<JSONObject>(64)
     private val runLock = Mutex()
     private val syncLock = Mutex()
+    // Durable source remains Room. Rebuild once on startup and drop only the
+    // acknowledged sequence, never a newer event appended during an upload.
+    private val pendingRuns = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val recordLock = Mutex()
     private val ready = Mutex(locked = true)
     private val stopRequested = AtomicBoolean(false)
     private val connection = Any()
@@ -71,6 +75,9 @@ class Repository(private val context: Context) {
                 paired.value = credentials != null
                 for (saved in store.list("run:")) {
                     val run = JSONObject(saved.value)
+                    val count = run.getJSONArray("events").length()
+                    if (count > run.optInt("synced")) pendingRuns[saved.key] = count
+                    history.value = listOf(run)
                     if (run.optString("status") == "running") record(run.getString("id"), "failed", run.optInt("currentItem"), run.optInt("progress"), "应用进程已重启，执行已中断")
                 }
                 refresh()
@@ -92,7 +99,6 @@ class Repository(private val context: Context) {
 
     private suspend fun refresh() {
         installed.value = store.list("plugin:").map { JSONObject(it.value) }
-        history.value = store.list("run:").asReversed().map { JSONObject(it.value) }
         plans.value = store.list("plan:").map { JSONObject(it.value) }
         taskCounts.value = store.list("count:").associate { it.key.removePrefix("count:") to it.value.toInt() }
     }
@@ -157,6 +163,7 @@ class Repository(private val context: Context) {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (socket != webSocket) return
                     val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    message.put("_arrived", android.os.SystemClock.elapsedRealtime())
                     if (message.optString("kind") == "debugControl") {
                         debugBar.command(message)
                     } else if (message.optString("kind") == "preview") {
@@ -353,7 +360,14 @@ class Repository(private val context: Context) {
             reportScreenshot(id)
             return
         }
-        if (store.get("command:$id") == null) {
+        val previous = store.get("command:$id")
+        if (previous != null) {
+            val ack = if (previous.startsWith("{")) JSONObject(previous) else JSONObject().put("kind","ack").put("id",id)
+            send(ack)
+            return
+        }
+        val ack = JSONObject().put("kind","ack").put("id",id).put("result","accepted")
+        run {
             val payload = message.getJSONObject("payload")
             when (message.getString("kind")) {
                 "selfUpdate" -> {
@@ -389,10 +403,12 @@ class Repository(private val context: Context) {
                     val version = payload.getString("version")
                     val manifest = runCatching { download(plugin, version) }.getOrElse {
                         notice.value = it.message ?: "安装失败"
+                        ack.put("result","failed").put("detail",notice.value.take(350))
                         null
                     }
                     if (manifest != null) {
                         store.put(Record("plugin:$plugin", manifest.toString()))
+                        ack.put("result","success")
                         refresh()
                         inventory()
                     }
@@ -413,13 +429,19 @@ class Repository(private val context: Context) {
                                 refresh()
                             }
                         }
-                    }.onFailure { notice.value = it.message ?: "卸载失败" }
+                    }.onSuccess { ack.put("result","success") }.onFailure {
+                        notice.value = it.message ?: "卸载失败"
+                        ack.put("result","failed").put("detail",notice.value.take(350))
+                    }
                     inventory()
                 }
                 "run", "debugRun" -> {
                     payload.put("debug", message.getString("kind") == "debugRun")
                     val denied = runCatching {
-                        if (OffsetDateTime.parse(message.getString("createdAt")).toInstant().plusSeconds(30).isBefore(Instant.now())) "远程请求已过期" else null
+                        val serverNow = message.optString("sentAt").takeIf { it.isNotBlank() }?.let { OffsetDateTime.parse(it).toInstant() }
+                        val delay = android.os.SystemClock.elapsedRealtime() - message.optLong("_arrived",android.os.SystemClock.elapsedRealtime())
+                        val now = serverNow?.plusMillis(delay.coerceAtLeast(0)) ?: Instant.now()
+                        if (OffsetDateTime.parse(message.getString("createdAt")).toInstant().plusSeconds(30).isBefore(now)) "远程请求已过期" else null
                     }.getOrElse { it.message ?: "远程请求时间格式无效" }
                     start(payload, denied)
                 }
@@ -428,9 +450,9 @@ class Repository(private val context: Context) {
                     if (activeRun == runId) stop() else reportStoppedIfNotRunning(runId)
                 }
             }
-            store.put(Record("command:$id", "1"))
+            store.put(Record("command:$id", ack.toString()))
         }
-        send(JSONObject().put("kind", "ack").put("id", id))
+        send(ack)
     }
 
     private suspend fun reportWidgetSnapshot(source: WebSocket, id: String) {
@@ -696,36 +718,45 @@ class Repository(private val context: Context) {
         }
     }
 
-    private suspend fun record(id: String, status: String, item: Int, progress: Int, message: String) {
-        database.withTransaction {
+    private suspend fun record(id: String, status: String, item: Int, progress: Int, message: String) = recordLock.withLock {
+        val snapshot = database.withTransaction {
             val run = JSONObject(checkNotNull(store.get("run:$id")))
             val events = run.getJSONArray("events")
             events.put(JSONObject().put("sequence", events.length()+1).put("status", status).put("currentItem", item)
                 .put("progress", progress).put("message", message.take(900)).put("time", Instant.now().toString()))
             run.put("status", status).put("currentItem", item).put("progress", progress)
             store.put(Record("run:$id", run.toString()))
+            run
         }
-        refresh()
+        pendingRuns["run:$id"] = snapshot.getJSONArray("events").length()
+        val active = history.value.firstOrNull { it.optString("status") == "running" && it.optString("id") != id }
+        history.value = listOfNotNull(snapshot, active)
         scope.launch { sync() }
+        Unit
     }
 
     private suspend fun sync() = syncLock.withLock {
         if (!connected.value) return@withLock
-        for (entry in store.list("run:")) {
+        for (key in pendingRuns.keys.toList()) {
             while (connected.value) {
-                val run = JSONObject(checkNotNull(store.get(entry.key)))
+                val run = JSONObject(store.get(key) ?: break)
                 if (run.has("owner") && run.optString("owner") != credentials?.optString("deviceId")) break
-                val events = run.getJSONArray("events").objects()
+                val events = run.getJSONArray("events")
                 val sent = run.optInt("synced")
-                if (sent >= events.size) break
-                val upload = JSONObject().put("runId", run.getString("id")).put("items", run.items()).put("events", JSONArray(events.drop(sent).take(30)))
+                if (sent >= events.length()) {
+                    pendingRuns.remove(key, events.length())
+                    break
+                }
+                val chunk = JSONArray()
+                for (i in sent until minOf(sent + 30, events.length())) chunk.put(events.getJSONObject(i))
+                val upload = JSONObject().put("runId", run.getString("id")).put("items", run.items()).put("events", chunk)
                 val request = deviceRequest("/events").post(upload.toString().toRequestBody(JSON_TYPE)).build()
-                val received = runCatching { client.newCall(request).execute().use { JSONObject(body(it)).getInt("sequence") } }.getOrElse { return@withLock }
-                if (received <= sent) return@withLock
+                val received = runCatching { client.newCall(request).execute().use { JSONObject(body(it)).getInt("sequence") } }.getOrNull() ?: break
+                if (received <= sent || received > events.length()) break
                 database.withTransaction {
-                    val current = JSONObject(checkNotNull(store.get(entry.key)))
+                    val current = JSONObject(checkNotNull(store.get(key)))
                     current.put("synced", received)
-                    store.put(Record(entry.key, current.toString()))
+                    store.put(Record(key, current.toString()))
                 }
             }
         }

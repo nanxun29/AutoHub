@@ -39,7 +39,7 @@ func (s *server) removeDevice(c *gin.Context) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&device, "id = ? AND revoked = false", id).Error; err != nil {
 			return err
 		}
-		active := tx.Model(&Run{}).Where("device_id = ? AND status IN ?", id, []string{"queued", "running", "stopping"})
+		active := tx.Model(&Run{}).Where("device_id = ? AND status IN ?", id, busyStatuses)
 		var count int64
 		if err := active.Count(&count).Error; err != nil {
 			return err

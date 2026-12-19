@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -126,6 +127,20 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	_ = json.Unmarshal(request("POST", "/pair", input, "", 201), &auth)
 	request("POST", "/pair", input, "", 400)
 	testWorkflowAPI(t, request, host.URL, auth.Token, pub)
+	t.Run("collect orphan history without deleting shared assets", func(t *testing.T) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		if err := tx.Exec("INSERT INTO workflow_blobs(digest,content) VALUES(sha256('unused'::bytea),'unused'::bytea)").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := collectHistoryBlobs(tx); err != nil {
+			t.Fatal(err)
+		}
+		var count int64
+		if err := tx.Raw("SELECT count(*) FROM workflow_blobs WHERE digest=sha256('unused'::bytea)").Scan(&count).Error; err != nil || count != 0 {
+			t.Fatalf("orphan count=%d err=%v", count, err)
+		}
+	})
 	testWorkflowModelAPI(t, request)
 	manifest := fixtureManifest
 	manifest.ID = "fixture-" + randomID()
@@ -242,6 +257,18 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatal("batch order does not follow task list")
 	}
 	request("POST", "/runs", runBody, "", 409)
+	var waiter Run
+	if err := json.Unmarshal(request("POST", "/runs", map[string]any{"deviceId": auth.DeviceID, "taskIds": order, "enqueue": true}, "", 202), &waiter); err != nil || waiter.Status != "waiting" {
+		t.Fatalf("waiting: %s %v", waiter.Status, err)
+	}
+	request("POST", "/runs/"+waiter.ID+"/stop", nil, "", 202)
+	if err := db.First(&waiter, "id=?", waiter.ID).Error; err != nil || waiter.Status != "stopped" {
+		t.Fatal("waiter not cancelled", err)
+	}
+	var waiterCommands int64
+	if err := db.Model(&Command{}).Where("id=? OR payload->>'runId'=?", waiter.ID, waiter.ID).Count(&waiterCommands).Error; err != nil || waiterCommands != 0 {
+		t.Fatal("cancellation sent device command", err)
+	}
 	_ = socket.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var command Command
 	if err := socket.ReadJSON(&command); err != nil || command.ID != run.ID || command.Kind != "run" {
@@ -334,6 +361,32 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatalf("bad debug delivery: %v %+v", err, control)
 	}
 
+	t.Run("atomic schedule dispatch", func(t *testing.T) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		due := time.Now().Add(-time.Minute).Truncate(time.Second)
+		sched := Schedule{ID: randomID(), Name: randomID(), Enabled: true, NextRunAt: &due, TimeOfDay: "09:00", Weekdays: encoded([]int{0, 1, 2, 3, 4, 5, 6}), Count: 1, DeviceIDs: encoded([]string{auth.DeviceID}), PluginID: manifest.ID, ActionID: manifest.Tasks[0].ID, Vars: JSON("{}")}
+		if err := tx.Create(&sched).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Model(&Run{}).Where("id=?", debugRun.ID).Update("status", "stopped").Error; err != nil {
+			t.Fatal(err)
+		}
+		testApp := server{db: tx}
+		for i := 0; i < 2; i++ {
+			if err := testApp.dispatchDue(context.Background(), sched, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var runs []Run
+		if err := tx.Where("schedule_id=?", sched.ID).Find(&runs).Error; err != nil || len(runs) != 1 {
+			t.Fatalf("dispatch count %d: %v", len(runs), err)
+		}
+		var count int64
+		if err := tx.Model(&Command{}).Where("payload->>'id' = ?", runs[0].ID).Count(&count).Error; err != nil || count != 1 {
+			t.Fatalf("command count %d: %v", count, err)
+		}
+	})
 	devicePath := "/devices/" + auth.DeviceID
 	request("PATCH", devicePath, map[string]string{"name": "   "}, "", 400)
 	request("PATCH", devicePath, map[string]string{"name": "  测试设备  "}, "", 204)
@@ -344,6 +397,74 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	request("DELETE", devicePath, nil, "", 409)
 	if err := db.Model(&Run{}).Where("id = ?", debugRun.ID).Update("status", "stopped").Error; err != nil {
 		t.Fatal(err)
+	}
+	t.Run("queued snapshots promote once and respect uncertain devices", func(t *testing.T) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		first := Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "web", Status: "queued", Items: encoded(run.Items)}
+		second := Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "web", Status: "queued", Items: first.Items}
+		if err := enqueueRun(tx, &first, true); err != nil || first.Status != "queued" {
+			t.Fatalf("first: %v %v", first.Status, err)
+		}
+		if err := enqueueRun(tx, &second, true); err != nil || second.Status != "waiting" {
+			t.Fatalf("second: %v %v", second.Status, err)
+		}
+		for _, state := range []string{"running", "unconfirmed", "done", "done"} {
+			if err := tx.Model(&first).Update("status", state).Error; err != nil {
+				t.Fatal(err)
+			}
+			if state == "unconfirmed" {
+				another := Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "web", Status: "queued", Items: first.Items}
+				if enqueueRun(tx, &another, true) == nil {
+					t.Fatal("queued during hold")
+				}
+			}
+			if err := promoteWaiting(tx, auth.DeviceID); err != nil {
+				t.Fatal(err)
+			}
+			var count int64
+			if err := tx.Model(&Command{}).Where("id=?", second.ID).Count(&count).Error; err != nil || (state == "done") != (count == 1) {
+				t.Fatalf("%s: %d %v", state, count, err)
+			}
+		}
+	})
+	// A device cursor must never count a server-generated event as an upload.
+	pending := Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "schedule", Status: "running", Items: encoded(run.Items), UpdatedAt: time.Now().Add(-48 * time.Hour)}
+	if err := db.Create(&pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	app.timeoutStaleRuns()
+	var held Run
+	if err := db.First(&held, "id = ?", pending.ID).Error; err != nil || held.Status != "unconfirmed" {
+		t.Fatalf("missing device hold: %v %v", held.Status, err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return reserveRun(tx, &Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "rerun", Status: "queued", Items: encoded(run.Items)})
+	}); err == nil {
+		t.Fatal("accepted new run on uncertain device")
+	}
+	request("DELETE", "/runs", nil, "", 400)
+	request("DELETE", "/runs", map[string]any{"ids": []string{run.ID, held.ID}}, "", 409)
+	var page struct {
+		Total int
+		Rows  []Run
+	}
+	if err := json.Unmarshal(request("GET", "/runs?size=1&q="+run.ID, nil, "", 200), &page); err != nil || page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ID != run.ID {
+		t.Fatalf("bad history: %v %v", page, err)
+	}
+	var tail []RunEvent
+	if err := json.Unmarshal(request("GET", "/runs/"+run.ID+"/events?after=1", nil, "", 200), &tail); err != nil || len(tail) != 1 || tail[0].Sequence != 2 {
+		t.Fatalf("bad event tail %v", tail)
+	}
+	var acknowledged struct{ Sequence int }
+	late := map[string]any{"runId": held.ID, "events": []map[string]any{{"sequence": 1, "status": "stopped", "message": "device stopped"}}}
+	if err := json.Unmarshal(request("POST", "/device/events", late, auth.Token, 200), &acknowledged); err != nil || acknowledged.Sequence != 1 {
+		t.Fatalf("bad device ack %v", acknowledged)
+	}
+	request("POST", "/device/events", late, auth.Token, 200)
+	var timeline []RunEvent
+	if err := json.Unmarshal(request("GET", "/runs/"+held.ID+"/events", nil, "", 200), &timeline); err != nil || len(timeline) != 2 || !timeline[0].ServerEvent || timeline[1].Status != "stopped" {
+		t.Fatalf("bad timeline: %v", timeline)
 	}
 	request("DELETE", devicePath, nil, "", 204)
 	request("DELETE", devicePath, nil, "", 404)
@@ -369,6 +490,31 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if err := json.Unmarshal(request("GET", "/runs/"+run.ID+"/events", nil, "", 200), &history); err != nil || len(history) != 2 {
 		t.Fatal("lost run history")
 	}
+	sessionPath := "/plugins/" + manifest.ID + "/ai-session"
+	reqBody := map[string]any{"revision": 0, "messages": []map[string]any{{"role": "user", "content": "hello"}}}
+	request("PUT", sessionPath, reqBody, "", 200)
+	request("PUT", sessionPath, reqBody, "", 409)
+	request("DELETE", sessionPath, map[string]int{"revision": 1}, "", 200)
+	reqBody["revision"] = 1
+	request("PUT", sessionPath, reqBody, "", 409)
+	var cleared AIChatSession
+	if err := json.Unmarshal(request("GET", sessionPath, nil, "", 200), &cleared); err != nil || cleared.Revision != 2 || string(cleared.Messages) != "[]" {
+		t.Fatalf("session not cleared: %+v", cleared)
+	}
+	memoryPath := "/plugins/" + manifest.ID + "/memories"
+	var note projectMemory
+	request("POST", memoryPath, map[string]string{"content": "密码：secret"}, "", 400)
+	if err := json.Unmarshal(request("POST", memoryPath, map[string]string{"content": "优先 OCR"}, "", 201), &note); err != nil || note.ID == "" {
+		t.Fatal("missing memory", err)
+	}
+	request("PUT", memoryPath+"/"+note.ID, map[string]any{"revision": 1, "content": "优先控件"}, "", 204)
+	request("DELETE", memoryPath+"/"+note.ID, map[string]int{"revision": 1}, "", 409)
+	request("DELETE", "/plugins/unrelated/memories/"+note.ID, map[string]int{"revision": 2}, "", 409)
+	request("DELETE", memoryPath+"/"+note.ID, map[string]int{"revision": 2}, "", 204)
 	request("DELETE", "/plugins/"+manifest.ID, nil, "", 204)
 	request("DELETE", "/plugins/"+manifest.ID, nil, "", 404)
+
+	request("DELETE", "/runs", map[string]any{"ids": []string{run.ID}}, "", 200)
+	request("GET", "/runs/"+debugRun.ID+"/events?after=-1", nil, "", 400)
+
 }

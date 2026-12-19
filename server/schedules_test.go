@@ -89,3 +89,29 @@ func TestComputeNextScheduleRun(t *testing.T) {
 		t.Fatalf("jittered run out of range: %v", jittered)
 	}
 }
+
+func TestScheduleTimeZone(t *testing.T) {
+	loc, err := scheduleLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 19, 23, 0, 0, 0, time.UTC)
+	next := computeNextScheduleRun("08:00", []int{0}, 0, now.In(loc))
+	if next == nil || !next.Equal(now.Add(time.Hour)) {
+		t.Fatal(next)
+	}
+	if _, err := scheduleLocation("Invalid/Here"); err == nil {
+		t.Fatal("accepted invalid zone")
+	}
+	if loc, _ := scheduleLocation(""); loc != time.Local {
+		t.Fatal("legacy timezone changed")
+	}
+	ny, err := scheduleLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gap := computeNextScheduleRun("02:30", []int{0}, 0, time.Date(2026, 3, 8, 0, 0, 0, 0, ny))
+	if gap == nil || gap.Day() != 15 {
+		t.Fatal(gap)
+	}
+}

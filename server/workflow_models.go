@@ -177,6 +177,9 @@ func (s *server) mutateWorkflowModel(c *gin.Context, upload bool) {
 		if err != nil {
 			return err
 		}
+		if err := archiveDraft(tx, draft, true); err != nil {
+			return err
+		}
 		if upload {
 			var stats struct {
 				Size    int64

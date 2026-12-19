@@ -13,6 +13,7 @@ type Schedule = {
   taskName: string;
   count: number;
   timeOfDay: string;
+  timeZone?: string;
   weekdays: number[];
   jitterMinutes: number;
   retryLimit: number;
@@ -32,6 +33,7 @@ type ScheduleForm = {
   pluginAction: string;
   count: number;
   timeOfDay: string;
+  timeZone?: string;
   weekdays: number[];
   jitterMinutes: number;
   retryLimit: number;
@@ -68,7 +70,9 @@ const weekdayOptions = [
 ];
 
 export default function ScheduleSettings({ devices, versions }: { devices: Device[]; versions: WorkspaceData['versions'] }) {
+  const zones = (Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') || ['Asia/Shanghai'];
   const [rows, setRows] = useState<Schedule[]>([]);
+  const [receiverError, setReceiverError] = useState(false);
   const [receivers, setReceivers] = useState<Receiver[]>([]);
   const [editing, setEditing] = useState<Schedule | 'new'>();
   const [error, setError] = useState('');
@@ -92,10 +96,11 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
     try {
       const [s, r] = await Promise.all([
         api<Schedule[]>('/schedules'),
-        api<Receiver[]>('/notifications').catch(() => [] as Receiver[]),
+        api<Receiver[]>('/notifications').catch(() => null),
       ]);
       setRows(s);
-      setReceivers(r);
+      setReceiverError(r === null);
+      if (r) setReceivers(r);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -116,6 +121,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         enabled: true,
         count: 1,
         timeOfDay: '08:00',
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         weekdays: [0, 1, 2, 3, 4, 5, 6],
         jitterMinutes: 5,
         retryLimit: 1,
@@ -129,6 +135,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         pluginAction: `${item.pluginId}:${item.actionId}`,
         count: item.count,
         timeOfDay: item.timeOfDay,
+        timeZone: item.timeZone || '',
         weekdays: item.weekdays,
         jitterMinutes: item.jitterMinutes,
         retryLimit: item.retryLimit,
@@ -154,6 +161,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         taskName: matched?.taskName ?? values.name,
         count: values.count,
         timeOfDay: values.timeOfDay,
+        timeZone: values.timeZone || '',
         weekdays: values.weekdays,
         jitterMinutes: values.jitterMinutes,
         retryLimit: values.retryLimit,
@@ -180,6 +188,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         title="服务端统一管理所有云手机的定时计划"
         description="支持多设备同时调度、随机抖动防风控，以及任务完成/失败后自动推送到微信 ClawBot 或 Webhook（失败时附带现场截图）。历史记录自动保留最近 30 天 / 500 条。"
       />
+      {receiverError && <Alert type="warning" title="通知渠道加载失败，将自动重试" action={<Button onClick={() => void refresh()}>重试</Button>} />}
       {error && !editing && <Alert closable type="error" title={error} onClose={() => setError('')} />}
       {notice && <Alert closable type="success" title={notice} onClose={() => setNotice('')} />}
       <div><Button type="primary" onClick={() => open('new')}>新增定时计划</Button></div>
@@ -200,8 +209,8 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
               </Space>
             ),
           },
-          { title: '时间', render: (_, r) => `${r.timeOfDay}${r.jitterMinutes ? ` (+0~${r.jitterMinutes}分)` : ''}` },
-          { title: '下次执行', render: (_, r) => (r.enabled && r.nextRunAt ? displayTime(r.nextRunAt) : '已停用') },
+          { title: '时间', render: (_, r) => `${r.timeOfDay} ${r.timeZone || '服务器本地时间'}${r.jitterMinutes ? ` (+0~${r.jitterMinutes}分)` : ''}` },
+          { title: '下次执行（本地时间）', render: (_, r) => (r.enabled && r.nextRunAt ? displayTime(r.nextRunAt) : '已停用') },
           {
             title: '最近状态',
             render: (_, r) => {
@@ -258,6 +267,9 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
             <Select placeholder="选择已发布的插件任务" options={taskOptions} />
           </Form.Item>
           <Space wrap style={{ width: '100%' }}>
+            <Form.Item name="timeZone" label="计划时区">
+              <Select style={{ width: 192 }} showSearch={{ optionFilterProp: 'label' }} options={[{ value: '', label: '服务器本地时间' }, ...Array.from(new Set(['UTC', Intl.DateTimeFormat().resolvedOptions().timeZone, ...zones])).map(value => ({ value, label: value }))]} />
+            </Form.Item>
             <Form.Item name="timeOfDay" label="触发时间 (HH:MM)" rules={[{ required: true, pattern: /^([01]\d|2[0-3]):[0-5]\d$/, message: '格式如 08:30' }]}>
               <Input style={{ width: 120 }} placeholder="08:00" />
             </Form.Item>

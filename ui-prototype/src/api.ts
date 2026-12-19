@@ -58,6 +58,6 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
 }
 
 export const online = (device: Device) => Date.now() - Date.parse(device.lastSeen) < 18000;
-export const active = (run: Run) => ['queued', 'running', 'stopping'].includes(run.status);
-export const statusLabel: Record<string, string> = { queued: '等待设备确认', running: '执行中', stopping: '停止中', stopped: '已停止', failed: '失败', done: '已完成' };
+export const active = (run: Run) => ['waiting', 'queued', 'running', 'stopping', 'unconfirmed'].includes(run.status);
+export const statusLabel: Record<string, string> = { waiting: '排队中', unconfirmed: '设备状态待核实', queued: '等待设备确认', running: '执行中', stopping: '停止中', stopped: '已停止', failed: '失败', done: '已完成' };
 export const displayTime = (time: string) => new Date(time).toLocaleString('zh-CN', { hour12: false });

@@ -22,7 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,7 +37,6 @@ import org.json.JSONObject
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import kotlin.math.ceil
 
 class AutoHubApplication : Application() {
     val repository: Repository by lazy { Repository(this) }
@@ -163,7 +162,7 @@ class MainActivity : ComponentActivity() {
         fun key(item: JSONObject) = "${item.getString("pluginId")}:${item.getString("actionId")}"
         val selected = tasks.filter { key(it) in checked }
         val tabs = listOf("首页", "任务", "计划", "设置")
-        val icons = listOf(Icons.Default.Home, Icons.Default.List, Icons.Default.DateRange, Icons.Default.Settings)
+        val icons = listOf(Icons.Default.Home, Icons.AutoMirrored.Filled.List, Icons.Default.DateRange, Icons.Default.Settings)
         LaunchedEffect(Unit) {
             if (!bootEnabled) runCatching { repository.maa.restoreRoot() }.onFailure { repository.notice.value = it.message.orEmpty() }
         }
@@ -182,12 +181,19 @@ class MainActivity : ComponentActivity() {
                 when (page) {
                     0 -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         item { Section(android.os.Build.MODEL) {
-                            Text(if (online) "已连接" else if (paired) "云端离线" else "未绑定")
-                            Text(if (running) "任务执行中" else "设备待命", style = MaterialTheme.typography.headlineSmall)
+                            Text(when {
+                                running -> "任务执行中"
+                                !paired -> "配对第一台设备"
+                                !online -> "正在等待连接"
+                                else -> "设备待命"
+                            }, style = MaterialTheme.typography.headlineSmall)
+                            if (!paired) Text("在管理端选择「设备管理 → 配对设备」，然后在设置中输入配对码。")
+                            if (!paired || !online) OutlinedButton(onClick = { page = 3 }) { Text("打开连接设置") }
+                            if (running) Button(onClick = { repository.stop() }) { Text("停止执行") }
                             latest?.let {
                                 Text("最近运行 · " + runStatus(it.optString("status")))
                                 if (running) LinearProgressIndicator(progress = { it.optInt("progress") / 100f }, modifier = Modifier.fillMaxWidth())
-                                it.optJSONArray("events")?.objects()?.lastOrNull()?.let { event ->
+                                it.optJSONArray("events")?.let { events -> events.optJSONObject(events.length() - 1) }?.let { event ->
                                     Text(event.optString("message"), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                                 }
                             }
@@ -196,7 +202,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(onClick = { showLogs = true; page = 1 }) { Text("运行日志") }
                             }
                         } }
-                        if (notice.isNotBlank()) item { Text(notice, color = MaterialTheme.colorScheme.error) }
+                        if (notice.isNotBlank()) item { Text(notice, color = if (notice.startsWith("正在")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
                         item { ControllerSettings(repository, paired, running) }
                         item { Section("资源") { Text("${installed.size} 个已安装插件"); installed.forEach { Text("${it.getString("name")} ${it.getString("version")}") } } }
 
@@ -213,8 +219,8 @@ class MainActivity : ComponentActivity() {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (latest == null) Text("暂无运行记录") else {
                                     val progress = latest.optInt("progress")
-                                    val events = latest.getJSONArray("events").objects()
-                                    val last = events.lastOrNull()
+                                    val events = latest.getJSONArray("events")
+                                    val last = events.optJSONObject(events.length() - 1)
                                     val lastTime = last?.optString("time").orEmpty()
                                     val activeLog = latest.optString("status") == "running"
                                     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -226,7 +232,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     val elapsed = runCatching { (now - OffsetDateTime.parse(lastTime).toInstant().toEpochMilli()) / 1000 }.getOrDefault(0)
                                     val total = latest.optJSONArray("items")?.length() ?: 0
-                                    val done = ceil(progress * total / 100.0).toInt()
+                                    val done = kotlin.math.ceil(progress * total / 100.0).toInt()
                                     Text("${runStatus(latest.optString("status"))} · 已完成 $done/$total 项任务")
                                     LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
                                     if (last != null) {
@@ -235,7 +241,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (activeLog && elapsed >= 30) Text("已等待 $elapsed 秒，暂无新的执行阶段")
                                     if (activeLog && paired && !online) Text("与管理端断开，日志将在重连后补传")
-                                    LazyColumn(Modifier.weight(1f)) { items(events.asReversed()) { event ->
+                                    LazyColumn(Modifier.weight(1f)) { items(events.length(), key = { events.length() - it }) { index ->
+                                        val event = events.getJSONObject(events.length() - 1 - index)
                                         ListItem(headlineContent = { Text(event.getString("message")) }, supportingContent = { Text(runTime(event.getString("time"))) })
                                     } }
                                 }

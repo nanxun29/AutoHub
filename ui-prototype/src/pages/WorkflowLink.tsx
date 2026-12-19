@@ -8,7 +8,9 @@ export type CanvasLink = Edge<{ editable: boolean; boxes: Box[]; lane: number; o
 
 function WorkflowLink(edge: EdgeProps<CanvasLink>) {
   const store = useStoreApi();
-  const [path, labelX, labelY] = route(
+  const lookup = store.getState().nodeLookup;
+  const moving = lookup.get(edge.source)?.dragging || lookup.get(edge.target)?.dragging;
+  const [path, labelX, labelY] = moving ? getBezierPath(edge) : route(
     { x: edge.sourceX, y: edge.sourceY }, { x: edge.targetX, y: edge.targetY },
     edge.data?.boxes ?? [], edge.data?.lane ?? 0,
   ) ?? getBezierPath(edge);

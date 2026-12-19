@@ -1,14 +1,15 @@
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
-import { Alert, App, Badge, Button, Card, Col, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Flex, Form, Image, Input, Modal, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Badge, Button, Card, Checkbox, Col, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Flex, Form, Image, Input, Modal, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { ApartmentOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, RobotOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { BellOutlined, SearchOutlined, MobileOutlined, SettingOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, RobotOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { PageContainer, ProForm, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
 import { history, Link, useLocation } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import defaultSettings from '../../config/defaultSettings';
 import { APIError, active, api, displayTime, downloadFile, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
+import BackupSettings from './BackupSettings';
 import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
@@ -18,12 +19,13 @@ import { compactRunEvents } from './runLogs';
 
 const routes = [
   { path: '/', name: '运行总览', icon: <DashboardOutlined /> },
-  { path: '/devices', name: '设备管理', icon: <ApartmentOutlined /> },
+  { path: '/devices', name: '设备管理', icon: <MobileOutlined /> },
   { path: '/plugins', name: '插件中心', icon: <AppstoreOutlined /> },
   { path: '/tasks', name: '任务管理', icon: <UnorderedListOutlined /> },
   { path: '/schedules', name: '定时计划', icon: <ClockCircleOutlined /> },
   { path: '/logs', name: '执行记录', icon: <FileTextOutlined /> },
-  { path: '/notifications', name: '通知接收端', icon: <ApartmentOutlined /> },
+  { path: '/notifications', name: '通知接收端', icon: <BellOutlined /> },
+  { path: '/settings', name: '系统设置', icon: <SettingOutlined /> },
   { path: '/ai', name: 'AI 模型', icon: <RobotOutlined /> },
 ];
 type Detail = { kind: 'distribute' | 'inventory'; id: string } | { kind: 'device'; id: string } | { kind: 'pair' } | { kind: 'plugin'; id: string } | { kind: 'publish'; id?: string }
@@ -256,7 +258,9 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
       )}
       {events.length > 0 && <Button onClick={() => {
         const text = events.map((ev) => `${displayTime(ev.createdAt)} · ${ev.message}`).join('\n');
-        void navigator.clipboard?.writeText(text).then(() => message.success('已复制日志'));
+        const fallback = () => Modal.info({ title: '无法访问剪贴板，请手动复制', content: <Input.TextArea autoSize={{maxRows: 10}} readOnly value={text} onFocus={e => e.target.select()} /> });
+        if (!navigator.clipboard) fallback();
+        else void navigator.clipboard.writeText(text).then(() => message.success('已复制日志'), fallback);
       }}>复制日志</Button>}
       {events.length > 0 && <Button onClick={() => {
         const text = events.map((ev) => `${displayTime(ev.createdAt)} · ${ev.message}`).join('\n');
@@ -267,8 +271,8 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
         a.click();
         URL.revokeObjectURL(a.href);
       }}>导出日志</Button>}
-      {active(run) && (run.status === 'stopping'
-        ? <Popconfirm title="设备尚未回报停止结果，确认在服务端强制结束？" okText="强制结束" okButtonProps={{ danger: true }} onConfirm={() => stop(true)}>
+      {active(run) && (run.status === 'stopping' || run.status === 'unconfirmed'
+        ? <Popconfirm title="解除设备占用？手机可能仍在执行，继续派发可能造成重复操作。" okText="强制结束" okButtonProps={{ danger: true }} onConfirm={() => stop(true)}>
           <Button danger>强制结束</Button>
         </Popconfirm>
         : <Button danger onClick={() => stop(false)}>停止执行</Button>)}
@@ -324,9 +328,25 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
   </Flex>;
 }
 
-function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void }) {
-  const { message } = App.useApp();
+function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; changeTheme: () => void; compact:boolean; setCompact:(value:boolean)=>void }) {
+  const { message, modal } = App.useApp();
   const { pathname, search } = useLocation();
+  const [commands, setCommands] = useState(false);
+  const [query,setQuery] = useState('');
+  const [index,setIndex] = useState(0);
+  const [onlineOnly,setOnlineOnly] = useState(false);
+  const [activeOnly,setActiveOnly] = useState(false);
+  useEffect(()=>{
+    const open = (e:KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase()==='k' && !e.isComposing) {
+        e.preventDefault();
+        setCommands(true);
+      }
+    };
+    window.addEventListener('keydown',open);
+    return ()=>window.removeEventListener('keydown',open);
+  },[]);
+  useEffect(()=>{ const params=new URLSearchParams(search);setOnlineOnly(params.has('online'));setActiveOnly(params.has('active')); },[pathname,search]);
   const editingWorkflow = pathname === '/plugin-editor';
   const workflowId = new URLSearchParams(search).get('id') ?? '';
   const page = routes.find((route) => route.path === (editingWorkflow ? '/plugins' : pathname)) ?? routes[0];
@@ -340,6 +360,12 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   const [detail, setDetail] = useState<Detail>();
   const [preview, setPreview] = useState<Device>();
   const [logDevice, setLogDevice] = useState<string>();
+  const [logPage,setLogPage] = useState(1);
+  const [logSize,setLogSize] = useState(25);
+  const [logResult,setLogResult] = useState<{key:string;total:number;rows:Run[]}>();
+  const [logFailure,setLogFailure] = useState('');
+  const [viewedRun,setViewedRun] = useState<Run>();
+  const refreshHistory = useRef(()=>{});
   const [logStatus, setLogStatus] = useState<string>();
   const [copyingTask, setCopyingTask] = useState<Task>();
   const [copyTargets, setCopyTargets] = useState<string[]>([]);
@@ -349,6 +375,9 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   const [starting, setStarting] = useState(false);
   const revision = useRef(0);
   const runID = detail?.kind === 'run' ? detail.id : undefined;
+  const pendingRefresh = useRef<Promise<void> | null>(null);
+  const reloadEvents = useRef<(id: string) => void>(() => {});
+  const [eventError, setEventError] = useState('');
   const refresh = useCallback(async () => {
     const ticket = ++revision.current;
     try { const next = await api<WorkspaceData>('/workspace'); if (ticket === revision.current) { setData(next); setError(''); setLogin(false); } }
@@ -359,6 +388,11 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
     }
   }, []);
 
+  const backgroundRefresh = useCallback(() => {
+    if (!pendingRefresh.current) {
+      pendingRefresh.current = refresh().finally(() => { pendingRefresh.current = null; });
+    }
+  }, [refresh]);
   const renewal = useActiveSession(!!data && !login, refresh);
   const logout = async () => {
     renewal.current?.abort();
@@ -377,30 +411,82 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
   useEffect(() => {
     if (!data || login) return;
     const stream = new EventSource('/api/v1/events');
-    const timer = window.setInterval(() => void refresh(), 5000);
-    stream.onmessage = () => void refresh();
-    return () => { stream.close(); clearInterval(timer); };
-  }, [!!data, refresh, login]);
-  useEffect(() => {
-    let cancelled = false;
-    let request = 0;
-    setEvents([]);
-    if (!runID || login) return;
-    const reload = () => {
-      const ticket = ++request;
-      return api<RunEvent[]>(`/runs/${runID}/events`).then((list) => {
-        if (!cancelled && request === ticket) setEvents(list);
-      }).catch(() => undefined);
+    const timer = window.setInterval(backgroundRefresh, 5000);
+    let batch: number | undefined;
+    const changed = new Set<string>();
+    stream.onmessage = (event) => {
+      changed.add((JSON.parse(event.data) as RunEvent).runId);
+      batch ??= window.setTimeout(() => {
+        batch = undefined;
+        backgroundRefresh();
+        refreshHistory.current();
+        changed.forEach(id => reloadEvents.current(id));
+        changed.clear();
+      }, 350);
     };
+    return () => { stream.close(); clearInterval(timer); clearTimeout(batch); };
+  }, [!!data, backgroundRefresh, login]);
+  useEffect(() => {
+    setEvents([]);
+    setEventError('');
+    if (!runID || login) return;
+    const controller = new AbortController();
+    let after = 0;
+    let loading = false;
+    const reload = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        while (!controller.signal.aborted) {
+          const list = await api<RunEvent[]>('/runs/' + runID + '/events?after=' + after, { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          setEventError('');
+          if (!list.length || list[list.length - 1].sequence <= after) break;
+          after = list[list.length - 1].sequence;
+          setEvents(prev => prev.concat(list));
+          if (list.length < 500) break;
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) setEventError('日志刷新失败，将自动重试。' + (e as Error).message);
+      } finally { loading = false; }
+    };
+    reloadEvents.current = id => { if (runID === id) void reload(); };
     void reload();
-    const stream = new EventSource('/api/v1/events');
-    stream.onmessage = (event) => { if (JSON.parse(event.data).runId === runID) void reload(); };
     const timer = window.setInterval(reload, 3500);
-    return () => { cancelled = true; stream.close(); clearInterval(timer); };
+    return () => { reloadEvents.current = () => {}; controller.abort(); clearInterval(timer); };
   }, [runID, login]);
 
+  const criteria = new URLSearchParams({device:logDevice??'',q:filter,status:activeOnly?'active':logStatus??''}).toString();
+  const logKey = criteria+'&page='+logPage+'&size='+logSize;
+  useEffect(()=>setLogPage(1),[criteria,logSize]);
+  useEffect(()=>{
+    if (login || pathname!=='/logs') return;
+    const abort = new AbortController();
+    let fetching=false;
+    let again=false;
+    const load = async () => {
+      if (fetching) {again=true;return;}
+      fetching=true;
+      try {
+        const result = await api<{rows:Run[];total:number}>('/runs?'+logKey,{signal:abort.signal});
+        if (!abort.signal.aborted) {
+          setLogFailure('');
+          setLogResult({...result,key:logKey});
+          if (logPage>1 && !result.rows.length) setLogPage(Math.max(1,Math.ceil(result.total/logSize)));
+        }
+      } catch(e){if(!abort.signal.aborted)setLogFailure((e as Error).message);}
+      finally {
+        fetching=false;
+        if (again && !abort.signal.aborted) {again=false;void load();}
+      }
+    };
+    refreshHistory.current=()=>void load();
+    const timer=window.setTimeout(()=>void load(),200);
+    const poll=window.setInterval(()=>void load(),5000);
+    return ()=>{abort.abort();clearTimeout(timer);clearInterval(poll);refreshHistory.current=()=>{};};
+  },[logKey,logPage,logSize,pathname,login]);
   const action = async (work: () => Promise<void>) => {
-    try { await work(); await refresh(); }
+    try { await work(); refreshHistory.current(); await refresh(); }
     catch (failure) { void message.error((failure as Error).message); }
   };
 
@@ -412,37 +498,66 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
 
   const device = data.devices.find(({ id }) => id === selectedDevice) ?? data.devices[0];
   const matches = (...values: string[]) => values.join(' ').toLowerCase().includes(filter.trim().toLowerCase());
+  const visibleRuns = logResult?.key===logKey ? logResult.rows : [];
+  const finishedIDs = visibleRuns.filter(r => ['done','failed','stopped'].includes(r.status)).map(r => r.id);
   const deviceTasks = data.tasks.filter((task) => task.deviceId === device?.id);
   const runnable = deviceTasks.filter(({ id }) => selected.includes(id));
-  const run = data.runs.find(({ id }) => id === runID);
+  const run = data.runs.find(({ id }) => id === runID) ?? visibleRuns.find(row=>row.id===runID) ?? (viewedRun?.id===runID?viewedRun:undefined);
+  const held = data.runs.some(item => item.deviceId === device?.id && item.status === 'unconfirmed');
   const inProgress = data.runs.some((item) => item.deviceId === device?.id && active(item));
+  const palette = [
+    ...routes.map(route=>({label:route.name,group:'页面',run:()=>history.push(route.path)})),
+    {label:'新建插件',group:'操作',run:()=>history.push(editorPath())},
+    {label:'键盘快捷键',group:'帮助',run:()=>modal.info({title:'键盘快捷键',content:<div>Ctrl / ⌘ + K　搜索页面、插件与设备<br />在画布上使用 Shift + F 切换专注模式，F 适应画布，N 新建节点，Esc 取消选择。<br />Ctrl / ⌘ + S 保存，Z 撤销，Shift + Z 重做。</div>})},
+    {label:'切换深浅主题',group:'操作',run:changeTheme},
+    {label:'切换界面密度',group:'操作',run:()=>setCompact(!compact)},
+    ...(editingWorkflow ? [] : data.devices).map(d=>({label:d.name,group:'查看设备画面',run:()=>setPreview(d)})),
+    ...data.plugins.filter(p=>data.workflowIds.includes(p.id)).map(p=>({label:p.draft.name+' · '+p.id,group:'插件',run:()=>history.push(editorPath(p.id))})),
+  ].filter(x=>(x.group+x.label).toLowerCase().includes(query.trim().toLowerCase()));
+  const choose = (i:number)=>{
+    const item=palette[i];
+    if (!item) return;
+    if (editingWorkflow && ['页面','插件','操作'].includes(item.group) && !item.label.startsWith('切换')) {
+      modal.confirm({title:'离开编辑器？',content:'未保存的修改将丢失。',okText:'离开',onOk:()=>{setCommands(false);item.run();}});
+    } else {setCommands(false);item.run();}
+  };
   const heading = detail?.kind === 'distribute' ? '分发插件' : detail?.kind === 'inventory' ? '设备插件' : detail?.kind === 'device' ? '编辑设备' : detail?.kind === 'pair' ? '设备配对' : detail?.kind === 'plugin' ? '编辑插件草稿' : detail?.kind === 'publish' ? '上传插件 ZIP' : detail?.kind === 'convert' ? '转为节点草稿' : detail?.kind === 'task' ? (detail.task ? '编辑任务' : '新增任务') : '执行详情';
   const devicePicker = <Select aria-label="执行设备" placeholder="选择设备" value={device?.id} onChange={(id) => { selectDevice(id); select([]); }} options={data.devices.map((target) => ({ value: target.id, label: `${target.name}${online(target) ? '' : '（离线）'}` }))} />;
+  const reason = !device ? '请先配对设备' : !data.versions.length ? '请先发布插件' :
+    !online(device) ? '设备离线，重新连接后可执行' : held ? '设备状态待核实，请查看执行记录' : debug && inProgress ? '请等待当前任务结束后再调试' :
+    !deviceTasks.length ? '请先新建任务' : !runnable.length ? '请勾选要执行的任务' : '';
   const taskButtons = <Space wrap>{devicePicker}<Button disabled={!device || !data.versions.length} onClick={() => setDetail({ kind: 'task' })}>新增任务</Button>
-    <Button type={debug ? 'primary' : 'default'} aria-pressed={debug} disabled={starting || inProgress} onClick={() => setDebug(!debug)}>单步调试{debug ? ' · 开' : ''}</Button>
-    <Button type="primary" loading={starting} disabled={!device || !online(device) || !runnable.length || inProgress} onClick={async () => {
+    <Checkbox checked={debug} disabled={starting || !deviceTasks.length} onChange={e => setDebug(e.target.checked)}>单步调试</Checkbox>
+    <Button type="primary" loading={starting} disabled={!!reason} onClick={async () => {
       setStarting(true);
-      try { await action(async () => { const started = await api<Run>('/runs', json('POST', { deviceId: device.id, debug, taskIds: runnable.map(({ id }) => id) })); setDetail({ kind: 'run', id: started.id }); }); }
+      try { await action(async () => { const started = await api<Run>('/runs', json('POST', { deviceId: device.id, debug, enqueue: inProgress && !debug, taskIds: runnable.map(({ id }) => id) })); setDetail({ kind: 'run', id: started.id }); }); }
       finally { setStarting(false); }
-    }}>{debug ? '开始调试' : '开始执行'}{runnable.length ? `（${runnable.length}）` : ''}</Button></Space>;
+    }}>{debug ? '开始调试' : inProgress && !held ? '加入队列' : '开始执行'}{runnable.length ? `（${runnable.length}）` : ''}</Button></Space>;
 
   function devices() {
-    return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices.filter(d => matches(d.name, d.id))} pagination={false} scroll={{ x: 790 }} columns={[
+    return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices.filter(d => (!onlineOnly || online(d)) && matches(d.name, d.id))} pagination={false} scroll={{ x: 790 }} columns={[
       { title: '设备', dataIndex: 'name' }, { title: '连接状态', render: (_, target) => <Badge status={online(target) ? 'success' : 'default'} text={online(target) ? '在线' : '离线'} /> },
-      { title: '实机画面', render: (_, target) => <Button type="link" onClick={() => setPreview(target)}>打开预览</Button> },
+      { title: '设备画面', render: (_, target) => <Button type="link" onClick={() => setPreview(target)}>查看画面</Button> },
       { title: '最近同步', render: (_, target) => displayTime(target.lastSeen) }, { title: '插件', render: (_, target) => Object.entries(target.installed).map(([key, version]) => <Tag key={key}>{key} {version}</Tag>) },
       { title: '操作', valueType: 'option', fixed: 'right', width: 198, render: (_, target) => [
         <Button key="plugins" type="link" onClick={() => setDetail({ kind: 'inventory', id: target.id })}>插件</Button>,
         <Button key="edit" type="link" onClick={() => setDetail({ kind: 'device', id: target.id })}>编辑</Button>,
-        <Popconfirm key="remove" title={`删除设备「${target.name}」？`} okText="删除并解绑" cancelText="取消" okButtonProps={{ danger: true }}
-          description={<div style={{ maxWidth: 300 }}>旧凭据将失效，关联任务从管理端隐藏。保留历史记录和手机本地数据，重新配对需重新配置任务。
-            {!online(target) && <div>设备离线，无法停止手机本地任务。未结束的云端记录将标为失败。</div>}</div>}
-          onConfirm={() => action(async () => {
-            await api('/devices/' + encodeURIComponent(target.id), { method: 'DELETE' });
-            if (device?.id === target.id) { selectDevice(''); select([]); setDebug(false); }
-            if (preview?.id === target.id) setPreview(undefined);
-            void message.success('设备已删除，原配对已失效');
-          })}><Button type="link" danger>删除</Button></Popconfirm>,
+        <Dropdown key="more" trigger={['click']} menu={{items:[
+          {key:'tasks',label:'管理任务',onClick:()=>{selectDevice(target.id);select([]);history.push('/tasks');}},
+          {key:'logs',label:'执行记录',onClick:()=>{setLogDevice(target.id);setLogStatus(undefined);history.push('/logs');}},
+          {type:'divider'},
+          {key:'remove',label:'解除配对',danger:true,onClick:()=>modal.confirm({
+            title:'解除设备「'+target.name+'」的配对？',
+            content:'旧凭据将失效，关联任务从管理端隐藏。历史记录和手机本地数据会保留，重新配对后需要重新配置任务。'+(!online(target)?'设备离线，无法停止手机本地任务。':''),
+            okText:'解除配对',okButtonProps:{danger:true},
+            onOk:()=>action(async()=>{
+              await api('/devices/'+encodeURIComponent(target.id),{method:'DELETE'});
+              if(device?.id===target.id){selectDevice('');select([]);setDebug(false);}
+              if(preview?.id===target.id)setPreview(undefined);
+              void message.success('已解除配对');
+            }),
+          })},
+        ]}}><Button type="link">更多</Button></Dropdown>,
       ] },
     ]} />;
   }
@@ -508,37 +623,67 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
       }
       await api(task.id ? `/tasks/${task.id}` : '/tasks', json(task.id ? 'PUT' : 'POST', task)); setDetail(undefined);
     })} />;
-    if (run) return <RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
+    if (run) return <>{eventError && <Alert type="warning" title={eventError} />}<RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
       showPreview={() => setPreview(data?.devices.find(({ id }) => id === run.deviceId))}
       onRerun={() => void action(async () => {
         const started = await api<Run>(`/runs/${run.id}/rerun`, { method: 'POST' });
         setDetail({ kind: 'run', id: started.id });
         void message.success('已重新启动任务');
       })}
-      stop={(force) => void action(() => api(`/runs/${run.id}/stop${force ? '?force=1' : ''}`, { method: 'POST' }))} />;
+      stop={(force) => void action(() => api(`/runs/${run.id}/stop${force ? '?force=1' : ''}`, { method: 'POST' }))} /></>;
     return <Empty />;
   }
 
-  if (editingWorkflow) return <>{signIn}<WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} /></>;
+  const commandDialog = <Modal open={commands} title="命令面板" footer={null} onCancel={()=>setCommands(false)} destroyOnHidden
+      afterClose={()=>{setIndex(0);setQuery('');}}>
+      <Input autoFocus value={query} placeholder="搜索页面、插件、设备和操作" onChange={e=>{setQuery(e.target.value);setIndex(0);}}
+        onKeyDown={e=>{
+          if (e.nativeEvent.isComposing || !palette.length) return;
+          if (e.key==='Enter') choose(index);
+          if (e.key==='ArrowDown'||e.key==='ArrowUp'){
+            e.preventDefault();
+            const next=(index+(e.key==='ArrowDown'?1:-1)+palette.length)%palette.length;
+            setIndex(next);
+            document.getElementById('hub-command-'+next)?.scrollIntoView({block:'nearest'});
+          }
+        }} />
+      <div style={{overflowY:'auto',maxHeight:'50vh',marginTop:10}}>
+        {!palette.length && <Empty description="没有匹配的命令" />}
+        {palette.map((c,i)=><Button block id={'hub-command-'+i} key={i} type={index===i?'default':'text'} onClick={()=>choose(i)}
+          style={{justifyContent:'space-between'}}><Typography.Text ellipsis>{c.label}</Typography.Text><Typography.Text type="secondary">{c.group}</Typography.Text></Button>)}
+      </div>
+    </Modal>;
+  if (editingWorkflow) return <>{signIn}{commandDialog}<WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} /></>;
 
   return <>{signIn}<ProLayout {...defaultSettings} className="hub-workspace" layout="side" fixedHeader siderWidth={208} title="AutoHub" logo={<AppstoreOutlined />} locale="zh-CN" navTheme={dark ? 'realDark' : 'light'} location={{ pathname: page.path }} route={{ path: '/', routes }}
     menuItemRender={(item, children) => item.path ? <Link aria-label={item.name} to={item.path}>{children}</Link> : children}
-    actionsRender={() => [<Badge key="online" status={data.devices.some(online) ? 'success' : 'default'} text={data.devices.filter(online).length + ' 台在线'} />, <Button type="text" key="theme" aria-label="切换主题" icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={changeTheme} />, <Button type="text" key="logout" onClick={() => void logout()}>退出</Button>]}>
+    actionsRender={() => [
+      <Button type="text" key="commands" aria-label="命令面板" title="命令面板 (Ctrl / ⌘ + K)" icon={<SearchOutlined />} onClick={()=>setCommands(true)} />,
+      <span key="online" style={{whiteSpace:'nowrap'}}><Badge status={data.devices.some(online) ? 'success' : 'default'} text={data.devices.filter(online).length+' 台在线'} /></span>,
+      <Dropdown key="account" trigger={['click']} menu={{items:[
+        {key:'theme',label:dark?'切换浅色主题':'切换深色主题',icon:dark?<SunOutlined />:<MoonOutlined />,onClick:changeTheme},
+        {key:'logout',label:'退出登录',onClick:()=>void logout()},
+      ]}}><Button type="text" aria-label="主题和账户">•••</Button></Dropdown>
+    ]}>
+    {commandDialog}
     <PageContainer title={page.name} breadcrumbRender={false} extra={page.path === '/devices' ? [<Button key="pair" type="primary" onClick={() => void action(async () => {
       setPair(await api('/pairing-codes', { method: 'POST' })); setDetail({ kind: 'pair' });
     })}>配对设备</Button>] : page.path === '/plugins' ? [
       <Button key="upload" onClick={() => setDetail({ kind: 'publish' })}>上传插件 ZIP</Button>,
-      <Button key="create" type="primary" onClick={() => history.push(editorPath())}>在线新建</Button>,
+      <Button key="create" type="primary" onClick={() => history.push(editorPath())}>新建插件</Button>,
     ] : undefined}>
       <Flex vertical gap="middle">
-        {page.path !== '/' && page.path !== '/notifications' && page.path !== '/schedules' && page.path !== '/ai' && <Flex wrap align="center" justify="space-between" gap={10}>
+        {page.path !== '/' && page.path !== '/notifications' && page.path !== '/schedules' && page.path !== '/ai' && page.path !== '/settings' && <Flex wrap align="center" justify="space-between" gap={10}>
           <Input.Search allowClear placeholder={'搜索' + page.name} aria-label={'搜索' + page.name} style={{ width: 245, maxWidth: '100%' }}
             value={filter} onChange={e => setFilter(e.target.value)} />
           {page.path === '/tasks' && taskButtons}
         </Flex>}
+        {page.path === '/' && !data.devices.length && <Alert type="info" showIcon title="配对第一台设备" description="打开 Android AutoHub，输入管理端生成的配对码。" action={<Link to="/devices">前往设备管理</Link>} />}
+        {page.path === '/' && data.runs.some(r=>r.status==='unconfirmed') && <Alert type="warning" showIcon title="有设备状态待核实，已暂停派发新任务" action={<Link to="/logs" onClick={()=>{setLogDevice(undefined);setLogStatus('unconfirmed');}}>查看记录</Link>} />}
         {page.path === '/' && <><Row gutter={[16, 16]}>{[
           ['设备', data.devices.length], ['在线', data.devices.filter(online).length], ['运行中', data.runs.filter(active).length], ['已发布插件', new Set(data.versions.map((version) => version.pluginId)).size],
-        ].map(([title, value]) => <Col xs={12} lg={6} key={title}><Card><Statistic title={title} value={value} /></Card></Col>)}</Row>
+        ].map(([title, value],i) => <Col xs={12} lg={6} key={title}><Card hoverable><Link to={['/devices','/devices?online=1','/logs?active=1','/plugins'][i]}
+          onClick={()=>{setLogDevice(undefined);setLogStatus(undefined);}}><Statistic title={title} value={value} /></Link></Card></Col>)}</Row>
           <Row gutter={[16,16]}>
             <Col xs={24} xl={15}><Card title="设备状态" extra={<Link to="/devices">设备管理</Link>} styles={{ body: { padding: 0 } }}>{devices()}</Card></Col>
             <Col xs={24} xl={9}><Card title="最近执行" extra={<Link to="/logs">全部记录</Link>}>
@@ -549,9 +694,10 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
               </button>)}
             </Card></Col>
           </Row></>}
-        {page.path === '/devices' && devices()}
+        {page.path === '/devices' && <><Checkbox checked={onlineOnly} onChange={e=>setOnlineOnly(e.target.checked)}>仅在线设备</Checkbox>{devices()}</>}
         {page.path === '/notifications' && <NotificationSettings />}
         {page.path === '/schedules' && <ScheduleSettings devices={data.devices} versions={data.versions} />}
+        {page.path === '/settings' && <><Card title="界面偏好"><Space wrap><Checkbox checked={compact} onChange={e=>setCompact(e.target.checked)}>紧凑布局</Checkbox><Button onClick={changeTheme}>{dark?'切换到浅色':'切换到深色'}</Button><Button onClick={()=>setCommands(true)}>命令面板</Button></Space></Card><BackupSettings /></>}
         {page.path === '/ai' && <AISettings />}
         {page.path === '/plugins' && <><ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins.filter(p => matches(p.id, p.draft.name))} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },
@@ -604,11 +750,14 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
                 })}><Button type="link" danger>删除</Button></Popconfirm>];
           } },
         ]} /></>}
+        {page.path === '/tasks' && reason && <Alert showIcon type="info" title={reason} action={
+          !device ? <Link to="/devices">配对设备</Link> : !data.versions.length ? <Link to="/plugins">管理插件</Link> : inProgress ? <Link to="/logs">查看记录</Link> : undefined
+        } />}
         {page.path === '/tasks' && <ProTable<Task> rowKey="id" search={false} options={false} pagination={false} dataSource={deviceTasks.filter(t => matches(t.name, t.pluginId))} scroll={{ x: 560 }}
           rowSelection={{ selectedRowKeys: runnable.map(({ id }) => id), onChange: (keys) => select(keys.map(String)) }} columns={[
             { title: '任务', dataIndex: 'name' }, { title: '插件', dataIndex: 'pluginId' }, { title: '执行次数', dataIndex: ['configuration', 'count'] },
             { title: '操作', valueType: 'option', render: (_, task) => [
-              <Button key="run" type="link" disabled={!device || !online(device)} onClick={() => void action(async () => {
+              <Button key="run" type="link" disabled={!device || !online(device) || inProgress} onClick={() => void action(async () => {
                 const started = await api<Run>('/runs', json('POST', { deviceId: task.deviceId, taskIds: [task.id] }));
                 setDetail({ kind: 'run', id: started.id });
                 void message.success(`已启动「${task.name}」`);
@@ -620,52 +769,52 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
           ]} />}
         {page.path === '/logs' && <>
           <Flex wrap gap="small" align="center" style={{ marginBottom: 12 }}>
+            <Checkbox checked={activeOnly} onChange={e=>{setActiveOnly(e.target.checked);setLogStatus(undefined);}}>仅未结束</Checkbox>
             <Select allowClear placeholder="按设备筛选" style={{ width: 200 }} value={logDevice} onChange={setLogDevice}
               options={data.devices.map(d => ({ value: d.id, label: d.name }))} />
-            <Select allowClear placeholder="按状态筛选" style={{ width: 150 }} value={logStatus} onChange={setLogStatus}
+            <Select allowClear placeholder="按状态筛选" style={{ width: 150 }} value={logStatus} onChange={value=>{setActiveOnly(false);setLogStatus(value);}}
               options={[
-                { value: 'running', label: '执行中' }, { value: 'queued', label: '等待设备确认' },
+                { value: 'waiting', label: '排队中' }, { value: 'unconfirmed', label: '设备状态待核实' }, { value: 'stopping', label: '停止中' }, { value: 'running', label: '执行中' }, { value: 'queued', label: '等待设备确认' },
                 { value: 'done', label: '已完成' }, { value: 'failed', label: '失败' }, { value: 'stopped', label: '已停止' },
               ]} />
             <Popconfirm
-              title="停止当前全部运行中的任务？"
+              title="停止所有设备上的任务？" description="包括筛选范围以外和正在等待设备确认的任务。"
               okText="全部停止"
               okButtonProps={{ danger: true }}
               onConfirm={() => action(async () => {
-                const res = await api<{ stopped: number }>('/runs/stop-all', { method: 'POST' });
-                void message.success(`已向 ${res.stopped} 个运行中任务发送停止指令`);
+                const res = await api<{ stopped: number; total: number }>('/runs/stop-all', { method: 'POST' });
+                if (res.total !== res.stopped) void message.warning('已请求停止 ' + res.stopped + ' 个任务，另有 ' + (res.total - res.stopped) + ' 个未处理，请刷新核实');
+                else void message.success('已发送停止请求，等待设备确认');
               })}
             >
               <Button danger disabled={!data.runs.some(active)}>全部停止</Button>
             </Popconfirm>
-            <Popconfirm
-              title="清理当前筛选范围内的已结束执行记录？"
-              description="运行中的任务不会被删除，仅清理已完成/失败/已停止的记录。"
-              okText="确认清理"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => action(async () => {
-                const params = new URLSearchParams();
-                if (logDevice) params.set('deviceId', logDevice);
-                if (logStatus && ['done', 'failed', 'stopped'].includes(logStatus)) params.set('status', logStatus);
-                const query = params.toString();
-                const res = await api<{ deleted: number }>(`/runs${query ? '?' + query : ''}`, { method: 'DELETE' });
-                void message.success(`已清理 ${res.deleted} 条执行记录`);
-              })}
-            >
-              <Button danger>清理已结束记录</Button>
-            </Popconfirm>
+            <Button disabled={!activeOnly && !filter && !logStatus && !logDevice} onClick={() => {setActiveOnly(false);setFilter('');setLogDevice(undefined);setLogStatus(undefined);}}>重置筛选</Button>
+            <Dropdown menu={{ items: [{
+              key: 'clear', danger: true, disabled: !!logFailure || !finishedIDs.length,
+              label: '清理已结束记录',
+              onClick: () => modal.confirm({
+                title: '清理当前页中的 ' + finishedIDs.length + ' 条已结束记录？',
+                content: '仅删除当前页中已确认的记录及其日志和失败截图。此操作无法撤销。',
+                okText: '确认清理', okButtonProps: {danger: true}, cancelText: '取消',
+                onOk: () => action(async () => {
+                  const result = await api<{deleted:number}>('/runs',json('DELETE',{ids:finishedIDs}));
+                  void message.success('已清理 ' + result.deleted + ' 条执行记录');
+                }),
+              }),
+            }] }}><Button>更多操作</Button></Dropdown>
           </Flex>
-          <ProTable<Run> rowKey="id" search={false} options={false} dataSource={data.runs.filter(r =>
-            (!logDevice || r.deviceId === logDevice) &&
-            (!logStatus || r.status === logStatus) &&
-            matches(statusLabel[r.status], data.devices.find(d => d.id === r.deviceId)?.name ?? '', ...r.items.map(it => it.name)))} scroll={{ x: 660 }} columns={[
+          {logFailure && <Alert type="error" title={'执行记录加载失败。'+logFailure} action={<Button onClick={()=>refreshHistory.current()}>重试</Button>} />}
+          <ProTable<Run> loading={!logFailure && logResult?.key!==logKey}
+            pagination={{current:logPage,pageSize:logSize,total:logResult?.total??0,showSizeChanger:true,pageSizeOptions:[10,25,50,100],onChange:(p,size)=>{setLogPage(p);setLogSize(size);}}}
+            rowKey="id" search={false} options={false} dataSource={visibleRuns} scroll={{ x: 660 }} columns={[
             { title: '设备', render: (_, item) => data.devices.find(d => d.id === item.deviceId)?.name ?? item.deviceId.slice(0, 8) },
             { title: '任务批次', render: (_, item) => item.items.length > 1 ? `${item.items[0]?.name}等 ${item.items.length} 项` : item.items[0]?.name },
             { title: '状态', render: (_, item) => <Tag color={item.status === 'done' ? 'green' : item.status === 'failed' ? 'red' : item.status === 'running' ? 'processing' : undefined}>{statusLabel[item.status]}</Tag> },
             { title: '进度', render: (_, item) => <Progress percent={item.progress} size="small" /> },
             { title: '启动时间', render: (_, item) => displayTime(item.createdAt) },
             { title: '操作', valueType: 'option', render: (_, item) => [
-              <Button key="log" type="link" onClick={() => setDetail({ kind: 'run', id: item.id })}>日志</Button>,
+              <Button key="log" type="link" onClick={() => {setViewedRun(item);setDetail({ kind: 'run', id: item.id });}}>日志</Button>,
               !active(item) && <Popconfirm key="del" title="删除此条执行记录？" okText="删除" okButtonProps={{ danger: true }}
                 onConfirm={() => action(() => api(`/runs/${item.id}`, { method: 'DELETE' }))}><Button type="link" danger>删除</Button></Popconfirm>,
             ] },
@@ -703,7 +852,9 @@ function Manager({ dark, changeTheme }: { dark: boolean; changeTheme: () => void
 }
 
 export default function Workspace() {
+  const [compact,setCompact] = useState(()=>localStorage.getItem('autohub-density')==='compact');
+  useEffect(()=>localStorage.setItem('autohub-density',compact?'compact':'standard'),[compact]);
   const [dark, setDark] = useState(() => localStorage.getItem('autohub-theme') === 'dark');
   useEffect(() => localStorage.setItem('autohub-theme', dark ? 'dark' : 'light'), [dark]);
-  return <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: dark ? "#69c9aa" : "#176953", borderRadius: 8 }, algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}><App><Manager dark={dark} changeTheme={() => setDark((value) => !value)} /></App></ConfigProvider>;
+  return <ConfigProvider locale={zhCN} componentSize={compact?"small":"middle"} theme={{ token: { colorPrimary: dark ? "#69c9aa" : "#176953", borderRadius: 8 }, algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}><App><Manager compact={compact} setCompact={setCompact} dark={dark} changeTheme={() => setDark((value) => !value)} /></App></ConfigProvider>;
 }
