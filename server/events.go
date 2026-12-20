@@ -101,7 +101,7 @@ func (s *server) socket(c *gin.Context) {
 		result := s.db.Model(&Device{}).Where("id = ? AND revoked = false", id).Update("last_seen", time.Now())
 		return result.Error == nil && result.RowsAffected == 1
 	}
-	s.screens.connect(id, connection, captureReady, c.GetHeader(loopScreenCapabilityHeader) == "1")
+	s.screens.connect(id, connection, captureReady, c.GetHeader(loopScreenCapabilityHeader) == "1", c.GetHeader(nestedHeader) == "1")
 	defer s.screens.disconnect(id, connection)
 	s.interactive.connect(id, connection, c.GetHeader(interactiveHeader) == interactiveVersion)
 	defer s.interactive.disconnect(id, connection)

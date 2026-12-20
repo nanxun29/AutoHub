@@ -43,7 +43,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
-		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
+		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == nestedLoopMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
 			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
@@ -133,7 +133,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 		if loop, exists := loops[id]; exists {
 			node.Loop = &loop
 		}
-		node.ReturnTo = returns[id]
+		node.ReturnTo, node.BreakLoop = returns[id].owner, returns[id].stop
 		graph.Nodes = append(graph.Nodes, node)
 	}
 	if len(incompatibilities) > 0 {

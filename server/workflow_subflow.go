@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	maxSubflowCount      = 50
-	maxSubflowDepth      = 5
-	maxExpandedNodes     = 600
-	subflowPrefixMarker  = "__sf_"
+	maxSubflowCount     = 50
+	maxSubflowDepth     = 5
+	maxExpandedNodes    = 600
+	subflowPrefixMarker = "__sf_"
 )
 
 type WorkflowSubflow struct {
@@ -396,6 +396,12 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 				return prefix + id
 			}
 
+			// A call can itself end an iteration. Route natural exits through a
+			// single continuation so the return never competes with the entry.
+			var continuation *WorkflowNode
+			if raw.ReturnTo != "" {
+				continuation = &WorkflowNode{ID: prefix + "__exit", Recognition: "DirectHit", Action: "DoNothing", Next: raw.Next, NextBranches: slices.Clone(raw.NextBranches), ReturnTo: raw.ReturnTo, BreakLoop: raw.BreakLoop}
+			}
 			remapped := make([]WorkflowNode, 0, len(innerExpanded))
 			for _, in := range innerExpanded {
 				rn := rewriteNodeIDs(in, remap)
@@ -409,6 +415,10 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 				if len(rn.nextNodes()) == 0 && rn.ReturnTo == "" && rn.Action != "StopTask" && !rn.listener() {
 					rn.Next = raw.Next
 					rn.NextBranches = slices.Clone(raw.NextBranches)
+					if continuation != nil {
+						rn.Next = continuation.ID
+						rn.NextBranches = nil
+					}
 				}
 				// Inherit callNode's OnError as subflow-level fallback when inner node has no custom OnError.
 				if raw.OnError != "" && rn.OnError == "" && rn.Action != "StopTask" && !rn.listener() {
@@ -455,6 +465,10 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 			bridge.Action = "DoNothing"
 			bridge.Subflow = nil
 			bridge.Next = entryTarget
+			bridge.ReturnTo, bridge.BreakLoop = "", false
+			if continuation != nil {
+				remapped = append(remapped, *continuation)
+			}
 			bridge.NextBranches = nil
 
 			out = append(out, bridge)

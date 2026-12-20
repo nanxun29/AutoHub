@@ -190,7 +190,7 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 				}
 			}
 		}
-		node.Loop, node.ReturnTo = nil, returns[id]
+		node.Loop, node.ReturnTo, node.BreakLoop = nil, returns[id].owner, returns[id].stop
 		if loop, exists := loops[id]; exists {
 			node.Loop = &loop
 		}

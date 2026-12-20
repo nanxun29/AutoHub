@@ -39,6 +39,7 @@ type WorkflowNode struct {
 	Next         string                      `json:"next,omitempty"`
 	NextBranches []string                    `json:"nextBranches,omitempty"`
 	OnError      string                      `json:"onError,omitempty"`
+	BreakLoop    bool                        `json:"breakLoop,omitempty"`
 	ReturnTo     string                      `json:"returnTo,omitempty"`
 	Loop         *WorkflowLoop               `json:"loop,omitempty"`
 	Lower        []int                       `json:"lower,omitempty"`
@@ -684,6 +685,14 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	if needsInstall {
 		if err := write(installMarker, []byte(`{"version":2}`)); err != nil {
 			return nil, err
+		}
+	}
+	for _, fields := range pipeline {
+		if fields["custom_recognition"] == nestedRecognition {
+			if err := write(nestedLoopMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
 		}
 	}
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {

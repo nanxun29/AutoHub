@@ -2,7 +2,7 @@
 // by the operator. It never evaluates JavaScript or calls network/device tools.
 export type AnalysisNode = {
  id:string; label?:string; action:string; disabled?:boolean; recognition?:string;
- next?:string; nextBranches?:string[]; onError?:string; returnTo?:string;
+ next?:string; nextBranches?:string[]; onError?:string; returnTo?:string; breakLoop?:boolean;
  loop?:{mode:string;limit?:number;body?:string};
  policy?:{mode:string;onMiss?:string;miss?:string;cases?:{target?:string}[]};
  saveAs?:string; variable?:{name:string;value?:string;op?:string};
@@ -51,11 +51,19 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
  let id=entry;
  const stop=(reason:string,complete=false)=>({trace,reason,complete});
  if(!entry)return stop('请选择入口');
+ const loopHandler=()=>{
+   for(const loop of [...rounds.keys()].reverse()){
+     const target=byId.get(loop)?.onError;
+     if(target)return target;
+     rounds.delete(loop);
+   }
+   return '';
+ };
  const resume=(failure=false)=>{
    while(stack.length){
      const frame=stack.pop()!;
      scope=frame.scope;byId=frame.byId;rounds=frame.rounds;
-     const target=failure?frame.error:frame.next;
+     const target=failure?(frame.error||loopHandler()):frame.next;
      if(target)return target;
    }
    return '';
@@ -71,10 +79,15 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
   const options=(decisions[key]??'').split(',').map(x=>x.trim());
   const choice=options[Math.min(visit-1,options.length-1)]||'hit';
   const mark=(result:string)=>trace.push({scope,id,visit,result});
+  const finishRound=()=>{
+    if(!node.returnTo || !node.breakLoop)return node.returnTo??'';
+    rounds.delete(node.returnTo);
+    return byId.get(node.returnTo)?.next??'';
+  };
   if(node.disabled){mark('已跳过');id=node.next??'';continue;}
   if(choice==='error'){
     mark('模拟异常');
-    id=node.onError||resume(true);
+    id=node.onError||loopHandler()||resume(true);
     if(!id)return stop('异常未处理');
     continue;
   }
@@ -88,8 +101,8 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
   }
   if(choice==='miss'){
     mark('模拟未命中');
-    if(node.policy?.miss==='skip'){id=node.next??node.returnTo??'';continue;}
-    const target=node.policy?.onMiss||node.onError||resume(true);
+    if(node.policy?.miss==='skip'){id=node.next??finishRound();continue;}
+    const target=node.policy?.onMiss||node.onError||loopHandler()||resume(true);
     if(!target)return stop('未命中且没有后续分支');
     id=target;continue;
   }
@@ -103,12 +116,12 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
     if(scope===child.id||stack.some(f=>f.scope===child.id))return stop('子流程循环调用 · '+child.name);
     if(stack.length>=5)return stop('子流程超过 5 层');
     mark('进入 '+child.name);
-    stack.push({scope,byId,next:branches[index]||node.returnTo||'',error:node.onError,rounds});
+    stack.push({scope,byId,next:branches[index]||finishRound(),error:node.onError,rounds});
     rounds=new Map();scope=child.id;byId=maps.get(scope)!;id=child.entry;
     continue;
   }
   mark(node.policy?.cases?.length||branches.length>1?'分支 '+(index+1):'模拟成功');
-  id=branches[index]??node.returnTo??'';
+  id=branches[index]??finishRound();
  }
  return id?stop('达到 '+budget+' 步安全上限'):stop('路径结束',true);
 }

@@ -8,6 +8,9 @@ import (
 	"sort"
 )
 
+const nestedLoopMarker = "autohub-nested-loop-v1.json"
+const nestedRecognition = "AutoHubNestedRoundV1"
+const nestedHeader = "X-AutoHub-Nested-Loop"
 const loopScreenMarker = "autohub-loop-screen-v1.json"
 const loopScreenRecognition = "AutoHubLoopScreenV1"
 
@@ -78,7 +81,9 @@ func loopBody(entry string, nodes map[string]WorkflowNode) []string {
 		}
 		seen[id] = true
 		ordered = append(ordered, id)
-		for _, to := range nodes[id].outgoing() {
+		step := nodes[id]
+		step.Loop = nil // Child bodies belong to their own loop.
+		for _, to := range step.outgoing() {
 			visit(to)
 		}
 	}
@@ -140,8 +145,8 @@ func validateWorkflowLoops(graph Workflow, nodes map[string]WorkflowNode, incomp
 		for _, id := range body {
 			members[id] = true
 			step := nodes[id]
-			if step.Loop != nil || owners[id] != "" {
-				return invalid("循环体不能嵌套或共用节点「" + id + "」")
+			if id == node.ID || owners[id] != "" {
+				return invalid("循环体不能引用自身或共用节点「" + id + "」")
 			}
 			owners[id] = node.ID
 			if step.Action == "StopTask" || step.ReturnTo != "" && step.ReturnTo != node.ID ||
@@ -154,13 +159,21 @@ func validateWorkflowLoops(graph Workflow, nodes map[string]WorkflowNode, incomp
 				return invalid("画面判定须选择循环体内的滑动节点")
 			}
 			for _, id := range loopBodyExcept(loop.Body, loop.Swipe, nodes) {
-				if nodes[id].ReturnTo == node.ID {
+				if nodes[id].ReturnTo == node.ID && !nodes[id].BreakLoop {
 					return invalid("每条正常路径都须经过选定的滑动节点")
 				}
 			}
 		}
 	}
 	for _, node := range graph.Nodes {
+		for id, depth := node.ID, 0; owners[id] != ""; id, depth = owners[id], depth+1 {
+			if depth >= 5 {
+				return badRequest("循环最多嵌套五层")
+			}
+		}
+		if node.BreakLoop && node.ReturnTo == "" {
+			return badRequest("跳出循环须选择所属循环")
+		}
 		if node.ReturnTo != "" && (nodes[node.ReturnTo].Loop == nil || node.ReturnTo == node.ID || !incomplete && owners[node.ID] != node.ReturnTo) {
 			return badRequest(fmt.Sprintf("节点「%s」的本轮结束连线未指向所属循环", node.ID))
 		}
@@ -208,9 +221,26 @@ func buildWorkflowPipeline(graph Workflow, images, models map[string]bool, incom
 			}
 		}
 		if node.ReturnTo != "" {
-			fields["next"] = append(node.nextNodes(), loopHelper(node.ReturnTo, "return"))
+			role := "return"
+			if node.BreakLoop {
+				role = "complete"
+			}
+			fields["next"] = append(node.nextNodes(), loopHelper(node.ReturnTo, role))
 		}
 		pipeline[node.ID] = fields
+	}
+	parents := map[string]string{}
+	for _, n := range graph.Nodes {
+		if n.Loop != nil {
+			for _, id := range loopBody(n.Loop.Body, nodes) {
+				if nodes[id].Loop != nil {
+					parents[id] = n.ID
+					if _, ok := parents[n.ID]; !ok {
+						parents[n.ID] = ""
+					}
+				}
+			}
+		}
 	}
 	direct := func(next string) map[string]any {
 		fields := map[string]any{"recognition": "DirectHit", "action": "DoNothing"}
@@ -234,14 +264,22 @@ func buildWorkflowPipeline(graph Workflow, images, models map[string]bool, incom
 		round, back := loopHelper(node.ID, "round"), loopHelper(node.ID, "return")
 		complete := loopHelper(node.ID, "complete")
 		gate := direct(loop.Body)
-		if loop.Limit != nil {
+		if parent, nested := parents[node.ID]; nested {
+			gate["recognition"] = "Custom"
+			gate["custom_recognition"] = nestedRecognition
+			gate["custom_recognition_param"] = map[string]string{"loop": node.ID, "parent": parent}
+		} else if loop.Limit != nil {
 			gate["max_hit"] = *loop.Limit
 		}
 		pipeline[round], pipeline[back] = gate, direct(node.ID)
 		pipeline[complete] = direct(node.Next)
+		handler := node.OnError
+		for parent, depth := parents[node.ID], 0; handler == "" && parent != "" && depth < 5; parent, depth = parents[parent], depth+1 {
+			handler = nodes[parent].OnError
+		}
 		linkError := func(fields map[string]any) {
-			if node.OnError != "" {
-				fields["on_error"] = []string{node.OnError}
+			if handler != "" {
+				fields["on_error"] = []string{handler}
 			}
 		}
 		linkError(pipeline[back])
@@ -280,8 +318,19 @@ func buildWorkflowPipeline(graph Workflow, images, models map[string]bool, incom
 			choices = append(choices, id)
 		}
 		if node.OnError != "" {
-			for _, id := range loopBody(loop.Body, nodes) {
-				if fields := pipeline[id]; fields != nil && nodes[id].OnError == "" && nodes[id].Loop == nil {
+			pending := loopBody(loop.Body, nodes)
+			seen := map[string]bool{}
+			for len(pending) > 0 {
+				id := pending[0]
+				pending = pending[1:]
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				if fields := pipeline[id]; fields != nil && nodes[id].OnError == "" {
+					if child := nodes[id].Loop; child != nil {
+						pending = append(pending, loopBody(child.Body, nodes)...)
+					}
 					marker.Inherited = append(marker.Inherited, id)
 					linkError(fields)
 				}
@@ -295,10 +344,15 @@ func buildWorkflowPipeline(graph Workflow, images, models map[string]bool, incom
 
 // Remove the generated nodes, retaining the native order of user-authored edges.
 // The original nodes remain available to verify that imported helpers match the editor.
-func collapseWorkflowLoops(raw map[string]json.RawMessage) (map[string]json.RawMessage, map[string]WorkflowLoop, map[string]string, error) {
+type loopExit struct {
+	owner string
+	stop  bool
+}
+
+func collapseWorkflowLoops(raw map[string]json.RawMessage) (map[string]json.RawMessage, map[string]WorkflowLoop, map[string]loopExit, error) {
 	fields := make(map[string]json.RawMessage, len(raw))
 	loops := map[string]WorkflowLoop{}
-	returns := map[string]string{}
+	returns := map[string]loopExit{}
 	helperOwners := map[string]string{}
 	for _, id := range sortedWorkflowKeys(raw) {
 		node, err := workflowObject(raw[id])
@@ -361,8 +415,8 @@ func collapseWorkflowLoops(raw map[string]json.RawMessage) (map[string]json.RawM
 		var next []string
 		if json.Unmarshal(node["next"], &next) == nil && len(next) != 0 {
 			last := next[len(next)-1]
-			if owner := helperOwners[last]; owner != "" && last == loopHelper(owner, "return") {
-				returns[id] = owner
+			if owner := helperOwners[last]; owner != "" && (last == loopHelper(owner, "return") || last == loopHelper(owner, "complete")) {
+				returns[id] = loopExit{owner, last == loopHelper(owner, "complete")}
 				node["next"] = json.RawMessage(encoded(next[:len(next)-1]))
 				fields[id] = json.RawMessage(encoded(node))
 			}

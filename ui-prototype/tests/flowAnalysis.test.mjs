@@ -1,6 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectFlow,simulateFlow} from '../src/pages/flowAnalysis.ts';
+test('breaking a child loop resumes the parent and resets child counts',()=>{
+ const nodes=[
+  {id:'outer',loop:{mode:'count',body:'inner',limit:2},next:'end'},
+  {id:'inner',loop:{mode:'count',body:'work',limit:3},next:'tail'},
+  {id:'work',returnTo:'inner',onError:'break'},
+  {id:'break',returnTo:'inner',breakLoop:true},
+  {id:'tail',returnTo:'outer'},
+  {id:'end',action:'StopTask'}
+ ];
+ const result=simulateFlow(nodes,'outer',{work:'hit,error,hit'});
+ assert.equal(result.complete,true);
+ assert.equal(result.trace.filter(x=>x.id==='work').length,5);
+ assert.equal(result.trace.filter(x=>x.id==='tail').length,2);
+});
+test('unhandled inner failure reaches outer handler',()=>{
+ const result=simulateFlow([
+  {id:'outer',loop:{mode:'count',body:'inner',limit:1},onError:'recover'},
+  {id:'inner',loop:{mode:'count',body:'work',limit:3}},
+  {id:'work',returnTo:'inner'},
+  {id:'recover',action:'StopTask'}
+ ],'outer',{work:'error'});
+ assert.equal(result.complete,true);
+ assert.equal(result.trace.at(-1).id,'recover');
+});
 const flow=[
  {id:'loop',action:'DoNothing',loop:{mode:'count',body:'do',limit:2},next:'end'},
  {id:'do',action:'Click',returnTo:'loop',onError:'recover'},

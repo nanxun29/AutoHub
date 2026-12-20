@@ -76,6 +76,7 @@ type Step = RecognitionSpec & {
   nextBranches?: string[];
   onError?: string;
   returnTo?: string;
+  breakLoop?: boolean;
   loop?: LoopSpec;
   policy?: Policy;
   intervention?: InterventionSpec;
@@ -202,7 +203,7 @@ function loopOwners(nodes: Step[]) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   for (const n of nodes) {
     if (!n.loop?.body) continue;
-    for (const id of downstream(byId, n.loop.body)) owners.set(id, n.id);
+    for (const id of downstream(byId, n.loop.body, false)) owners.set(id, n.id);
   }
   return owners;
 }
@@ -213,7 +214,7 @@ function detachReturns(previous: Step[], nodes: Step[]) {
   const before = loopOwners(previous);
   const after = loopOwners(nodes);
   return nodes.map(n => n.returnTo && before.get(n.id) === n.returnTo && !after.has(n.id)
-    ? { ...n, returnTo: undefined } : n);
+    ? { ...n, returnTo: undefined, breakLoop: undefined } : n);
 }
 
 // Incomplete loops are allowed in drafts. Reject connections that contradict known ownership.
@@ -222,15 +223,18 @@ function loopConflict(nodes: Step[]) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   for (const n of nodes) {
     if (!n.loop?.body) continue;
-    for (const id of downstream(byId, n.loop.body)) {
+    for (const id of downstream(byId, n.loop.body, false)) {
       const member = byId.get(id);
-      if (member?.loop) return '循环体不能嵌套循环';
       if (owners.has(id)) return '两个循环不能共用同一个节点';
       if (member?.action === 'StopTask') return '循环体内不能停止任务，请连接本轮结束';
       owners.set(id, n.id);
     }
   }
   for (const n of nodes) {
+    let owner = owners.get(n.id);
+    for (let depth = 1; owner; depth++, owner = owners.get(owner)) {
+      if (depth > 5) return '循环最多嵌套五层';
+    }
     if (n.returnTo && owners.get(n.id) !== n.returnTo) return '请先连接循环体，再返回所属循环';
     for (const target of [...nextNodes(n), n.onError, n.policy?.onMiss, ...(n.policy?.cases ?? []).map(c=>c.target)]) {
       if (target && owners.has(target) && owners.get(target) !== owners.get(n.id)) return '外部节点必须通过循环入口进入循环体';
@@ -254,7 +258,7 @@ function reaches(nodes: Step[], source: string, target: string) {
   return downstream(byId, source).has(target);
 }
 
-function downstream(byId: Map<string, Step>, source: string) {
+function downstream(byId: Map<string, Step>, source: string, includeChildren = true) {
   const visited = new Set<string>();
   const pending = [source];
   while (pending.length) {
@@ -266,7 +270,7 @@ function downstream(byId: Map<string, Step>, source: string) {
     for (const c of node?.policy?.cases ?? []) if (c.target) pending.push(c.target);
     if (node?.policy?.onMiss) pending.push(node.policy.onMiss);
     if (node?.onError) pending.push(node.onError);
-    if (node?.loop?.body) pending.push(node.loop.body);
+    if (includeChildren && node?.loop?.body) pending.push(node.loop.body);
   }
   return visited;
 }
@@ -541,7 +545,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
   }
   if (step.loop) {
     const loop = step.loop;
-    const body = downstream(new Map(nodes.map((node) => [node.id, node])), loop.body ?? '');
+    const body = downstream(new Map(nodes.map((node) => [node.id, node])), loop.body ?? '', false);
     const updateLoop = (value: Partial<LoopSpec>) => update({ loop: { ...loop, ...value } });
     const condition = loop.condition ?? { recognition: 'OCR' as const };
     const captureMode = loopCapture;
@@ -670,7 +674,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     <Field label="动作"><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
       onChange={(action) => update({ ...actionDefaults(action),
         ...(appTestHints[action] ? { package: undefined } : {}), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
-        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined } : {}) })} /></Field>
+        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined } : {}) })} /></Field>
     {step.action === 'Sleep' && <>
       <Field label="等待时长（毫秒）">
         <InputNumber aria-label="等待时长" min={100} max={300000} step={500} precision={0} style={{ width: '100%' }}
@@ -795,6 +799,9 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
           disabled={!owner && !step.returnTo} options={related.filter(option => option.value === owner)}
           notFoundContent="请先连接循环体"
           onChange={(returnTo) => update({ returnTo })} />
+        {step.returnTo && <Select aria-label="循环控制" value={step.breakLoop ? 'break' : 'continue'}
+          options={[{value:'continue', label:'继续下一轮'}, {value:'break', label:'跳出当前循环'}]}
+          onChange={value => update({breakLoop: value === 'break' || undefined})} />}
       </Field>}
       <Field label="异常"><Select aria-label="异常" placeholder="选择节点" allowClear options={destinations} value={step.onError} onChange={(onError) => update({ onError })} /></Field>
     </>}
@@ -1273,6 +1280,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   }
   const updateManifest = (delta: Partial<Manifest>) => edit((current) => ({ ...current, manifest: { ...current.manifest, ...delta } }));
   const updateStep = (stepId: string, delta: Partial<Step>) => {
+    if ("returnTo" in delta && !delta.returnTo) delta = { ...delta, breakLoop: undefined };
     if (!draft || locked) return false;
     const linksChanged = ['next','nextBranches','onError','policy','loop','returnTo','action'].some(key => key in delta);
     const change = (nodes: Step[]) => nodes.map(n => n.id === stepId ? { ...n, ...delta } : n);
@@ -1340,7 +1348,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     return [
       ...branches.map((target, index) => make('next', target, nextLabel(step), undefined, branches.length > 1 ? index + 1 : undefined)),
       ...(step.loop?.body ? [make('body', step.loop.body, '循环体')] : []),
-      ...(step.returnTo ? [make('next', step.returnTo, '本轮结束', 'return')] : []),
+      ...(step.returnTo ? [make('next', step.returnTo, step.breakLoop ? '跳出循环' : '本轮结束', 'return')] : []),
       ...(step.policy?.cases ?? []).flatMap((c,i)=>c.target ? [make(`case-${i}`,c.target,`Case ${i+1}`)] : []),
       ...(step.policy?.onMiss ? [make('onMiss', step.policy.onMiss, step.policy.cases ? 'Default' : '未命中')] : []),
       ...(step.onError ? [make('onError', step.onError, '异常')] : []),
@@ -1425,7 +1433,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     if (locked || !isLinkType(edge.sourceHandle)) return;
     const step = activeNodes.find((item) => item.id === edge.source);
     if (!step) return;
-    if (edge.targetHandle === 'return') updateStep(edge.source, { returnTo: undefined });
+    if (edge.targetHandle === 'return') updateStep(edge.source, { returnTo: undefined, breakLoop: undefined });
     else if (edge.sourceHandle === 'next') updateStep(edge.source, assignNext(nextNodes(step).filter((target) => target !== edge.target)));
     else if (edge.sourceHandle === 'body' && step.loop) updateStep(edge.source, { loop: { ...step.loop, body: undefined } });
     else if (edge.sourceHandle.startsWith('case-') && step.policy?.cases) updateStep(edge.source,{policy:{...step.policy,cases:step.policy.cases.map((c,i)=>edge.sourceHandle===`case-${i}` ? {...c,target:undefined} : c)}});
@@ -1442,6 +1450,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           ...step, ...assignNext(nextNodes(step).filter((id) => id !== stepId)),
           onError: step.onError === stepId ? undefined : step.onError,
           policy: step.policy && {...step.policy,onMiss:step.policy.onMiss===stepId ? undefined : step.policy.onMiss,cases:step.policy.cases?.map(c=>c.target===stepId ? {...c,target:undefined} : c)},
+          breakLoop: step.returnTo === stepId ? undefined : step.breakLoop,
           returnTo: step.returnTo === stepId ? undefined : step.returnTo,
           loop: step.loop && { ...step.loop, body: step.loop.body === stepId ? undefined : step.loop.body,
             swipe: step.loop.swipe === stepId ? undefined : step.loop.swipe },
@@ -1478,7 +1487,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const belowCanvas = !at && position.y * viewport.zoom + viewport.y + height * viewport.zoom > (canvas.current?.clientHeight ?? 440);
     const nextViewport = belowCanvas ? { ...viewport, y: 72 - position.y * viewport.zoom } : (activeSubflow?.viewport ?? draft.viewport);
     const created: Step = copy ? { ...structuredClone(copy), id: stepId, label, ...position,
-      next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined,
+      next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined,
       policy: copy.policy && {...copy.policy, onMiss: undefined,cases:copy.policy.cases?.map(c=>({...structuredClone(c),target:undefined}))},
       loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
     { id: stepId, recognition: 'DirectHit', action: 'DoNothing', ...preset, label,
@@ -1695,6 +1704,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
                 ...n, ...assignNext(nextNodes(n).filter((id) => !targets.has(id))),
                 onError: n.onError && targets.has(n.onError) ? undefined : n.onError,
                 policy: n.policy && { ...n.policy, onMiss: n.policy.onMiss && targets.has(n.policy.onMiss) ? undefined : n.policy.onMiss, cases: n.policy.cases?.map((c) => c.target && targets.has(c.target) ? { ...c, target: undefined } : c) },
+                breakLoop: n.returnTo && targets.has(n.returnTo) ? undefined : n.breakLoop,
                 returnTo: n.returnTo && targets.has(n.returnTo) ? undefined : n.returnTo,
                 loop: n.loop && { ...n.loop, body: n.loop.body && targets.has(n.loop.body) ? undefined : n.loop.body, swipe: n.loop.swipe && targets.has(n.loop.swipe) ? undefined : n.loop.swipe },
               }))),
