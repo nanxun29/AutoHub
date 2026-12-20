@@ -342,8 +342,31 @@ const { chromium } = require("playwright-core"),
     await pin.waitFor();
     await p.locator(".workflow-editor[data-docked=true]").waitFor();
     console.log("responsive dock");
+    const scopeButton = p.getByRole("button", { name: "助手权限与范围" });
+    await scopeButton.click();
+    const settings = p
+      .locator(".ant-popover:visible")
+      .filter({ hasText: "操作权限与搜索范围" });
+    await settings.getByText("只读", { exact: true }).click();
+    if (
+      !(await settings
+        .getByRole("switch", { name: "自动应用修改" })
+        .isDisabled())
+    )
+      throw Error("read-only live sync");
+    await settings.getByRole("switch", { name: "搜索所有插件" }).click();
+    await scopeButton.click();
+    await settings.waitFor({ state: "hidden" });
+    await p.getByText(/未选择设备 · 搜索所有插件/).waitFor();
+    const update =
+      "event: workflow_update\ndata: " +
+      JSON.stringify({
+        workflow: { manifest: draft.manifest, nodes: [] },
+        valid: true,
+      }) +
+      "\n\n";
     for (const [body, expected] of [
-      ['event: done\ndata: {"reply":"ok","valid":true}\n\n', "已完成"],
+      [update + 'event: done\ndata: {"reply":"ok","valid":true}\n\n', "已完成"],
       ['event: stage\ndata: {"stage":"working"}\n\n', "连接中断"],
     ]) {
       let release;
@@ -362,11 +385,19 @@ const { chromium } = require("playwright-core"),
       await input.fill("测试助手提醒");
       const request = p.waitForRequest("**/ai-assist");
       await p.locator(".ai-chat-composer .ant-btn-primary").last().click();
-      await request;
+      const payload = (await request).postDataJSON();
+      if (
+        !payload.readOnly ||
+        payload.allowDeviceControl ||
+        !payload.globalSearch
+      )
+        throw Error("scope payload");
       await p.locator(".workflow-assistant .ant-drawer-close").click();
       await assistant.getByText(/执行中/).waitFor();
       release();
       await assistant.getByText(new RegExp(expected)).waitFor();
+      if ((await p.locator(".react-flow__node").count()) !== 3)
+        throw Error("read-only canvas modified");
       console.log("assistant", expected);
       await assistant.click();
       await pin.waitFor();

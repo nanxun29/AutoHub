@@ -33,7 +33,7 @@ import {
   Flex,
   Image,
   Input,
-  Popconfirm,
+  Popconfirm, Popover, Segmented,
   Select,
   Space,
   Spin,
@@ -775,6 +775,9 @@ export default function AIAssistModal({
   const abortRef = useRef<AbortController | null>(null);
 
   const effectiveReadOnly = locked || permissionMode === 'readonly';
+  const readOnlyNow = useRef(effectiveReadOnly);
+  readOnlyNow.current = effectiveReadOnly;
+  const [lostDevice,setLostDevice] = useState(false);
 
   const handlePermissionChange = (mode: PermissionMode) => {
     setPermissionMode(mode);
@@ -809,6 +812,7 @@ export default function AIAssistModal({
 
   useEffect(() => {
     if (deviceId && !onlineDevices.some((d) => d.id === deviceId)) {
+      setLostDevice(true);
       setDeviceId(undefined);
     }
   }, [onlineDevices, deviceId]);
@@ -1290,7 +1294,7 @@ export default function AIAssistModal({
         } else if (eventName === 'workflow_update' && parsed?.workflow) {
           receivedAnyData = true;
           const wf = parsed.workflow as WorkflowPayload;
-          if (liveSync && !locked) {
+          if (liveSync && !effectiveReadOnly && !readOnlyNow.current) {
             onApply(wf, { recordUndo: !undoRecordedForTurn });
             undoRecordedForTurn = true;
             syncedLiveThisTurn = true;
@@ -1646,6 +1650,7 @@ export default function AIAssistModal({
   };
 
   const handleApplyProposal = (msgId: string, proposal: ChatProposal) => {
+    if (readOnlyNow.current) return;
     onApply(proposal.workflow, { recordUndo: true });
     setMessages((prev) =>
       prev.map((m) =>
@@ -1768,45 +1773,50 @@ export default function AIAssistModal({
             <Select
               allowClear
               size="small"
+              aria-label="助手设备"
               placeholder={onlineDevices.length > 0 ? '选择设备' : '暂无在线设备'}
               disabled={onlineDevices.length === 0 || loading}
               style={{ width: 145 }}
               value={deviceId}
-              onChange={setDeviceId}
+              onChange={id=>{setLostDevice(false);setDeviceId(id);}}
               options={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
             />
           </Space>
-          <Space size={10}>
-            <Tooltip title={effectiveReadOnly ? '当前为只读权限，已禁止允许操作设备' : '开启后，AI 可在对话中自主点击、滑动、打开应用切换页面。'}>
-              <Space size={4}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>允许操作设备</Typography.Text>
-                <Switch
-                  size="small"
-                  aria-label="允许操作设备" checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
-                  disabled={!deviceId || effectiveReadOnly || loading}
-                  onChange={setAllowControl}
-                />
-              </Space>
-            </Tooltip>
-            <Tooltip title={effectiveReadOnly ? '当前为只读权限，不会修改画布' : '开启后，AI 每写入或修改一个节点会实时同步到左侧画布（可按一次 Ctrl+Z 整轮撤销）。'}>
-              <Space size={4}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>自动应用修改</Typography.Text>
-                <Switch
-                  size="small"
-                  aria-label="自动应用修改" checked={!effectiveReadOnly && liveSync}
-                  disabled={effectiveReadOnly || loading}
-                  onChange={setLiveSync}
-                />
-              </Space>
-            </Tooltip>
-          </Space>
+          <Popover trigger="click" placement="bottomRight" title="操作权限与搜索范围" content={
+            <Flex vertical gap={12} style={{width:'min(290px, 74vw)'}}>
+              <Segmented block aria-label="编辑权限" disabled={locked || loading} value={effectiveReadOnly ? 'readonly':'edit'}
+                options={[{value:'readonly',label:'只读'},{value:'edit',label:'允许编辑'}]}
+                onChange={value=>handlePermissionChange(value==='readonly'?'readonly':'edit')} />
+              {locked && <Typography.Text type="secondary">草稿已锁定，暂时只能查看。</Typography.Text>}
+              <Flex justify="space-between" align="center">
+                <span>允许操作设备</span>
+                <Switch size="small" aria-label="允许操作设备" checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
+                  disabled={!deviceId || effectiveReadOnly || loading} onChange={setAllowControl}/>
+              </Flex>
+              <Flex justify="space-between" align="center">
+                <span>自动应用修改</span>
+                <Switch size="small" aria-label="自动应用修改" checked={!effectiveReadOnly && liveSync}
+                  disabled={effectiveReadOnly || loading} onChange={setLiveSync}/>
+              </Flex>
+              <Flex justify="space-between" align="center">
+                <span>搜索所有插件</span>
+                <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={loading} onChange={setGlobalSearch}/>
+              </Flex>
+              <Typography.Text type="secondary">{effectiveReadOnly ? '仅分析和只读采集，不修改画布或操控设备。' :
+                liveSync ? '修改会自动写入草稿，可撤销本轮改动。' : '修改需要手动应用到画布。'}</Typography.Text>
+            </Flex>
+          }>
+            <Button size="small" aria-label="助手权限与范围" icon={effectiveReadOnly?<EyeOutlined/>:<EditOutlined/>}>
+              {effectiveReadOnly?'只读':liveSync?'自动应用':'手动应用'} <DownOutlined/>
+            </Button>
+          </Popover>
+          <Typography.Text type={lostDevice?'warning':'secondary'} style={{width:'100%',fontSize:12}} role="status">
+            {lostDevice?'设备已离线，请重新选择':!deviceId?'未选择设备':effectiveReadOnly||!allowControl?'设备仅查看':'设备可操控'}
+            {' · '}{globalSearch?'搜索所有插件':'仅搜索当前插件'}
+          </Typography.Text>
         </div>
 
         <div style={{ padding: '6px 16px', maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
-          <Space size={6}>
-            <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={loading} onChange={setGlobalSearch} />
-            <Typography.Text type="secondary" style={{fontSize: 12}}>插件搜索范围 · {globalSearch ? '所有插件' : '仅当前插件'}</Typography.Text>
-          </Space>
           {syncError && <Alert type="warning" title={syncError} action={<Popconfirm title="用服务器记录替换当前对话？请先复制未同步的内容。" onConfirm={()=>{
             serverHydratedKeyRef.current='';
             syncState.current={revision:0,written:'',queue:Promise.resolve(),blocked:false};
@@ -1862,8 +1872,8 @@ export default function AIAssistModal({
             </Space> : <>
               {snapshot.Revision !== revision && <div>草稿版本已变化，请核对修改后发起新任务。</div>}
               {snapshot.DeviceID && snapshot.DeviceID !== deviceId && <div>续做前请连接原设备 {snapshot.DeviceID}</div>}
-              {snapshot.Workflow && <Popconfirm title="用任务检查点替换当前画布？可撤销本次修改。" onConfirm={() => onApply(snapshot.Workflow!)}>
-                <Button disabled={locked || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
+              {snapshot.Workflow && <Popconfirm title="用任务检查点替换当前画布？可撤销本次修改。" onConfirm={() => { if (!readOnlyNow.current) onApply(snapshot.Workflow!); }}>
+                <Button disabled={effectiveReadOnly || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
               </Popconfirm>}
               {['interrupted','paused','failed','waiting_user'].includes(snapshot.Status) &&
                 <Popconfirm title="已核对设备、当前画布和结果未知的操作？" description="将使用当前画布和输入框中的补充说明继续，不会自动重放操作。"
@@ -2040,12 +2050,12 @@ export default function AIAssistModal({
                                 已应用
                               </Tag>
                             ) : (
-                              <Tooltip title={locked ? '当前草稿已锁定，暂不可应用修改' : undefined}>
+                              <Tooltip title={effectiveReadOnly ? '当前为只读模式，无法应用修改' : undefined}>
                                 <Button
                                   size="small"
                                   type="primary"
                                   icon={<ThunderboltOutlined />}
-                                  disabled={locked}
+                                  disabled={effectiveReadOnly}
                                   onClick={() => handleApplyProposal(msg.id, msg.proposal!)}
                                 >
                                   应用到画布
@@ -2245,7 +2255,7 @@ export default function AIAssistModal({
           />
           <Input.TextArea
             autoSize={{ minRows: 2, maxRows: 5 }}
-            placeholder="输入问题，可粘贴截图，或敲 / 选择指令（如 /explore 边探索真机边建节点）…"
+            aria-label="助手消息" placeholder="输入问题、粘贴截图或输入 / 选择指令"
             value={input}
             disabled={loading}
             onChange={(e) => {
@@ -2269,51 +2279,6 @@ export default function AIAssistModal({
                   onClick={() => setSlashMenuForceOpen((prev) => !prev)}
                 />
               </Tooltip>
-              <Dropdown
-                trigger={['click']}
-                disabled={loading || locked}
-                menu={{
-                  selectable: true,
-                  selectedKeys: [effectiveReadOnly ? 'readonly' : 'edit'],
-                  onClick: ({ key }) => handlePermissionChange(key === 'readonly' ? 'readonly' : 'edit'),
-                  items: [
-                    {
-                      key: 'edit',
-                      icon: <EditOutlined />,
-                      label: (
-                        <div className="ai-perm-option">
-                          <span className="ai-perm-title">允许编辑</span>
-                          <span className="ai-perm-desc">可修改画布节点、裁剪模板并按开关操控真机</span>
-                        </div>
-                      ),
-                    },
-                    {
-                      key: 'readonly',
-                      icon: <EyeOutlined />,
-                      label: (
-                        <div className="ai-perm-option">
-                          <span className="ai-perm-title">只读</span>
-                          <span className="ai-perm-desc">仅对话分析与只读采集，禁止改画布与操控真机</span>
-                        </div>
-                      ),
-                    },
-                  ] satisfies MenuProps['items'],
-                }}
-              >
-                <Tooltip title={locked ? '当前草稿已锁定，仅允许只读模式' : '切换 AI 操作权限（允许编辑 / 只读）'}>
-                  <Button
-                    size="small"
-                    type={effectiveReadOnly ? 'default' : 'default'}
-                    disabled={loading || locked}
-                    icon={effectiveReadOnly ? <EyeOutlined /> : <EditOutlined />}
-                  >
-                    <Space size={4}>
-                      <span>{effectiveReadOnly ? '只读' : '允许编辑'}</span>
-                      <DownOutlined style={{ fontSize: 10 }} />
-                    </Space>
-                  </Button>
-                </Tooltip>
-              </Dropdown>
               <Tooltip title="上传或直接 Ctrl+V 粘贴截图">
                 <Button
                   size="small"
@@ -2327,7 +2292,7 @@ export default function AIAssistModal({
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 画布 {graph.nodes?.length ?? 0} 节点
                 {selectedNodeLabel ? ` · 选中「${selectedNodeLabel}」` : ''}
-                {deviceId ? ' · 已联动真机' : ''}
+
               </Typography.Text>
             </Space>
             {loading ? (
