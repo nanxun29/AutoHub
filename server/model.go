@@ -46,11 +46,12 @@ type Action struct {
 }
 
 type Manifest struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description"`
-	Tasks       []Action `json:"tasks"`
+	BudgetSeconds int      `json:"budgetSeconds,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version"`
+	Description   string   `json:"description"`
+	Tasks         []Action `json:"tasks"`
 }
 
 type Device struct {

@@ -77,7 +77,7 @@ func readWorkflowManifest(source string, previous Manifest, locked bool) (Manife
 	if err != nil {
 		return manifest, err
 	}
-	if err := workflowFields(fields, "id", "name", "version", "description", "tasks"); err != nil {
+	if err := workflowFields(fields, "id", "name", "version", "description", "budgetSeconds", "tasks"); err != nil {
 		return manifest, err
 	}
 	if err := json.Unmarshal([]byte(source), &manifest); err != nil {

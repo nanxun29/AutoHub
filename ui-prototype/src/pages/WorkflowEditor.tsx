@@ -14,6 +14,7 @@ import {
   type Connection, type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import OCRPreviewPanel from "./OCRPreviewPanel";
 import { Alert, App, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
@@ -39,7 +40,7 @@ const newCase = (result: boolean): SwitchCase => result ? {op:'eq',value:''} : {
 const caseLabel = (c: SwitchCase, i: number) => `Case ${i+1} · ${c.spec ? recognitionLabels[c.spec.recognition] : operators[c.op!] + ' ' + (c.value ?? '')}`;
 type LinkType = `case-${number}` | 'next' | 'onMiss' | 'onError' | 'body';
 type Policy = { mode: 'listener' | 'condition' | 'step' | 'conditions' | 'result'; cases?: SwitchCase[]; miss: 'skip' | 'branch' | 'stop'; onMiss?: string;
-  attempts: number; intervalMs: number; timeoutMs: number; maxHits: number; cooldownMs: number };
+  attempts: number; backoffMaxMs?: number; intervalMs: number; timeoutMs: number; maxHits: number; cooldownMs: number };
 const policyDefaults = (mode: Policy['mode']): Policy => ({
   mode, miss: mode === 'condition' ? 'branch' : 'skip', attempts: mode === 'listener' ? 0 : 1,
   intervalMs: mode === 'listener' ? 0 : 300, timeoutMs: 0, maxHits: 0, cooldownMs: 0,
@@ -609,6 +610,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
           modal.confirm({okText:"确认切换",cancelText:"取消",title:'切换模式将重置识别条件，保留分支连线',onOk:change});
         }}/></Field>
       <Typography.Paragraph type="secondary">{resultMode ? '每轮只识别一次，读取最佳 OCR 文本。数值比较使用第一个数字。' : '从上到下检查，首个命中即停止。'}重试耗尽后进入默认分支。</Typography.Paragraph>
+      {resultMode && <OCRPreviewPanel key={step.id} rules={cases} fallback={step.policy?.onMiss}/>}
       {resultMode && <RecognitionFields switchMode="result" spec={step} update={update} devices={devices}
         images={[]} nodes={[]} models={models} captureRegion={<Button size="small" onClick={()=>setCapture({kind:'roi'})}>截图框选</Button>}
         relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)} clearRelativeRegion={()=>clearPosition('roi')}/>}
@@ -636,10 +638,10 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       {step.policy ? '恢复默认识别' : '自定义识别策略'}</Button>}
     {step.policy && <details open={!cases}><summary>识别策略</summary>
       <Typography.Text type="secondary">次数和超时填 0 表示不限。{listener(step) ? '尝试次数按任务累计。' : '每次进入重新计数。填 1 只识别一次，填 0 持续重试至命中或超时。'}</Typography.Text>
-      {(['attempts','intervalMs','timeoutMs','maxHits','cooldownMs'] as const).map(key => {
-        const label = {attempts:'尝试次数',intervalMs:'识别间隔 (ms)',timeoutMs:'识别超时 (ms)',maxHits:'每任务命中上限',cooldownMs:'命中冷却 (ms)'}[key];
+      {(['attempts','intervalMs','backoffMaxMs','timeoutMs','maxHits','cooldownMs'] as const).map(key => {
+        const label = {attempts:'尝试次数',intervalMs:'识别间隔 (ms)',backoffMaxMs:'指数退避上限 (ms，0 关闭)',timeoutMs:'识别超时 (ms)',maxHits:'每任务命中上限',cooldownMs:'命中冷却 (ms)'}[key];
         return <Flex key={key} justify="space-between" align="center" style={{marginBlock:6}}>{label}
-          <InputNumber aria-label={label} min={0} max={86400000} precision={0} value={step.policy![key]}
+          <InputNumber aria-label={label} min={0} max={86400000} precision={0} value={step.policy![key] ?? 0}
             onChange={v => update({policy:{...step.policy!,[key]:v ?? 0}})}/></Flex>;
       })}
       {!cases && !listener(step) && <Field label="未命中处理"><Select aria-label="未命中处理" value={step.policy.miss}
@@ -693,7 +695,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {step.action === 'HttpRequest' && <HttpRequestFields value={step.http} update={(http) => update({ http })} />}
     {step.action === 'WebView' && <WebViewFields value={step.webview} devices={devices} preferredDevice={appDevice} update={(webview) => update({ webview })} />}
     {step.action === 'CallSubflow' && (
-      <SubflowCallFields
+      <SubflowCallFields key={step.id}
         value={step.subflow}
         subflows={subflows}
         currentSubflowId={currentSubflowId}
@@ -1831,6 +1833,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     </details>
   </Form>;
   const tasks = <Flex vertical gap="small">
+    <Field label="单次任务总时限（秒，0 不限）">
+      <InputNumber aria-label="单次任务总时限" min={0} max={86400} precision={0}
+        value={manifest.budgetSeconds??0} onChange={value=>updateManifest({budgetSeconds:value||undefined})}/>
+      <Typography.Text type="secondary">适用于所有入口，从开始执行算起，包含循环、重试和等待人工操作的时间。</Typography.Text>
+    </Field>
     {manifest.tasks.map((task, index) => <Card size="small" key={index} title={task.name || '未命名任务'} extra={
       <Button type="text" size="small" aria-label={`删除任务 ${index + 1}`} icon={<DeleteOutlined />} disabled={locked}
         onClick={() => updateManifest({ tasks: manifest.tasks.filter((_, i) => i !== index) })} />

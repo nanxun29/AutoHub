@@ -28,12 +28,15 @@ type screenshot struct {
 type screenshotStore struct {
 	sync.Mutex
 	connections map[string]*websocket.Conn
+	budget      map[string]*websocket.Conn
 	nested      map[string]*websocket.Conn
 	loopScreens map[string]*websocket.Conn
 	captures    map[string]*screenshot
 }
 
-func (s *screenshotStore) connect(device string, socket *websocket.Conn, supported, loopScreen bool, nested ...bool) {
+type runtimeCapabilities struct{ nested, budget bool }
+
+func (s *screenshotStore) connect(device string, socket *websocket.Conn, supported, loopScreen bool, runtime ...runtimeCapabilities) {
 	s.Lock()
 	defer s.Unlock()
 	if s.connections == nil {
@@ -48,7 +51,15 @@ func (s *screenshotStore) connect(device string, socket *websocket.Conn, support
 	if s.nested == nil {
 		s.nested = make(map[string]*websocket.Conn)
 	}
-	if len(nested) > 0 && nested[0] {
+	if s.budget == nil {
+		s.budget = make(map[string]*websocket.Conn)
+	}
+	if len(runtime) > 0 && runtime[0].budget {
+		s.budget[device] = socket
+	} else {
+		delete(s.budget, device)
+	}
+	if len(runtime) > 0 && runtime[0].nested {
 		s.nested[device] = socket
 	} else {
 		delete(s.nested, device)
@@ -63,6 +74,9 @@ func (s *screenshotStore) connect(device string, socket *websocket.Conn, support
 func (s *screenshotStore) disconnect(device string, socket *websocket.Conn) {
 	s.Lock()
 	defer s.Unlock()
+	if s.budget[device] == socket {
+		delete(s.budget, device)
+	}
 	if s.nested[device] == socket {
 		delete(s.nested, device)
 	}
@@ -89,6 +103,11 @@ func (s *screenshotStore) supportsNested(device string) bool {
 	s.Lock()
 	defer s.Unlock()
 	return s.nested[device] != nil
+}
+func (s *screenshotStore) supportsBudget(device string) bool {
+	s.Lock()
+	defer s.Unlock()
+	return s.budget[device] != nil
 }
 
 func (s *screenshotStore) supports(device string) bool {

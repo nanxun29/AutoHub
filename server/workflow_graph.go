@@ -667,6 +667,11 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			Subflows: graph.Subflows,
 		}
 	}
+	if graph.Manifest.BudgetSeconds > 0 {
+		if err := write(budgetMarker, []byte(`{"version":1}`)); err != nil {
+			return nil, err
+		}
+	}
 	if err := write("plugin.json", encoded(packagedManifest{
 		Manifest:     graph.Manifest,
 		Defaults:     graph.Defaults,

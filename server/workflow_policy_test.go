@@ -21,6 +21,9 @@ func TestPolicyRoundTrip(t *testing.T) {
 		func(n *WorkflowNode) { n.Policy = &RecognitionPolicy{Mode: "condition", Miss: "branch"} },
 		func(n *WorkflowNode) { n.Recognition = "OCR"; n.WidgetSelector = nil },
 		func(n *WorkflowNode) { n.Next = "Close" },
+		func(n *WorkflowNode) {
+			n.Policy = &RecognitionPolicy{Mode: "step", Miss: "stop", Interval: 200, BackoffMax: 100}
+		},
 		func(n *WorkflowNode) { n.Policy = &RecognitionPolicy{Mode: "step", Miss: "skip", Attempts: -1} },
 	} {
 		graph.Nodes[1] = rule
@@ -69,7 +72,7 @@ func TestPolicyJSONWithMainBranch(t *testing.T) {
 }
 
 func TestPolicyBranches(t *testing.T) {
-	p := &RecognitionPolicy{Mode: "condition", Attempts: 3, Interval: 200, Timeout: 1500, MaxHits: 5, Cooldown: 300, Miss: "branch", OnMiss: "Absent"}
+	p := &RecognitionPolicy{Mode: "condition", Attempts: 3, Interval: 200, BackoffMax: 700, Timeout: 1500, MaxHits: 5, Cooldown: 300, Miss: "branch", OnMiss: "Absent"}
 	graph := Workflow{Manifest: Manifest{ID: "test", Name: "Test", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Check"}}}, Nodes: []WorkflowNode{
 		{ID: "Check", Policy: p, Recognition: "OCR", RecognitionOptions: RecognitionOptions{Expected: []any{"确认"}}, Action: "DoNothing", Next: "Hit", OnError: "Failed"},
 		{ID: "Hit", Recognition: "DirectHit", Action: "DoNothing"},

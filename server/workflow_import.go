@@ -43,14 +43,14 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
-		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == nestedLoopMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
+		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == budgetMarker || file.Name == nestedLoopMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
 			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
 			if err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
-			if err := workflowFields(fields, "id", "name", "version", "description", "tasks", "defaults", "taskDefaults", "subflowGraph"); err != nil {
+			if err := workflowFields(fields, "id", "name", "version", "description", "budgetSeconds", "tasks", "defaults", "taskDefaults", "subflowGraph"); err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
 			var tasks []json.RawMessage
@@ -314,7 +314,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		}
 		if flag, ok := attach["autohubPolicy"]; ok {
 			fields, e := workflowObject(flag)
-			if e != nil || workflowFields(fields, "mode", "miss", "onMiss", "attempts", "intervalMs", "timeoutMs", "maxHits", "cooldownMs", "cases") != nil || json.Unmarshal(flag, &node.Policy) != nil || node.Policy == nil {
+			if e != nil || workflowFields(fields, "mode", "miss", "onMiss", "attempts", "backoffMaxMs", "intervalMs", "timeoutMs", "maxHits", "cooldownMs", "cases") != nil || json.Unmarshal(flag, &node.Policy) != nil || node.Policy == nil {
 				return node, fmt.Errorf("识别策略无效")
 			}
 			if cases, ok := fields["cases"]; ok {

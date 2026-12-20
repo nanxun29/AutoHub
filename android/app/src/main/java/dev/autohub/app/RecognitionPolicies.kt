@@ -12,27 +12,31 @@ private const val RECOGNIZER = "AutoHubPolicyV1"
 // One instance per task and node. Only ordinary steps restart their attempt window.
 internal class ProbeWindow(
     private val listener: Boolean, private val attempts: Int, private val interval: Long,
-    private val timeout: Long, private val maxHits: Int, private val cooldown: Long
+    private val timeout: Long, private val maxHits: Int, private val cooldown: Long,
+    private val backoffMax: Long = 0
 ) {
     private var start: Long? = null
     private var last: Long? = null
     private var hit: Long? = null
     private var count = 0
     private var hits = 0
+    private var waitMs = interval
 
     fun exhausted(now: Long) = (attempts > 0 && count >= attempts) ||
         (timeout > 0 && now - (start ?: now) >= timeout) ||
         (maxHits > 0 && hits >= maxHits) || (hit?.let { now - it < cooldown } == true)
 
     fun begin(now: Long): Boolean {
-        if (exhausted(now) || last?.let { now - it < interval } == true) return false
+        if (exhausted(now) || last?.let { now - it < waitMs } == true) return false
         if (start == null) start = now
+        if (last != null && backoffMax > 0) waitMs = (waitMs * 2).coerceAtMost(backoffMax)
         last = now
         count++
         return true
     }
 
     fun finish(now: Long, matched: Boolean) {
+        if (matched || !listener) waitMs = interval
         if (matched) {
             hits++
             hit = now
@@ -185,7 +189,7 @@ internal class RecognitionPolicies(
         for ((id, p) in policies) {
             val listener = id in listeners
             windows[id] = ProbeWindow(listener, p.optInt("attempts"), p.optLong("intervalMs"),
-                p.optLong("timeoutMs"), p.optInt("maxHits"), p.optLong("cooldownMs"))
+                p.optLong("timeoutMs"), p.optInt("maxHits"), p.optLong("cooldownMs"), p.optLong("backoffMaxMs"))
             val probe = graph.getJSONObject(id)
             val outer = custom(JSONObject())
             for (key in listOf("action", "custom_action", "custom_action_param", "target", "begin", "end",

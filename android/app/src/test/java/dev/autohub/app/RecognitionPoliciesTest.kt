@@ -4,6 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RecognitionPoliciesTest {
+    @Test fun backoffRespectsCapTimeoutAndReentry() {
+        val w = ProbeWindow(false, 0, 100, 600, 0, 0, 250)
+        check(w.begin(0))
+        check(!w.begin(99) && w.begin(100))
+        check(!w.begin(299) && w.begin(300))
+        check(!w.begin(549) && w.begin(550))
+        check(w.exhausted(600))
+        w.finish(600, false)
+        check(w.begin(601) && w.begin(701))
+    }
+
     @Test fun resultCasesRespectPriorityAndTypes() {
         val cases = listOf(ResultCase("ge", "100"), ResultCase("gt", "0"))
         assertEquals(0, cases.indexOfFirst { it.matches("余额 1,200.50 元") })

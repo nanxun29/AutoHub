@@ -112,6 +112,7 @@ class MaaService : IMaaService.Stub() {
         labelComment: String, progress: IMaaProgress, intervention: IMaaIntervention): String {
         if (!running.compareAndSet(false, true)) { archive.close(); ocr.close(); return "执行引擎正忙" }
         val diagnostics = PipelineDiagnostics { message -> runCatching { progress.report(message) } }
+        val budget = ExecutionBudget { stop() }
         var work: File? = null
         try {
             synchronized(handles) { stopped = false }
@@ -408,6 +409,11 @@ class MaaService : IMaaService.Stub() {
                 tasker = checkNotNull(maa.MaaTaskerCreate()) { "无法创建 Maa 执行器" }
                 check(maa.MaaTaskerBindResource(tasker, resource).toInt() != 0 && maa.MaaTaskerBindController(tasker, controller).toInt() != 0) { "无法绑定 Maa 资源或控制器" }
                 check(maa.MaaTaskerAddContextSink(tasker, contextSink, null) > 0L) { "无法订阅 Maa 执行事件" }
+                if (File(root, BUDGET_MARKER).isFile) {
+                    val seconds = org.json.JSONObject(File(root, "plugin.json").readText()).getInt("budgetSeconds")
+                    require(seconds in 1..86400) { "任务总时限无效" }
+                    budget.start(seconds * 1000L)
+                }
                 diagnostics.stage("正在启动 Pipeline")
                 for (startNode in startNodes) {
                     while (true) {
@@ -425,6 +431,7 @@ class MaaService : IMaaService.Stub() {
                     }
                 }
             } finally {
+                budget.close()
                 synchronized(handles) { active = null }
                 tasker?.let(maa::MaaTaskerDestroy)
                 controller?.let(maa::MaaControllerDestroy)
@@ -442,9 +449,9 @@ class MaaService : IMaaService.Stub() {
                 java.lang.ref.Reference.reachabilityFence(interactive)
                 java.lang.ref.Reference.reachabilityFence(widget)
             }
-            return ""
+            return if (budget.expired) diagnostics.failure("任务超过总时限，已请求停止") else ""
         } catch (failure: Exception) {
-            return diagnostics.failure(failure.message ?: "Maa 执行失败")
+            return diagnostics.failure(if (budget.expired) "任务超过总时限，已请求停止" else failure.message ?: "Maa 执行失败")
         } catch (failure: LinkageError) {
             return diagnostics.failure(failure.message ?: failure.cause?.message ?: "无法加载 Maa 原生库")
         } finally {

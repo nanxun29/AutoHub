@@ -208,6 +208,9 @@ func (s *server) queueInstall(c *gin.Context, deviceID, commandID string, input 
 		if archiveNeedsCoordinates(version.Archive) && !s.screens.supports(device.ID) {
 			return badRequest("该插件使用百分比坐标，请升级 Android AutoHub 并重新连接")
 		}
+		if archiveHasMarker(version.Archive, budgetMarker) && !s.screens.supportsBudget(device.ID) {
+			return badRequest("该插件设置了任务总时限，请升级 Android AutoHub 并重新连接")
+		}
 		if archiveHasMarker(version.Archive, nestedLoopMarker) && !s.screens.supportsNested(device.ID) {
 			return badRequest("该插件使用嵌套循环，请升级 Android AutoHub 并重新连接")
 		}

@@ -37,7 +37,12 @@ func archiveFileLimit(name string) int64 {
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 var versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
 
+const budgetMarker = "autohub-budget-v1.json"
+
 func validateManifest(m Manifest) error {
+	if m.BudgetSeconds < 0 || m.BudgetSeconds > 86400 {
+		return errors.New("任务总时限须为 0 至 86400 秒")
+	}
 	if !identifier.MatchString(m.ID) || !versionPattern.MatchString(m.Version) || strings.TrimSpace(m.Name) == "" || len(m.Name) > 240 || len(m.Description) > 4000 || len(m.Tasks) == 0 || len(m.Tasks) > 100 {
 		return errors.New("插件标识、名称、版本或任务列表无效")
 	}
@@ -66,7 +71,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	var total uint64
 	var hasInstall, usesInstall bool
 	var hasAppTests, usesAppTests, hasPolicy, usesPolicy bool
-	var hasNested, usesNested bool
+	var hasBudget, hasNested, usesNested bool
 	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget, hasV2, needsV2 bool
 	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
@@ -84,7 +89,7 @@ func validateArchive(data []byte) (Manifest, error) {
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
 		kind, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
-		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != installMarker && name != coordinateMarker && name != nestedLoopMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
+		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != installMarker && name != coordinateMarker && name != budgetMarker && name != nestedLoopMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -110,6 +115,11 @@ func validateArchive(data []byte) (Manifest, error) {
 				return manifest, errors.New("百分比坐标版本标记无效")
 			}
 			hasCoordinateMarker = true
+		} else if name == budgetMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
+				return manifest, errors.New("任务时限版本标记无效")
+			}
+			hasBudget = true
 		} else if name == nestedLoopMarker {
 			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":1}`)) {
 				return manifest, errors.New("嵌套循环版本标记无效")
@@ -257,6 +267,9 @@ func validateArchive(data []byte) (Manifest, error) {
 	}
 	if hasInteractiveMarker != usesInteractive {
 		return manifest, errors.New("人工处理版本标记与 Pipeline 不一致")
+	}
+	if hasBudget != (manifest.BudgetSeconds > 0) {
+		return manifest, errors.New("任务时限标记与配置不匹配")
 	}
 	if hasNested != usesNested {
 		return manifest, errors.New("嵌套循环标记与流程不匹配")
@@ -467,6 +480,10 @@ func (s *server) download(c *gin.Context) {
 	}
 	if archiveNeedsCoordinates(version.Archive) && c.GetHeader(coordinateCapabilityHeader) != coordinateCapability {
 		fail(c, 409, "该插件使用百分比坐标，请升级 Android AutoHub")
+		return
+	}
+	if archiveHasMarker(version.Archive, budgetMarker) && c.GetHeader("X-AutoHub-Budget") != "1" {
+		fail(c, 409, "该插件设置了任务总时限，请升级 Android AutoHub")
 		return
 	}
 	if archiveHasMarker(version.Archive, nestedLoopMarker) && c.GetHeader(nestedHeader) != "1" {

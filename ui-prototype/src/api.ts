@@ -1,5 +1,5 @@
 export type Action = { id: string; name: string; entry: string };
-export type Manifest = { id: string; name: string; version: string; description: string; tasks: Action[] };
+export type Manifest = { budgetSeconds?: number; id: string; name: string; version: string; description: string; tasks: Action[] };
 export type Device = {
   clientVersion?: string; connectedAt?: string; capabilities?: Record<string,boolean>;
   health?: { battery:number; charging:boolean; freeBytes:number; controller:string; authorization:string; reportedAt:string };

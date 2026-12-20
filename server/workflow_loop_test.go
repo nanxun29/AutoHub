@@ -34,6 +34,30 @@ func exampleLoop(mode string) Workflow {
 		Nodes: []WorkflowNode{head, selection, swipe, alternative, done, recover}}
 }
 
+func TestWorkflowBudget(t *testing.T) {
+	g := exampleLoop("count")
+	for _, limit := range []int{-1, 86401} {
+		g.Manifest.BudgetSeconds = limit
+		if _, err := packageWorkflow(g, nil); err == nil {
+			t.Fatalf("accepted %d", limit)
+		}
+	}
+	g.Manifest.BudgetSeconds = 120
+	archive, err := packageWorkflow(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !archiveHasMarker(archive, budgetMarker) {
+		t.Fatal("no budget marker")
+	}
+	if _, err := validateArchive(archive); err != nil {
+		t.Fatal(err)
+	}
+	imported, _, err := importWorkflow(archive)
+	if err != nil || imported.Manifest.BudgetSeconds != 120 {
+		t.Fatalf("lost budget %v", err)
+	}
+}
 func TestLoopExitAfterCall(t *testing.T) {
 	g := exampleLoop("count")
 	g.Nodes[3] = WorkflowNode{ID: "Else", Recognition: "DirectHit", Action: "CallSubflow", Subflow: &WorkflowSubflowCall{SubflowID: "child"}, ReturnTo: "Loop", BreakLoop: true}
