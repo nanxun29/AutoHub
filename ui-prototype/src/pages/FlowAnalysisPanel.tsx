@@ -11,7 +11,11 @@ export default function FlowAnalysisPanel({nodes,entries,close,locate,subflows,r
  const [budget,setBudget]=useState(500);
  const [page,setPage]=useState(1);
  const [result,setResult]=useState<ReturnType<typeof simulateFlow>>();
- const findings=useMemo(()=>inspectFlow(nodes,entries),[nodes,entries]);
+ const [severity,setSeverity]=useState('all');
+ const [issuePage,setIssuePage]=useState(1);
+ const findings=useMemo(()=>inspectFlow(nodes,entries,subflows),[nodes,entries,subflows]);
+ const filtered=findings.filter(f=>severity==='all'||f.level===severity);
+ const issueSize=12;
  const names=new Map(nodes.map(n=>[n.id,n.label||n.id]));
  const allNodes=[...nodes.map(n=>({n,scope:root,key:n.id})),...subflows.filter(f=>f.id!==root).flatMap(f=>f.nodes.map(n=>({n,scope:f.id,key:f.id+'/'+n.id})))];
  const label=(id:string,scope:string)=>{
@@ -25,8 +29,16 @@ export default function FlowAnalysisPanel({nodes,entries,close,locate,subflows,r
   <Flex vertical gap={12}>
    <Alert type="info" title="仅推演连线路径。默认识别成功、选择第一个分支，按子流程入口展开调用，未处理的异常沿调用链返回。不会执行动作或验证真实业务结果。" />
    <Collapse items={[
-    {key:'issues',label:'静态检查 · '+findings.length+' 项',children:findings.length?findings.map((f,i)=>
-      <div key={i}><Tag color={f.level}>{f.level==='error'?'错误':f.level==='warning'?'警告':'建议'}</Tag>{link(f.id)} {f.text}</div>):'没有发现连接问题'},
+    {key:'issues',label:'静态检查 · '+findings.length+' 项',children:findings.length?<Flex vertical gap={6}>
+      <Space wrap>{Object.entries({all:'全部',error:'错误',warning:'警告',info:'建议'}).map(([level,name])=>
+        <Button key={level} size="small" type={severity===level?'primary':'default'} onClick={()=>{setSeverity(level);setIssuePage(1);}}>
+          {name} {level==='all'?findings.length:findings.filter(f=>f.level===level).length}
+        </Button>)}</Space>
+      {filtered.slice((issuePage-1)*issueSize,issuePage*issueSize).map((f,i)=>
+        <div key={i}><Tag color={f.level}>{f.level==='error'?'错误':f.level==='warning'?'警告':'建议'}</Tag>{f.id&&link(f.id)} {f.text}</div>)}
+      {!filtered.length&&<Typography.Text type="secondary">当前级别没有问题</Typography.Text>}
+      <Pagination size="small" hideOnSinglePage showSizeChanger={false} current={issuePage} onChange={setIssuePage} total={filtered.length} pageSize={issueSize}/>
+    </Flex>:'没有发现连接问题'},
     {key:'vars',label:'变量写入与子流程入参 · '+variables.length,children:variables.length?variables.map(n=>
       <div key={n.id}>{link(n.id)}{n.variable?.name??n.saveAs} {Object.keys(n.subflow?.inputs??{}).join('、')}</div>):'未配置变量写入或子流程入参'},
     {key:'inputs',label:'设置模拟分支',children:<Flex vertical gap={8}>

@@ -9,27 +9,69 @@ export type AnalysisNode = {
  subflow?:{subflowId:string;inputs?:Record<string,string>};
 };
 type Finding = {id:string;level:'error'|'warning'|'info';text:string};
-export function inspectFlow(nodes: AnalysisNode[], entries: string[]) {
+// Explicit stack keeps malformed imported graphs from exhausting the JS call stack.
+function backEdges(adjacency:Map<string,string[]>) {
+ const active=new Set<string>(), finished=new Set<string>();
+ const result:{from:string;to:string}[]=[];
+ for(const root of adjacency.keys()){
+  if(finished.has(root)) continue;
+  const stack=[{id:root,index:0}];
+  active.add(root);
+  while(stack.length){
+   const frame=stack[stack.length-1];
+   const next=adjacency.get(frame.id)?.[frame.index++];
+   if(next===undefined){
+    active.delete(frame.id);
+    finished.add(frame.id);
+    stack.pop();
+   }else if(active.has(next)) result.push({from:frame.id,to:next});
+   else if(!finished.has(next)&&adjacency.has(next)){
+    active.add(next);
+    stack.push({id:next,index:0});
+   }
+  }
+ }
+ return result;
+}
+
+export function inspectFlow(nodes: AnalysisNode[], entries: string[], flows?:SimulationFlow[]) {
  const byId = new Map(nodes.map(n=>[n.id,n]));
  const seen = new Set<string>();
  const findings:Finding[]=[];
- const targets=(n:AnalysisNode)=>[n.next,...n.nextBranches??[],n.onError,n.loop?.body,n.returnTo,n.policy?.onMiss,...(n.policy?.cases??[]).map(c=>c.target)].filter((x):x is string=>!!x);
- const stack=[...entries];
+ const byFlow=new Map(flows?.map(f=>[f.id,f]));
+ const links=new Map(nodes.map(n=>[n.id,[n.next,...n.nextBranches??[],n.onError,n.loop?.body,n.policy?.onMiss,...(n.policy?.cases??[]).map(c=>c.target)].filter((x):x is string=>!!x)]));
+ const stack=[...entries,...nodes.filter(n=>n.policy?.mode==='listener').map(n=>n.id)];
  while(stack.length){
    const id=stack.pop()!;
    if(seen.has(id))continue;
    seen.add(id);
-   const n=byId.get(id);
-   if(n)stack.push(...targets(n));
+   for(const target of links.get(id)??[])stack.push(target);
  }
- for(const id of entries)if(!byId.has(id))findings.push({id,level:'error',text:'找不到入口节点'});
+ if(!entries.length)findings.push({id:'',level:'error',text:'没有任务入口'});
+ for(const id of entries)if(!id||!byId.has(id))findings.push({id,level:'error',text:id?'找不到入口节点':'未设置入口节点'});
+ for(const {from,to} of backEdges(links))findings.push({id:from,level:'error',text:'连线形成闭环，请使用循环节点 · '+to});
+ const ids=new Set<string>();
  for(const n of nodes){
    const add=(level:Finding['level'],text:string)=>findings.push({id:n.id,level,text});
    if(!seen.has(n.id))add('warning','从当前画布的任务入口无法到达');
-   for(const id of targets(n))if(!byId.has(id))add('error','目标节点不存在 · '+id);
+   if(!n.id.trim())add('error','节点标识为空');
+   if(ids.has(n.id))add('error','节点标识重复');
+   ids.add(n.id);
+   for(const id of links.get(n.id)??[]){
+     if(!byId.has(id))add('error','目标节点不存在 · '+id);
+     else if(byId.get(id)?.policy?.mode==='listener')add('error','不能连入全局监听节点 · '+id);
+   }
+   if(n.returnTo&&!byId.get(n.returnTo)?.loop)add('error','本轮结束必须返回循环节点');
+   if(n.disabled&&(n.loop||n.policy))add('error','循环与策略节点不支持临时禁用');
+   if(n.disabled){add('info','此节点已禁用');continue;}
+   if(n.action==='CallSubflow'&&flows&&n.subflow?.subflowId){
+     const target=byFlow.get(n.subflow.subflowId);
+     if(!target)add('error','找不到子流程 · '+n.subflow.subflowId);
+     else if(!target.entry||!target.nodes.some(node=>node.id===target.entry))add('error','子流程缺少有效入口 · '+(target.name||target.id));
+   }
+   if(n.policy?.cases?.some(c=>!c.target))add('error','存在未连接的条件分支');
    if(n.loop && !n.loop.body)add('error','循环缺少循环体');
    if(n.loop && !n.loop.limit)add('warning','未限制循环次数，建议配置退出上限');
-   if(n.disabled)add('info','此节点已禁用');
    if(n.action==='CallSubflow'&&!n.subflow?.subflowId)add('error','未选择要调用的子流程');
    if(n.recognition && n.recognition!=='DirectHit' && !n.onError && !n.policy)add('info','识别失败时没有专用处理分支');
  }

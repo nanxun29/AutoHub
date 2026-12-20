@@ -325,6 +325,19 @@ const { chromium } = require("playwright-core"),
     await p.getByText("恢复默认布局", { exact: true }).click();
     await p.locator("#workflow-node-panel").waitFor({ state: "hidden" });
     console.log("panel reset");
+    await p.getByLabel("更多草稿操作").click();
+    await p.getByText("模拟执行", { exact: true }).click();
+    const analysis = p.getByRole("dialog");
+    await analysis.getByText(/静态检查 ·/).click();
+    await analysis.getByText("错误 0", { exact: true }).click();
+    await analysis.getByText("当前级别没有问题").waitFor();
+    await analysis.getByText("建议 1", { exact: true }).click();
+    await analysis.getByText(/识别失败时没有专用处理分支/).waitFor();
+    await analysis.getByRole("button", { name: "检查余额" }).click();
+    await analysis.waitFor({ state: "hidden" });
+    if ((await name.inputValue()) !== "检查余额")
+      throw Error("diagnostic target");
+    console.log("diagnostics and location");
     const assistant = p.getByRole("button", { name: "AI 助手", exact: true });
     await assistant.click();
     const pin = p.getByRole("button", { name: "停靠助手" });

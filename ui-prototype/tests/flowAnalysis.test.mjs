@@ -61,3 +61,30 @@ test('nested calls return naturally and inherit the nearest exception target',()
  children[1].nodes=[call('start','a')];
  assert.match(run({}).reason,/循环调用/);
 });
+
+test('quality checks distinguish listener roots and invalid incoming links',()=>{
+ const nodes=[
+  {id:'main',action:'StopTask'},
+  {id:'listen',action:'Click',policy:{mode:'listener'},next:'branch'},
+  {id:'branch',action:'DoNothing'}
+ ];
+ assert.deepEqual(inspectFlow(nodes,['main']),[]);
+ nodes[2].next='listen';
+ const issues=inspectFlow(nodes,['main']);
+ assert.ok(issues.some(f=>f.text.includes('闭环')));
+ assert.ok(issues.some(f=>f.text.includes('不能连入')));
+});
+test('quality checks flag invalid subflow references, returns and missing branches',()=>{
+ const nodes=[
+  {id:'first',action:'CallSubflow',subflow:{subflowId:'gone'},next:'second'},
+  {id:'second',action:'CallSubflow',subflow:{subflowId:'empty'},next:'third'},
+  {id:'third',action:'DoNothing',policy:{mode:'conditions',cases:[{}]},returnTo:'first'}
+ ];
+ assert.equal(inspectFlow(nodes,['first'],[{id:'empty',entry:'missing',nodes:[]}]).filter(f=>f.level==='error').length,4);
+});
+test('deep imported graph reports a back edge without recursive traversal',()=>{
+ const nodes=Array.from({length:12000},(_,i)=>({id:String(i),action:'DoNothing',next:String((i+1)%12000)}));
+ const issues=inspectFlow(nodes,['0']);
+ assert.equal(issues.length,1);
+ assert.equal(issues[0].id,'11999');
+});
