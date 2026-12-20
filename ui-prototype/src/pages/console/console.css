@@ -1,0 +1,352 @@
+/* AutoHub Console Design System & Responsive Styles (P01-P15, W02-W10, Z02-Z15) */
+
+.hub-workspace {
+  --hub-primary: #176953;
+  --hub-primary-soft: rgba(23, 105, 83, 0.1);
+  --hub-bg: #f5f7f6;
+  --hub-surface: #ffffff;
+  --hub-surface-elevated: #ffffff;
+  --hub-border: rgba(15, 23, 42, 0.12);
+  --hub-border-subtle: rgba(15, 23, 42, 0.07);
+  --hub-text: rgba(15, 23, 42, 0.88);
+  --hub-text-secondary: rgba(15, 23, 42, 0.62);
+  --hub-text-muted: rgba(15, 23, 42, 0.45);
+  --hub-success: #15803d;
+  --hub-warning: #b45309;
+  --hub-error: #b91c1c;
+  --hub-info: #0369a1;
+  --hub-code-bg: rgba(15, 23, 42, 0.05);
+  --hub-radius-sm: 6px;
+  --hub-radius-md: 8px;
+  --hub-radius-lg: 12px;
+  --hub-space-xs: 4px;
+  --hub-space-sm: 8px;
+  --hub-space-md: 16px;
+  --hub-space-lg: 24px;
+  --hub-shadow-float: 0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --hub-touch-min: 32px;
+  --hub-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.hub-workspace[data-theme="dark"] {
+  --hub-primary: #69c9aa;
+  --hub-primary-soft: rgba(105, 201, 170, 0.16);
+  --hub-bg: #111514;
+  --hub-surface: #181d1c;
+  --hub-surface-elevated: #1f2624;
+  --hub-border: rgba(255, 255, 255, 0.14);
+  --hub-border-subtle: rgba(255, 255, 255, 0.08);
+  --hub-text: rgba(255, 255, 255, 0.9);
+  --hub-text-secondary: rgba(255, 255, 255, 0.68);
+  --hub-text-muted: rgba(255, 255, 255, 0.48);
+  --hub-success: #4ade80;
+  --hub-warning: #fbbf24;
+  --hub-error: #f87171;
+  --hub-info: #38bdf8;
+  --hub-code-bg: rgba(255, 255, 255, 0.08);
+  --hub-shadow-float: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.hub-workspace[data-density="compact"] {
+  --hub-space-md: 12px;
+  --hub-space-lg: 16px;
+}
+
+/* P03: Clear typographic hierarchy */
+.hub-page-subtitle {
+  color: var(--hub-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.hub-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-sm);
+  margin-bottom: var(--hub-space-sm);
+}
+
+.hub-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--hub-text);
+}
+
+.hub-meta-text {
+  color: var(--hub-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-code-block {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--hub-code-bg);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-sm);
+  padding: 8px 10px;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* P05 & P06: Reduce nested borders/shadows; keep flat containers clean */
+.hub-workspace .ant-pro-page-container-children-container {
+  padding-block: var(--hub-space-md) calc(var(--hub-space-lg) + var(--hub-safe-bottom));
+}
+
+.hub-workspace .ant-pro-page-container .ant-card {
+  box-shadow: none;
+  border-color: var(--hub-border);
+}
+
+.hub-workspace .ant-card .ant-card {
+  border-color: var(--hub-border-subtle);
+}
+
+.hub-workspace .ant-modal-content,
+.hub-workspace .ant-drawer-content,
+.hub-workspace .ant-popover-inner,
+.hub-workspace .ant-dropdown-menu {
+  box-shadow: var(--hub-shadow-float);
+}
+
+/* P09: Consistent tables & long-text handling (Z13) */
+.hub-workspace .ant-statistic-content {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.hub-workspace .ant-table-cell {
+  vertical-align: middle;
+}
+
+.hub-workspace .ant-table-wrapper .ant-btn-link {
+  padding-inline: 6px;
+}
+
+.hub-long-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* W03 & W05: Accessible focus rings and touch hit areas */
+.hub-workspace button:focus-visible,
+.hub-workspace a:focus-visible,
+.hub-workspace [tabindex]:focus-visible {
+  outline: 2px solid var(--hub-primary);
+  outline-offset: 2px;
+}
+
+.hub-icon-btn {
+  min-width: var(--hub-touch-min);
+  min-height: var(--hub-touch-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* P10 & W07: Unified status pill with symbol + text */
+.hub-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-end: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Recent run list row */
+.hub-run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: inherit;
+  font: inherit;
+  background: none;
+  width: 100%;
+  cursor: pointer;
+  text-align: left;
+  border: 0;
+  padding: 10px 6px;
+  border-radius: var(--hub-radius-sm);
+  transition: background 0.15s ease;
+}
+
+.hub-run + .hub-run {
+  border-top: 1px solid var(--hub-border-subtle);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.hub-run:hover {
+  background: var(--hub-primary-soft);
+}
+
+.hub-run span:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+.hub-run strong,
+.hub-run small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-run small {
+  color: var(--hub-text-secondary);
+  margin-top: 2px;
+}
+
+/* Breadcrumb & Quick-nav strip (Q08, Q10, Q12) */
+.hub-context-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+/* Z02: Mobile card list replacing dense tables on narrow viewports */
+.hub-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-mobile-card {
+  border: 1px solid var(--hub-border);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hub-mobile-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hub-mobile-card-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--hub-text-secondary);
+}
+
+.hub-mobile-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hub-border-subtle);
+}
+
+/* Z05: Sticky bottom action bar avoiding safe-area & not covering last row */
+.hub-sticky-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  background: var(--hub-surface-elevated);
+  border-top: 1px solid var(--hub-border);
+  padding: 10px 12px calc(10px + var(--hub-safe-bottom));
+  margin-inline: -12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.08);
+}
+
+.hub-bottom-spacer {
+  height: calc(72px + var(--hub-safe-bottom));
+}
+
+/* Z11: Modal & drawer independent scroll without background bleed */
+.hub-workspace .ant-modal-body,
+.hub-workspace .ant-drawer-body {
+  overscroll-behavior: contain;
+}
+
+.hub-modal-scroll .ant-modal-body {
+  max-height: min(72dvh, 640px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Z06: Coarse pointer / touch devices get >= 44px tap targets */
+@media (pointer: coarse) {
+  .hub-workspace {
+    --hub-touch-min: 44px;
+  }
+  .hub-workspace .ant-btn:not(.ant-btn-link) {
+    min-height: 40px;
+  }
+  .hub-workspace .ant-btn-icon-only {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* Z02, Z03, Z05: Narrow screen (390px - 767px) */
+@media (max-width: 767px) {
+  .hub-workspace .ant-pro-page-container-children-container {
+    padding-inline: 12px;
+  }
+  .hub-workspace .ant-card-body {
+    padding: 12px;
+  }
+  .hub-workspace .ant-pro-page-container .ant-select {
+    min-width: 0;
+  }
+  .hub-workspace .ant-drawer-content-wrapper {
+    max-width: 100vw !important;
+  }
+}
+
+/* Z12: Tablet landscape (768px - 1199px) */
+@media (min-width: 768px) and (max-width: 1199px) {
+  .hub-workspace .ant-pro-page-container-children-container {
+    padding-inline: 16px;
+  }
+}
+
+/* Z15: 200% zoom / narrow content tolerance */
+@media (max-width: 640px) {
+  .hub-workspace .ant-page-header-heading {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .hub-workspace .ant-page-header-heading-extra {
+    margin-inline-start: 0;
+    flex-wrap: wrap;
+  }
+}
+
+/* Re-auth dialog */
+.hub-reauth {
+  padding: 0;
+  border: 0;
+  border-radius: var(--hub-radius-lg);
+  background: transparent;
+}
+.hub-reauth::backdrop {
+  background: rgba(16, 24, 40, 0.72);
+}
