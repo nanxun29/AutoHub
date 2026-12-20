@@ -12,6 +12,7 @@ import { APIError, active, api, displayTime, downloadFile, json, online, statusL
 import DeviceHealth from './DeviceHealth';
 import DeviceUpdate from './DeviceUpdate';
 import RetentionSettings from './RetentionSettings';
+import ProjectBackup from './ProjectBackup';
 import BackupSettings from './BackupSettings';
 import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
@@ -710,7 +711,7 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
         {page.path === '/devices' && <><Checkbox checked={onlineOnly} onChange={e=>setOnlineOnly(e.target.checked)}>仅在线设备</Checkbox>{devices()}</>}
         {page.path === '/notifications' && <NotificationSettings />}
         {page.path === '/schedules' && <ScheduleSettings devices={data.devices} versions={data.versions} />}
-        {page.path === '/settings' && <><Card title="界面偏好"><Space wrap><Checkbox checked={compact} onChange={e=>setCompact(e.target.checked)}>紧凑布局</Checkbox><Button onClick={changeTheme}>{dark?'切换到浅色':'切换到深色'}</Button><Button onClick={()=>setCommands(true)}>命令面板</Button></Space></Card><RetentionSettings /><BackupSettings /></>}
+        {page.path === '/settings' && <><Card title="界面偏好"><Space wrap><Checkbox checked={compact} onChange={e=>setCompact(e.target.checked)}>紧凑布局</Checkbox><Button onClick={changeTheme}>{dark?'切换到浅色':'切换到深色'}</Button><Button onClick={()=>setCommands(true)}>命令面板</Button></Space></Card><RetentionSettings /><ProjectBackup /><BackupSettings /></>}
         {page.path === '/ai' && <AISettings />}
         {page.path === '/plugins' && <><ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins.filter(p => matches(p.id, p.draft.name))} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },

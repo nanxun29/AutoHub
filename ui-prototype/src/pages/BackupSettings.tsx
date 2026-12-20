@@ -67,7 +67,7 @@ export default function BackupSettings() {
   const download = () => window.open('/api/v1/backup/export' + (secrets ? '?includeSecrets=1' : ''), '_blank', 'noopener');
   return <Card title="配置备份与恢复">
     <Flex vertical gap="middle">
-      <Typography.Text>包含通知渠道、AI 模型和定时计划。插件、运行记录及设备数据需另行保留。</Typography.Text>
+      <Typography.Text>包含通知渠道、AI 模型和定时计划。如需同时备份插件和运行记录，请使用项目备份。</Typography.Text>
       <Checkbox checked={secrets} onChange={e => setSecrets(e.target.checked)}>导出时包含密钥</Checkbox>
       <Space wrap>
         <Button icon={<DownloadOutlined />} onClick={() => {

@@ -520,6 +520,61 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		request("DELETE", "/schedules/"+b.ID, nil, "", 204)
 		request("DELETE", "/schedules/"+a.ID, nil, "", 204)
 	})
+	t.Run("project backup preview and atomic restore", func(t *testing.T) {
+		path := "/backup/project"
+		archive := request("GET", path+"?groups=plugins,config,devices,history,media,tasks,memory,schedules&secrets=1", nil, "", 200)
+		if len(archive) < 200 {
+			t.Fatal("empty archive")
+		}
+		request("POST", path+"?inspect=1", archive, "", 200)
+		request("POST", path+"?secrets=1", archive, "", 200)
+		request("POST", path, archive[:len(archive)/2], "", 400)
+		pluginID := randomID()
+		cfgID := randomID()
+		if err := db.Exec("INSERT INTO plugins(id,draft) VALUES(?, '{}')", pluginID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("INSERT INTO workflow_drafts(plugin_id,graph,revision) VALUES(?,'{}',1)", pluginID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("INSERT INTO workflow_images(plugin_id,name,content,width,height) VALUES(?,'x.png',?,1,1)", pluginID, []byte{0, 1, 2, 255}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("INSERT INTO ai_configs(id,name,base_url,model,api_key) VALUES(?,?,'https://example.com','model','abcdef')", cfgID, cfgID).Error; err != nil {
+			t.Fatal(err)
+		}
+		data := request("GET", path+"?groups=plugins,config", nil, "", 200)
+		if err := db.Exec("DELETE FROM plugins WHERE id=?", pluginID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("DELETE FROM ai_configs WHERE id=?", cfgID).Error; err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Stamp   string
+			Applied bool
+			Counts  map[string]restoreCount
+		}
+		if err := json.Unmarshal(request("POST", path, data, "", 200), &out); err != nil || out.Applied || out.Stamp == "" || out.Counts["plugins"].Added != 1 {
+			t.Fatal(err, out)
+		}
+		request("POST", path+"?confirm=stale", data, "", 409)
+		var n int64
+		if err := db.Model(&Plugin{}).Where("id=?", pluginID).Count(&n).Error; err != nil || n != 0 {
+			t.Fatal("preview modified data", err)
+		}
+		if err := json.Unmarshal(request("POST", path+"?confirm="+out.Stamp, data, "", 200), &out); err != nil || !out.Applied {
+			t.Fatal(err, out)
+		}
+		var img WorkflowImage
+		if err := db.First(&img, "plugin_id=?", pluginID).Error; err != nil || !bytes.Equal(img.Content, []byte{0, 1, 2, 255}) {
+			t.Fatal("missing image", err)
+		}
+		var config AIConfig
+		if err := db.First(&config, "id=?", cfgID).Error; err != nil || config.APIKey != "" {
+			t.Fatal("included secret in public backup", err)
+		}
+	})
 	t.Run("queued snapshots promote once and respect uncertain devices", func(t *testing.T) {
 		tx := db.Begin()
 		defer tx.Rollback()

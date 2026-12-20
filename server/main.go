@@ -289,6 +289,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/settings/retention", s.retention)
 	admin.PUT("/settings/retention", s.retention)
 	admin.POST("/settings/retention/preview", s.retention)
+	admin.GET("/backup/project", s.exportProject)
+	admin.POST("/backup/project", s.restoreProject)
 	admin.GET("/backup/export", s.exportConfigBackup)
 	admin.POST("/backup/import", s.importConfigBackup)
 	admin.GET("/alerts/offline", s.getOfflineAlert)
