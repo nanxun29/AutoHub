@@ -89,8 +89,9 @@ type Version struct {
 }
 
 type Configuration struct {
-	Count int               `json:"count"`
-	Vars  map[string]string `json:"vars,omitempty"`
+	Rows  []map[string]string `json:"rows,omitempty"`
+	Count int                 `json:"count"`
+	Vars  map[string]string   `json:"vars,omitempty"`
 }
 
 type Task struct {

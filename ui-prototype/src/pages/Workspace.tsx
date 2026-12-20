@@ -1,3 +1,4 @@
+import {parseTaskRows} from './taskRows';
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
@@ -194,12 +195,16 @@ function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device:
     }
     return Object.keys(out).length ? out : undefined;
   };
-  return <ProForm<{ name: string; action: string; count: number; varsText?: string }> initialValues={{ name: task?.name, action: task ? `${task.pluginId}:${task.actionId}` : undefined, count: task?.configuration.count ?? 1, varsText: formatVars(task?.configuration.vars) }}
-    onFinish={async ({ name, action, count, varsText }) => { const [pluginId, actionId] = action.split(':'); await save({ id: task?.id ?? '', position: task?.position ?? 0, deviceId: device.id, name, pluginId, actionId, configuration: { count, vars: parseVars(varsText) } }); }}
+  return <ProForm<{ name: string; action: string; count: number; rowsText?:string; varsText?: string }> initialValues={{ name: task?.name, action: task ? `${task.pluginId}:${task.actionId}` : undefined, count: task?.configuration.count ?? 1, rowsText:task?.configuration.rows?.map(row=>JSON.stringify(row)).join("\n"), varsText: formatVars(task?.configuration.vars) }}
+    onFinish={async ({ name, action, count, varsText, rowsText }) => { const [pluginId, actionId] = action.split(':'); await save({ id: task?.id ?? '', position: task?.position ?? 0, deviceId: device.id, name, pluginId, actionId, configuration: { count, rows:parseTaskRows(rowsText), vars: parseVars(varsText) } }); }}
     submitter={{ resetButtonProps: false, searchConfig: { submitText: '保存任务' } }}>
     <ProFormText name="name" label="任务名称" rules={[{ required: true, whitespace: true }]} />
     <ProFormSelect name="action" label="已发布的插件任务" extra="保存时自动安装所需版本，设备确认后才会创建任务。" options={options} rules={[{ required: true }]} />
-    <ProFormDigit name="count" label="执行次数" min={1} max={5} rules={[{ required: true, type: 'integer', min: 1, max: 5 }]} />
+    <ProFormDigit name="count" label="每组参数执行次数" min={1} max={5} rules={[{ required: true, type: 'integer', min: 1, max: 5 }]} />
+    <ProFormTextArea name="rowsText" label="分行执行（可选）"
+      placeholder={'{"city":"杭州"}\n{"city":"上海"}'}
+      extra="每行填写一个 JSON 对象，值用双引号包裹。按行依次执行，覆盖同名初始变量。最多 50 行，调试限一行。"
+      rules={[{validator:async(_:unknown,text?:string)=>{parseTaskRows(text);}}]}/>
     <ProFormTextArea name="varsText" label="初始流程变量（可选，每行 key=value）" placeholder={'account=13800001111\nkeyword=每日签到'} />
   </ProForm>;
 }
@@ -253,7 +258,7 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
     )}
     <Progress percent={run.progress} status={run.status === 'failed' ? 'exception' : undefined} />
     {pending && <DebugControls id={run.id} />}
-    <RunInterventionNotice device={run.deviceId} runId={run.id} />
+    {pending && <RunInterventionNotice device={run.deviceId} runId={run.id} open={showPreview} />}
     <Space wrap>
       {device && <Button onClick={showPreview}>实机画面</Button>}
       {!active(run) && <Button type="primary" onClick={onRerun}>一键重跑</Button>}

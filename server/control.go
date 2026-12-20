@@ -270,6 +270,9 @@ func deviceItem(tx *gorm.DB, device Device, task Task) (Item, error) {
 	if err := json.Unmarshal(task.Configuration, &configuration); err != nil {
 		return Item{}, err
 	}
+	if err := validateTaskRows(configuration); err != nil {
+		return Item{}, err
+	}
 	for _, action := range manifest.Tasks {
 		if action.ID == task.ActionID {
 			return Item{task.ID, task.Name, task.PluginID, version, action.ID, action.Entry, configuration}, nil
@@ -409,12 +412,21 @@ func (s *server) startRun(c *gin.Context) {
 				}
 				checked[key] = true
 			}
-			items = append(items, item)
+			items, err = appendTaskRows(items, item, request.Debug)
+			if err != nil {
+				return err
+			}
+			if len(items) > 50 {
+				return badRequest("展开数据后一次最多运行 50 个任务")
+			}
 		}
 		if request.Node != "" {
 			items[0].Configuration.Count = 1
 		}
 		run.Items = encoded(items)
+		if len(run.Items) > 1024*1024 {
+			return badRequest("运行参数展开后超过 1 MiB，请分批执行")
+		}
 		if err := enqueueRun(tx, &run, request.Enqueue && !request.Debug); err != nil {
 			return err
 		}
