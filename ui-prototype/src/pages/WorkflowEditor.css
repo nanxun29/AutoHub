@@ -255,6 +255,9 @@
   stroke-width: 2;
 }
 .workflow-canvas :is(.workflow-edge-next, .workflow-edge-error).selected .react-flow__edge-path { stroke-width: 3.5; }
+.workflow-editor .react-flow__edge-interaction { vector-effect: non-scaling-stroke; }
+.workflow-link-tools { display: flex; align-items: center; gap: 4px; }
+.workflow-link-tools .ant-select { width: 148px; min-width: 0; }
 .workflow-link-grip { fill: var(--workflow-surface); stroke: var(--workflow-edge); stroke-width: 2.5; }
 .workflow-link-hit { fill: transparent; pointer-events: all; cursor: grab; touch-action: none; }
 
@@ -306,7 +309,9 @@
   gap: 3px;
 }
 .workflow-palette .ant-btn { justify-content: flex-start; padding-inline: 7px; cursor: grab; }
-.workflow-palette .ant-btn:active { cursor: grabbing; }
+.workflow-palette .ant-btn[draggable="true"]:active { cursor: grabbing; }
+.workflow-drop-modal .workflow-palette { max-height: min(40dvh, 350px); }
+.workflow-palette .ant-btn[draggable="false"] { cursor: pointer; }
 .workflow-palette .anticon { color: #1677ff; font-size: 16px; }
 .workflow-app-list { max-height: 49vh; overflow: auto; overscroll-behavior: contain; }
 .workflow-app-list .ant-btn { height: auto; justify-content: flex-start; text-align: start; padding: 8px; gap: 12px; }

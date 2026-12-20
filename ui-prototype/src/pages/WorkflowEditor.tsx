@@ -185,6 +185,56 @@ const palette: { group: string; items: Preset[] }[] = [
     { label: '循环', loop: { mode: 'count', limit: 3 } }] },
 ];
 
+function NodeLibrary({locked, choose, drag}: {
+  locked: boolean;
+  choose: (item: Preset) => void;
+  drag?: (item?: Preset) => void;
+}) {
+  const [category,setCategory] = useState('全部');
+  const [query,setQuery] = useState('');
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const groups = palette.filter(({group}) => category === '全部' || category === group)
+    .map(({group,items}) => ({group, items: items.filter(item => {
+      if (!drag && listener(item)) return false;
+      const keywords = [group, item.label, item.recognition, item.action,
+        item.recognition && recognitionLabels[item.recognition],
+        item.action && actionLabels[item.action],
+        item.recognition === 'AndroidWidget' && '控件识别',
+        item.recognition === 'TemplateMatch' && '图片匹配 模板 PNG',
+        item.recognition === 'OCR' && '文字识别 识字',
+        item.policy && '流程控制', item.action === 'StopTask' && '结束']
+        .filter(Boolean).join(' ').toLowerCase();
+      return terms.every(term => keywords.includes(term));
+    })})).filter(({items}) => items.length);
+  const only = groups.length === 1 && groups[0].items.length === 1 ? groups[0].items[0] : undefined;
+  return <Flex vertical gap="small">
+    <Input prefix={<SearchOutlined />} allowClear aria-label="搜索节点库" placeholder="搜索节点或类型"
+      value={query} onChange={e => setQuery(e.target.value)}
+      onPressEnter={e => {
+        if (only && !locked && !e.nativeEvent.isComposing) { e.preventDefault(); choose(only); }
+      }} />
+    <Flex wrap gap={4} role="group" aria-label="节点分类">
+      {['全部', ...palette.map(({group}) => group)].map(name =>
+        <Button key={name} size="small" aria-label={name} aria-pressed={category === name}
+          type={category === name ? 'primary' : 'text'} onClick={() => setCategory(name)}>{name}</Button>)}
+    </Flex>
+    <div className="workflow-palette" key={category + ':' + query}>
+      {!groups.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的节点">
+        <Button type="link" onClick={()=>{setQuery('');setCategory('全部');}}>清除筛选</Button>
+      </Empty>}
+      {groups.map(({group, items}) => <section key={group}>
+        <Typography.Text type="secondary">{group}</Typography.Text>
+        <div>{items.map(item => {
+          const Icon = presetIcon(item);
+          return <Button type="text" key={item.label} disabled={locked} icon={<Icon />} title={item.label}
+            draggable={!!drag && !locked} onDragStart={e => { drag?.(item); e.dataTransfer.setData('text/plain', item.label); }}
+            onDragEnd={() => drag?.()} onClick={() => choose(item)}>{item.label}</Button>;
+        })}</div>
+      </section>)}
+    </div>
+  </Flex>;
+}
+
 function presetIcon(item: Partial<Step>) {
   if (item.policy) return listener(item) ? EyeOutlined : BranchesOutlined;
   if (item.loop) return ReloadOutlined;
@@ -943,7 +993,6 @@ function clampWidth(width: number) {
 export default function WorkflowEditor({ id, devices, tasks: installedTasks = [] }: { id: string; devices: Device[]; tasks?: Task[] }) {
   const [appDevice, setAppDevice] = useState<string>();
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteQuery, setPaletteQuery] = useState('');
   const nodeDrag = useRef<Partial<Step> | undefined>(undefined);
   const [viewDevice, setViewDevice] = useState<Device>();
   const [debugStage, setDebugStage] = useState('');
@@ -1553,12 +1602,15 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     else {
       const order = nextNodes(step);
       const index = previousInput !== 'return' && previousTarget ? order.indexOf(previousTarget) : -1;
-      if (targetHandle !== 'return' && order.includes(target) && order[index] !== target) return;
+      if (targetHandle !== 'return' && order.includes(target) && order[index] !== target) {
+        void message.info('下一步已包含这个节点');
+        return;
+      }
       if (index >= 0) {
         if (targetHandle === 'return') order.splice(index, 1);
         else order[index] = target;
       } else if (targetHandle !== 'return') order.push(target);
-      patch = { ...assignNext(order), returnTo: targetHandle === 'return' ? target : previousInput === 'return' ? undefined : step.returnTo };
+      patch = { ...assignNext(order), ...(previousInput === 'return' && targetHandle !== 'return' ? {breakLoop:undefined} : {}), returnTo: targetHandle === 'return' ? target : previousInput === 'return' ? undefined : step.returnTo };
     }
     return patch;
   }
@@ -1615,7 +1667,6 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   function addStep(loop = false, at?: CanvasNode['position'], copy?: Step, preset?: Partial<Step>, link?: typeof dropLink) {
     if (!draft || locked) return;
     setPaletteOpen(false);
-    setPaletteQuery('');
     const stepId = `step_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
     const viewport = flow.current?.getViewport() ?? { x: 0, y: 0, zoom: 1 };
     const inset = focus ? 24 : tab && window.innerWidth >= 900 ? 390 : 84;
@@ -1769,6 +1820,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
 
   const step = activeNodes.find(({ id }) => id === selected);
   const edge = edges.find(item => item.id === selectedEdge);
+  const edgeChoices = useMemo(() => {
+    if (!edge) return [];
+    // Exclude all ancestors in a single traversal, including branch and loop-body edges.
+    const parents = new Map<string,string[]>();
+    const excluded = new Set<string>();
+    for (const link of edges) {
+      if (link.targetHandle === 'return') continue;
+      if (link.source === edge.source && link.sourceHandle === edge.sourceHandle) excluded.add(link.target);
+      const list = parents.get(link.target) ?? [];
+      list.push(link.source);
+      parents.set(link.target,list);
+    }
+    const stack = [edge.source];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (excluded.has(id)) continue;
+      excluded.add(id);
+      stack.push(...(parents.get(id) ?? []));
+    }
+    return activeNodes.filter(node => !listener(node) && !excluded.has(node.id))
+      .map(node => ({value:node.id,label:nodeName(node)+' · '+node.id}));
+  },[activeNodes,edge,edges]);
   type Visit = { scope: string | null; node: string };
   const [visits, setVisits] = useState({ entries: [] as Visit[], index: -1 });
   const currentNode = step?.id;
@@ -2158,11 +2231,6 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   </Flex>;
 
   const showNode = mode === 'canvas' && !focus && !!step;
-  const term = paletteQuery.trim().toLowerCase();
-  const groups = palette.map(({ group, items }) => ({ group, items: items.filter(item =>
-    [item.label, item.recognition, item.action, group, item.recognition === 'AndroidWidget' ? '控件识别' : '',
-      item.policy ? '流程控制' : '', item.recognition === 'TemplateMatch' ? '图片匹配' : '', item.action === 'StopTask' ? '结束' : '']
-      .some(text => text?.toLowerCase().includes(term))) })).filter(group => group.items.length);
   const moving = boxes.find(b => dragPositions.has(b.id));
   const fixed = boxes.filter(b => !dragPositions.has(b.id));
   const guideX = moving && fixed.some(b => Math.abs(b.x-moving.x)<2);
@@ -2387,23 +2455,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         </Tooltip>)}
         <hr />
         <Popover trigger="click" placement="right" title="节点库" open={paletteOpen}
-          onOpenChange={open => { setPaletteOpen(open); if (!open) setPaletteQuery(''); }}
-          content={<Flex vertical gap="small" style={{ width: 'min(325px, 72vw)' }}>
-            <Input prefix={<SearchOutlined />} allowClear placeholder="搜索节点或类型" value={paletteQuery} onChange={e => setPaletteQuery(e.target.value)} />
-            <div className="workflow-palette">
-              {!groups.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的节点" />}
-              {groups.map(({ group, items }) => <section key={group}>
-                <Typography.Text type="secondary">{group}</Typography.Text>
-                <div>{items.map(item => {
-                  const Icon = presetIcon(item);
-                  return <Button type="text" key={item.label} disabled={locked} icon={<Icon />} title={item.label}
-                    draggable={!locked} onDragStart={e => { nodeDrag.current = item; e.dataTransfer.setData('text/plain', item.label); }}
-                    onDragEnd={() => { nodeDrag.current = undefined; }}
-                    onClick={() => addStep(false, undefined, undefined, item)}>{item.label}</Button>;
-                })}</div>
-              </section>)}
-            </div>
-          </Flex>}><Button type="text" aria-label="节点库" icon={<AppstoreOutlined />} disabled={locked} /></Popover>
+          destroyOnHidden onOpenChange={setPaletteOpen}
+          content={<div style={{width:'min(325px, 72vw)'}}>
+            <NodeLibrary locked={locked} drag={item => {nodeDrag.current = item;}}
+              choose={item => addStep(false, undefined, undefined, item)} />
+          </div>}><Button type="text" aria-label="节点库" icon={<AppstoreOutlined />} disabled={locked} /></Popover>
         <Tooltip title="添加节点 (N)" placement="right"><Button type="text" icon={<PlusOutlined />} aria-label="添加节点" disabled={locked} onClick={() => addStep()} /></Tooltip>
         <Tooltip title="添加循环" placement="right"><Button type="text" icon={<ReloadOutlined />} aria-label="添加循环" disabled={locked} onClick={() => addStep(true)} /></Tooltip>
         <hr />
@@ -2444,7 +2500,12 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         <Button size="small" type="text" disabled={locked || group.length<3} onClick={() => align('y',true)}>垂直分布</Button>
         <Button size="small" type="primary" ghost icon={<ApartmentOutlined />} disabled={locked} onClick={extractSelectionToSubflow}>抽离为子流程</Button>
       </Space>}
-      {showTools && group.length < 2 && edge && <div className="workflow-floating workflow-edge-actions">
+      {showTools && group.length < 2 && edge && <div className="workflow-floating workflow-edge-actions workflow-link-tools">
+        <Select size="small" aria-label="改接到节点" placeholder="改接到节点" value={null} disabled={locked}
+          showSearch optionFilterProp="label" options={edgeChoices} notFoundContent="没有可连接的节点"
+          popupMatchSelectWidth={false} styles={{popup:{root:{maxWidth:'80vw'}}}}
+          onChange={(target:string) => updateLink({source:edge.source,sourceHandle:edge.sourceHandle ?? null,
+            target,targetHandle:null},edge.target,edge.targetHandle ?? undefined)} />
         <Button danger type="text" size="small" disabled={locked} onClick={() => disconnect(edge)}>断开连线</Button>
       </div>}
         <Dropdown trigger={['contextMenu']} disabled={locked} menu={{ items: menu, onClick: ({ key }) => command(key, menuPoint) }}>
@@ -2533,12 +2594,15 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           </ReactFlow>
         </div>
         </Dropdown>
-      <Modal title="在连线末端创建节点" open={!!dropLink} footer={null} onCancel={()=>setDropLink(undefined)}>
+      <Modal destroyOnHidden className="workflow-drop-modal" title="在连线末端创建节点" open={!!dropLink} footer={null} onCancel={()=>setDropLink(undefined)}>
         <Space wrap>
           <Button type="primary" disabled={locked} onClick={()=>dropLink && addStep(false,dropLink.position,undefined,undefined,dropLink)}>创建普通节点</Button>
           <Button disabled={locked} onClick={()=>dropLink && addStep(true,dropLink.position,undefined,undefined,dropLink)}>创建循环节点</Button>
           <Button onClick={()=>setDropLink(undefined)}>取消</Button>
         </Space>
+        <div style={{marginTop:12}}>
+          <NodeLibrary locked={locked} choose={item => dropLink && addStep(false,dropLink.position,undefined,item,dropLink)} />
+        </div>
       </Modal>
       {showNode && step && <Card key={step.id} size="small" id="workflow-node-panel" title={step.loop ? '循环属性' : '节点属性'}
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => setSelected(undefined)} />}

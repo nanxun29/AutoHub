@@ -114,6 +114,46 @@ const { chromium } = require("playwright-core"),
     const port = start.locator('[data-handleid="onError"]');
     await port.waitFor();
     await p.waitForTimeout(500);
+    const branch = p.locator('.react-flow__edge[aria-label="判断 · Case 1"]');
+    const originalId = await branch.getAttribute("data-id");
+    const mid = await branch
+      .locator(".react-flow__edge-interaction")
+      .evaluate((path) => {
+        if (getComputedStyle(path).vectorEffect !== "non-scaling-stroke")
+          throw Error("hit area scales");
+        const point = path
+          .getPointAtLength(path.getTotalLength() / 2)
+          .matrixTransform(path.getScreenCTM());
+        return { x: point.x, y: point.y };
+      });
+    await p.mouse.click(mid.x, mid.y);
+    const rewire = p.getByRole("combobox", { name: "改接到节点" });
+    await rewire.click();
+    await rewire.fill("End");
+    await p
+      .locator(".ant-select-item-option-content")
+      .filter({ hasText: "结束 · End" })
+      .first()
+      .click();
+    await p.waitForFunction(
+      (id) =>
+        document
+          .querySelector('.react-flow__edge[aria-label="判断 · Case 1"]')
+          ?.getAttribute("data-id")
+          ?.includes("End"),
+      originalId,
+    );
+    await p.keyboard.press("Escape");
+    await p.locator(".workflow-canvas").focus();
+    await p.keyboard.press("Control+z");
+    await p.waitForFunction(
+      (id) =>
+        document
+          .querySelector('.react-flow__edge[aria-label="判断 · Case 1"]')
+          ?.getAttribute("data-id") === id,
+      originalId,
+    );
+    console.log("rewire and undo");
     const originalEdges = await p.locator(".react-flow__edge").count();
     const blank = await p.locator(".react-flow__pane").evaluate((el) => {
       const rect = el.getBoundingClientRect();
@@ -140,11 +180,21 @@ const { chromium } = require("playwright-core"),
     }
     await drop(start.locator('[data-handleid="next"]'));
     await p.getByText(/此出口已有连线/).waitFor();
-    if (await p.locator(".react-flow__edge").count() !== originalEdges) throw Error("occupied port changed");
+    if ((await p.locator(".react-flow__edge").count()) !== originalEdges)
+      throw Error("occupied port changed");
     await drop();
-    await p.getByRole("dialog").getByRole("button",{name:/取.*消/}).click();
-    await p.getByRole("dialog").waitFor({state:"hidden"});
-    if (await p.locator(".react-flow__node").count() !== 3) throw Error("cancel created node");
+    const library = p.getByRole("dialog");
+    const searchNode = library.getByLabel("搜索节点库");
+    await searchNode.fill("全局监听");
+    await library.getByText("没有匹配的节点").waitFor();
+    await library.getByText("清除筛选").click();
+    await p
+      .getByRole("dialog")
+      .getByRole("button", { name: /取.*消/ })
+      .click();
+    await p.getByRole("dialog").waitFor({ state: "hidden" });
+    if ((await p.locator(".react-flow__node").count()) !== 3)
+      throw Error("cancel created node");
     await drop();
     await p.getByRole("button", { name: "创建普通节点" }).click();
     await p.locator(".react-flow__node").nth(3).waitFor();
@@ -154,6 +204,29 @@ const { chromium } = require("playwright-core"),
     if ((await p.locator(".react-flow__edge").count()) !== originalEdges)
       throw Error("orphan link");
     console.log("drop and undo");
+    await p.getByRole("button", { name: "节点库", exact: true }).click();
+    const popup = p
+      .locator(".ant-popover:visible")
+      .filter({ has: p.getByLabel("搜索节点库") });
+    await popup.getByLabel("搜索节点库").fill("全局监听");
+    await popup.getByTitle("全局监听", { exact: true }).waitFor();
+    await p.getByRole("button", { name: "节点库", exact: true }).click();
+    await popup.waitFor({ state: "hidden" });
+    await drop();
+    await library.getByRole("button", { name: "组合", exact: true }).click();
+    await searchNode.fill("OCR 点击");
+    await library.getByTitle("识字并点击", { exact: true }).waitFor();
+    await searchNode.press("Enter");
+    await library.waitFor({ state: "hidden" });
+    await p.locator(".react-flow__edge").nth(originalEdges).waitFor();
+    if (
+      (await p.getByLabel("节点名称", { exact: true }).inputValue()) !==
+      "识字并点击"
+    )
+      throw Error("preset");
+    await p.keyboard.press("Control+z");
+    await p.locator(".react-flow__node").nth(3).waitFor({ state: "detached" });
+    console.log("filtered preset and undo");
     await start.click();
     const fields = p.locator("#workflow-node-panel");
     async function group(action) {

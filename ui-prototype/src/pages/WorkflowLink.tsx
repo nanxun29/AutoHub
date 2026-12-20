@@ -1,4 +1,4 @@
-import { BaseEdge, getBezierPath, useStoreApi, type Connection, type Edge, type EdgeProps } from '@xyflow/react';
+import { BaseEdge, getBezierPath, useStore, useStoreApi, type Connection, type Edge, type EdgeProps } from '@xyflow/react';
 import { XYHandle } from '@xyflow/system';
 import { useLayoutEffect, useRef, type MouseEvent, type TouchEvent } from 'react';
 
@@ -16,15 +16,16 @@ function WorkflowLink(edge: EdgeProps<CanvasLink>) {
   ) ?? getBezierPath(edge);
 
   // Keep the reconnect grip on the actual curve, even for steep approaches.
+  const zoom = useStore(state => edge.selected ? state.transform[2] : 1);
   const grip = useRef<SVGGElement>(null);
   useLayoutEffect(() => {
     const group = grip.current;
     const line = group?.parentElement?.querySelector<SVGPathElement>('.react-flow__edge-path');
     if (!group || !line) return;
     const length = line.getTotalLength();
-    const point = line.getPointAtLength(Math.max(length / 2, length - 24));
+    const point = line.getPointAtLength(Math.max(length / 2, length - 24 / zoom));
     group.setAttribute('transform', `translate(${point.x} ${point.y})`);
-  }, [path, edge.selected, edge.data?.editable]);
+  }, [path, edge.selected, edge.data?.editable, zoom]);
 
   function dragTarget(event: MouseEvent<SVGCircleElement> | TouchEvent<SVGCircleElement>) {
     if (('button' in event && event.button !== 0) || !edge.sourceHandleId) return;
@@ -46,6 +47,9 @@ function WorkflowLink(edge: EdgeProps<CanvasLink>) {
       panBy: state.panBy,
       cancelConnection: state.cancelConnection,
       onConnect: edge.data?.reconnect,
+      onConnectEnd: (event, result) => {
+        if (result.toHandle && result.isValid === false) state.onConnectEnd?.(event,result);
+      },
       isValidConnection: state.isValidConnection,
       updateConnection: state.updateConnection,
       getTransform: () => store.getState().transform,
@@ -58,8 +62,8 @@ function WorkflowLink(edge: EdgeProps<CanvasLink>) {
     <BaseEdge id={edge.id} markerEnd={edge.markerEnd} path={path} interactionWidth={edge.interactionWidth} style={{ stroke: 'var(--workflow-edge)' }}
       label={edge.data?.order} labelX={labelX} labelY={labelY} />
     {edge.selected && edge.data?.editable && <g ref={grip}>
-      <circle r={6} className="workflow-link-grip" aria-hidden="true" />
-      <circle r={13} className="workflow-link-hit nopan" aria-label="拖动改接连线"
+      <circle r={6 / zoom} className="workflow-link-grip" aria-hidden="true" />
+      <circle r={15 / zoom} className="workflow-link-hit nopan" aria-label="拖动改接连线"
         onMouseDown={dragTarget} onTouchStart={dragTarget} />
     </g>}
   </>;
