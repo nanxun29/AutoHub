@@ -325,6 +325,52 @@ const { chromium } = require("playwright-core"),
     await p.getByText("恢复默认布局", { exact: true }).click();
     await p.locator("#workflow-node-panel").waitFor({ state: "hidden" });
     console.log("panel reset");
+    const assistant = p.getByRole("button", { name: "AI 助手", exact: true });
+    await assistant.click();
+    const pin = p.getByRole("button", { name: "停靠助手" });
+    await pin.click();
+    const editor = p.locator(".workflow-editor");
+    await p.locator(".workflow-editor[data-docked=true]").waitFor();
+    if ((await editor.boundingBox()).width > 781)
+      throw Error("dock overlaps editor");
+    await p.setViewportSize({ width: 390, height: 844 });
+    await pin.waitFor({ state: "hidden" });
+    await p.locator(".workflow-editor[data-docked=false]").waitFor();
+    if ((await editor.boundingBox()).width !== 390)
+      throw Error("mobile editor width");
+    await p.setViewportSize({ width: 1280, height: 844 });
+    await pin.waitFor();
+    await p.locator(".workflow-editor[data-docked=true]").waitFor();
+    console.log("responsive dock");
+    for (const [body, expected] of [
+      ['event: done\ndata: {"reply":"ok","valid":true}\n\n', "已完成"],
+      ['event: stage\ndata: {"stage":"working"}\n\n', "连接中断"],
+    ]) {
+      let release;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      await p.route(
+        "**/ai-assist",
+        async (route) => {
+          await gate;
+          await route.fulfill({ contentType: "text/event-stream", body });
+        },
+        { times: 1 },
+      );
+      const input = p.locator(".ai-chat-composer textarea").first();
+      await input.fill("测试助手提醒");
+      const request = p.waitForRequest("**/ai-assist");
+      await p.locator(".ai-chat-composer .ant-btn-primary").last().click();
+      await request;
+      await p.locator(".workflow-assistant .ant-drawer-close").click();
+      await assistant.getByText(/执行中/).waitFor();
+      release();
+      await assistant.getByText(new RegExp(expected)).waitFor();
+      console.log("assistant", expected);
+      await assistant.click();
+      await pin.waitFor();
+    }
     if (errors.length) throw errors[0];
   } finally {
     await b.close();

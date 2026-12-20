@@ -1,4 +1,5 @@
 import {
+  PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
   ArrowDownOutlined,
   BugOutlined,
@@ -588,7 +589,7 @@ async function originalPng(file: File) {
 
 export default function AIAssistModal({
   revision, onResources,
-  open,
+  open, docked, onDock, onBackground,
   pluginId,
   saved = true,
   graph,
@@ -599,6 +600,9 @@ export default function AIAssistModal({
   onApply,
 }: {
   open: boolean;
+  docked: boolean;
+  onDock?: () => void;
+  onBackground: (notice:string)=>void;
   pluginId: string;
   saved?: boolean;
   revision: number;
@@ -647,6 +651,19 @@ export default function AIAssistModal({
   const [visibleCount, setVisibleCount] = useState(30);
   const [taskNotice, setTaskNotice] = useState('');
   const busyTask = taskActive(snapshot?.Status);
+  const [outcome,setOutcome] = useState('');
+  const monitoring = open || busyTask;
+  const wasBusy = useRef(false);
+  useEffect(()=>{
+    const active = loading || busyTask;
+    if (!open && active) onBackground('执行中');
+    if (!open && !active && wasBusy.current) {
+      const label = snapshot?.Status ? taskLabels[snapshot.Status] : outcome;
+      onBackground(label || '');
+      if (label && label !== '已取消') void message.info('AI 助手 · '+label);
+    }
+    wasBusy.current=active;
+  },[open,loading,busyTask,snapshot?.Status,outcome,onBackground,message]);
   useEffect(() => {
     setSnapshot(undefined); setReviews([]); setTasks([]); setTaskRows([]); setSelectedTask('');
     setGlobalSearch(false); setProgress(undefined); setRetries(0); setTaskNotice('');
@@ -656,7 +673,7 @@ export default function AIAssistModal({
   }, [taskKey]);
 
   useEffect(() => {
-    if (!saved || !open || loading) return;
+    if (!saved || !monitoring || loading) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
@@ -694,6 +711,8 @@ export default function AIAssistModal({
         if (disposed) return;
         if ((err as {status?: number}).status === 404) {
           sessionStorage.removeItem(taskKey);
+          setOutcome('任务已过期');
+          setSnapshot(undefined);
           setTaskNotice('任务已过期或未创建，可从历史列表重新选择。');
           return;
         }
@@ -703,7 +722,7 @@ export default function AIAssistModal({
     };
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [saved, open, loading, taskKey, taskURL, selectedTask]);
+  }, [saved, monitoring, loading, taskKey, taskURL, selectedTask]);
   const forgetTask = () => {
     sessionStorage.removeItem(taskKey);
     activeTask.current = '';
@@ -1015,6 +1034,7 @@ export default function AIAssistModal({
     setSnapshot(undefined);
     setTasks([]);
     setLoading(true);
+    setOutcome('');
     setStreamingId(assistantId);
     setStreamingStage('');
     setError('');
@@ -1053,6 +1073,7 @@ export default function AIAssistModal({
     };
     const applyFinalResult = (res: AssistResponse) => {
       finished = true;
+      setOutcome(res.question ? '等待输入' : res.workflow && !res.valid ? '待修正' : '已完成');
       if (activeTask.current === taskId) forgetTask();
       const replyText = (res.reply || res.summary || '已收到你的消息。').trim();
       const proposal: ChatProposal | undefined = res.workflow
@@ -1330,6 +1351,8 @@ export default function AIAssistModal({
       };
 
       if (!finished) {
+        setOutcome('连接中断');
+        setError('连接已中断，未收到最终结果。请查看任务进度。');
         if (!receivedAnyData) {
           setMessages((prev) => prev.filter((m) => m.id !== assistantId));
         } else {
@@ -1351,6 +1374,7 @@ export default function AIAssistModal({
           }),
         );
       };
+      setOutcome((err as Error).name === 'AbortError' ? '已取消' : '执行失败');
       if ((err as Error).name === 'AbortError') {
         if (!receivedAnyData) {
           setMessages((prev) => prev.filter((m) => m.id !== assistantId));
@@ -1699,7 +1723,8 @@ export default function AIAssistModal({
     <Drawer
       open={open}
       placement="right"
-      size={500}
+      size="min(500px, 100vw)"
+      rootClassName="workflow-assistant"
       mask={false}
       onClose={onClose}
       title={
@@ -1710,12 +1735,16 @@ export default function AIAssistModal({
       }
       extra={
         <Space size={6}>
+          {onDock && <Tooltip title={docked ? '切换为浮层' : '停靠到画布右侧'}>
+            <Button size="small" type="text" aria-label="停靠助手" aria-pressed={docked}
+              icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
+          </Tooltip>}
           {configs.length > 0 && (
             <Select
               allowClear
               size="small"
               placeholder="默认模型"
-              style={{ width: 150 }}
+              style={{ width: 'min(150px, 30vw)' }}
               value={configId}
               onChange={setConfigId}
               options={configs.map((c) => ({ value: c.id, label: `${c.name} (${c.model})` }))}

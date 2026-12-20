@@ -9,6 +9,13 @@
   --workflow-node-vision: #693da8;
 }
 
+.workflow-editor[data-docked="true"] { right: 500px; }
+.workflow-editor[data-docked="true"] .workflow-header {
+  flex-wrap: wrap;
+  height: auto;
+  padding-block: 6px;
+}
+.workflow-editor[data-docked="true"] .workflow-header > .ant-space { flex-wrap: wrap; }
 .workflow-editor[data-theme="dark"] {
   --workflow-node-app: #80b9ff;
   --workflow-node-input: #6ad5bd;

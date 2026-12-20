@@ -16,7 +16,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import {canvasKey,readMemory,saveMemory} from './canvasMemory';
 import OCRPreviewPanel from "./OCRPreviewPanel";
-import { Alert, App, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
+import { Alert, App, Grid, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
 import DevicePreview from './DevicePreview';
@@ -1040,6 +1040,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [mode, setMode] = useState<'canvas' | 'json'>('canvas');
   const [jsonOpened, setJSONOpened] = useState(false);
   const [aiAssistOpen, setAiAssistOpen] = useState(false);
+  const [assistantNotice,setAssistantNotice] = useState('');
+  const [pinned,setPinned] = useState(()=>{
+    try { return localStorage.getItem('autohub.workflow.assistantPinned') === 'yes'; } catch { return false; }
+  });
+  const wide = !!Grid.useBreakpoint().xl;
+  const docked = wide && pinned && aiAssistOpen;
+  useEffect(()=>{setAssistantNotice('');},[id]);
+  useEffect(()=>{if (aiAssistOpen) setAssistantNotice('');},[aiAssistOpen]);
   const [selectedEdge, setSelectedEdge] = useState<string>();
   const [group, setGroup] = useState<string[]>([]);
   const [snap, setSnap] = useState(false);
@@ -1109,12 +1117,12 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   useEffect(()=>{
     if (!tab || !selected) return;
     const reconcile = () => {
-      if (window.innerWidth < Math.max(900,toolWidth+panelWidth+150)) setTab(undefined);
+      if ((canvas.current?.clientWidth ?? window.innerWidth) < Math.max(900,toolWidth+panelWidth+150)) setTab(undefined);
     };
     reconcile();
     window.addEventListener('resize',reconcile);
     return () => window.removeEventListener('resize',reconcile);
-  },[tab,selected,toolWidth,panelWidth]);
+  },[tab,selected,toolWidth,panelWidth,docked]);
   const activeNodes = useMemo(
     () => (activeSubflow ? activeSubflow.nodes : (draft?.nodes ?? [])),
     [activeSubflow, draft?.nodes],
@@ -2246,7 +2254,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const guideX = moving && fixed.some(b => Math.abs(b.x-moving.x)<2);
   const guideY = moving && fixed.some(b => Math.abs(b.y-moving.y)<2);
   const showTools = mode === 'canvas' && !focus;
-  return <Flex vertical className="workflow-editor"
+  return <Flex vertical className="workflow-editor" data-docked={docked}
     data-theme={token.colorBgBase === '#000' ? 'dark' : 'light'}
     style={{
       '--workflow-tool-width': `${toolWidth}px`, '--workflow-width': `${panelWidth}px`, '--workflow-text': token.colorText,
@@ -2353,7 +2361,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             })}>加载更早版本</Button>}
           </Flex>
         </Modal>
-        <Button icon={<RobotOutlined />} onClick={() => setAiAssistOpen(true)}>AI 助手</Button>
+        <Button icon={<RobotOutlined />} aria-label="AI 助手" aria-expanded={aiAssistOpen}
+          onClick={() => setAiAssistOpen(!aiAssistOpen)}>AI 助手{!aiAssistOpen && assistantNotice && <span role="status"> · {assistantNotice}</span>}</Button>
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
         <Dropdown trigger={['click']} menu={{ items: [
           { key: 'simulate', label: '模拟执行', onClick: () => setAnalysisOpen(true) },
@@ -2703,6 +2712,12 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     </footer>}
     <AIAssistModal
       open={aiAssistOpen}
+      docked={docked}
+      onDock={wide ? () => {
+        setPinned(!pinned);
+        try { localStorage.setItem('autohub.workflow.assistantPinned', pinned?'no':'yes'); } catch {}
+      } : undefined}
+      onBackground={setAssistantNotice}
       pluginId={manifest.id}
       saved={draft.revision > 0}
       revision={draft.revision}
