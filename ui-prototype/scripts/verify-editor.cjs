@@ -52,7 +52,7 @@ const { chromium } = require("playwright-core"),
         tasks: [{ id: "main", name: "测试", entry: "Route" }],
       },
       defaults: { timeout: 9000 },
-      taskDefaults: { main: { timeout: 4500 } },
+      taskDefaults: { main: { timeout: 4500, attempts: 4, intervalMs: 550 } },
       revision: 1,
       images: [],
       models: [],
@@ -97,10 +97,7 @@ const { chromium } = require("playwright-core"),
         },
       ],
     };
-    let writes = 0;
-    p.on("request", (r) => {
-      if (r.method() === "PUT") writes++;
-    });
+
     const errors = [];
     p.on("pageerror", (e) => errors.push(e));
     p.setDefaultTimeout(10000);
@@ -114,6 +111,49 @@ const { chromium } = require("playwright-core"),
     console.log("map persisted");
     await map.click();
     const start = p.locator(".react-flow__node[data-id=Start]");
+    const port = start.locator('[data-handleid="onError"]');
+    await port.waitFor();
+    await p.waitForTimeout(500);
+    const originalEdges = await p.locator(".react-flow__edge").count();
+    const blank = await p.locator(".react-flow__pane").evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      for (
+        let x = rect.left + rect.width * 0.48;
+        x < rect.right - 200;
+        x += 40
+      ) {
+        for (
+          let y = rect.top + rect.height * 0.6;
+          y < rect.bottom - 130;
+          y += 40
+        )
+          if (document.elementFromPoint(x, y) === el) return { x, y };
+      }
+    });
+    if (!blank) throw Error("no free canvas area");
+    async function drop(handle = port) {
+      const box = await handle.boundingBox();
+      await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(blank.x, blank.y, { steps: 15 });
+      await p.mouse.up();
+    }
+    await drop(start.locator('[data-handleid="next"]'));
+    await p.getByText(/此出口已有连线/).waitFor();
+    if (await p.locator(".react-flow__edge").count() !== originalEdges) throw Error("occupied port changed");
+    await drop();
+    await p.getByRole("dialog").getByRole("button",{name:/取.*消/}).click();
+    await p.getByRole("dialog").waitFor({state:"hidden"});
+    if (await p.locator(".react-flow__node").count() !== 3) throw Error("cancel created node");
+    await drop();
+    await p.getByRole("button", { name: "创建普通节点" }).click();
+    await p.locator(".react-flow__node").nth(3).waitFor();
+    await p.locator(".react-flow__edge").nth(originalEdges).waitFor();
+    await p.keyboard.press("Control+z");
+    await p.locator(".react-flow__node").nth(3).waitFor({ state: "detached" });
+    if ((await p.locator(".react-flow__edge").count()) !== originalEdges)
+      throw Error("orphan link");
+    console.log("drop and undo");
     await start.click();
     const fields = p.locator("#workflow-node-panel");
     async function group(action) {
@@ -148,6 +188,15 @@ const { chromium } = require("playwright-core"),
     await fields.getByText(/继承 4500 毫秒/).waitFor();
     if ((await timeout.inputValue()) !== "") throw Error("reset");
     console.log("conditional task defaults");
+    await fields.getByText("自定义识别策略", { exact: true }).click();
+    await group("折叠全部参数");
+    await findParam("尝试次数");
+    await fields.getByLabel("恢复继承尝试次数").click();
+    await fields.getByText("继承 4 次", { exact: true }).waitFor();
+    await fields.getByLabel("恢复继承识别间隔 (ms)").click();
+    await fields.getByText("继承 550 毫秒", { exact: true }).waitFor();
+    await fields.getByText("恢复默认识别", { exact: true }).click();
+    console.log("policy inheritance");
     await p.getByText(/选中同组节点/).click();
     await p.getByText("批量操作").click();
     await p.getByText("设置后继识别超时", { exact: true }).click();

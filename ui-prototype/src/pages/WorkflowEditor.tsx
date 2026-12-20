@@ -643,12 +643,28 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {(!step.policy || step.policy.mode === 'step') && <Button size="small" onClick={() => update({policy: step.policy ? undefined : policyDefaults('step')})}>
       {step.policy ? '恢复默认识别' : '自定义识别策略'}</Button>}
     {step.policy && <details open={!cases}><summary>识别策略</summary>
-      <Typography.Text type="secondary">次数和超时填 0 表示不限。{listener(step) ? '尝试次数按任务累计。' : '每次进入重新计数。填 1 只识别一次，填 0 持续重试至命中或超时。'}</Typography.Text>
+      <Typography.Text type="secondary">
+        {listener(step) ? '尝试次数按任务累计，填 0 表示不限。' :
+          '每次进入重新计数。尝试次数和识别间隔填 0 时优先继承默认值。未配置默认次数时，0 表示不限次数。'}
+        识别超时和命中上限填 0 表示不限。
+      </Typography.Text>
       {(['attempts','intervalMs','backoffMaxMs','timeoutMs','maxHits','cooldownMs'] as const).map(key => {
         const label = {attempts:'尝试次数',intervalMs:'识别间隔 (ms)',backoffMaxMs:'指数退避上限 (ms，0 关闭)',timeoutMs:'识别超时 (ms)',maxHits:'每任务命中上限',cooldownMs:'命中冷却 (ms)'}[key];
-        return <Flex key={key} justify="space-between" align="center" style={{marginBlock:6}}>{label}
-          <InputNumber aria-label={label} min={0} max={86400000} precision={0} value={step.policy![key] ?? 0}
-            onChange={v => update({policy:{...step.policy!,[key]:v ?? 0}})}/></Flex>;
+        const value = step.policy![key] ?? 0;
+        const configurable = !listener(step) && (key === 'attempts' || key === 'intervalMs');
+        const inherited = key === 'attempts' ? inheritedDefaults?.attempts : inheritedDefaults?.intervalMs;
+        const hint = currentSubflowId ? '调用任务的默认值' : inherited == null ? undefined :
+          inherited + (key === 'attempts' ? ' 次' : ' 毫秒');
+        const change = (v:number|null) => update({policy:{...step.policy!,[key]:v ?? 0}});
+        return <Field key={key} label={label}>
+          <Flex wrap align="center" gap={4}>
+            <InputNumber aria-label={label} min={0} max={86400000} precision={0} value={value} onChange={change}/>
+            {configurable && hint && <>
+              <Typography.Text type="secondary">{value ? '默认 ' : '继承 '}{hint}</Typography.Text>
+              {value !== 0 && <Button type="link" size="small" aria-label={'恢复继承'+label} onClick={()=>change(0)}>恢复继承</Button>}
+            </>}
+          </Flex>
+        </Field>;
       })}
       {!cases && !listener(step) && <Field label="未命中处理"><Select aria-label="未命中处理" value={step.policy.miss}
         options={[{value:'skip',label:'跳过动作，继续下一步'},{value:'branch',label:'走未命中分支'},{value:'stop',label:'停止任务'}]}
@@ -1011,6 +1027,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasLink> | null>(null);
   const fitInitially = useRef(true);
   const dragging = useRef(false);
+  const [dropLink, setDropLink] = useState<{
+    source:string; port:LinkType; position:CanvasNode['position']; scope:string|null;
+  }>();
   const dragSubflow = useRef('');
   function moveSubflow(from:string,to:string){
     if(locked || !from || from===to)return;
@@ -1524,11 +1543,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     return (sourceHandle !== 'body' || !!from.loop) && canLink(nodes, source, target);
   }
 
-  function updateLink(connection: Connection, previousTarget?: string, previousInput?: string) {
-    const { source, target, sourceHandle, targetHandle } = connection;
-    if (!isLinkType(sourceHandle) || !validConnection(connection)) return;
-    const step = activeNodes.find((item) => item.id === source);
-    if (!step) return;
+  function linkPatch(step:Step, sourceHandle:LinkType, target:string, targetHandle?:string|null, previousTarget?:string, previousInput?:string) {
     let patch: Partial<Step>;
     if (sourceHandle.startsWith('case-') && step.policy?.cases) patch = {policy:{...step.policy,cases:step.policy.cases.map((c,i)=>sourceHandle===`case-${i}` ? {...c,target} : c)}};
     else if (sourceHandle === 'body' && step.loop) patch = { loop: { ...step.loop, body: target } };
@@ -1545,6 +1560,16 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       } else if (targetHandle !== 'return') order.push(target);
       patch = { ...assignNext(order), returnTo: targetHandle === 'return' ? target : previousInput === 'return' ? undefined : step.returnTo };
     }
+    return patch;
+  }
+
+  function updateLink(connection: Connection, previousTarget?: string, previousInput?: string) {
+    const { source, target, sourceHandle, targetHandle } = connection;
+    if (!isLinkType(sourceHandle) || !validConnection(connection)) return;
+    const step = activeNodes.find((item) => item.id === source);
+    if (!step) return;
+    const patch = linkPatch(step, sourceHandle, target, targetHandle, previousTarget, previousInput);
+    if (!patch) return;
     if (!updateStep(source, patch)) return;
     setSelectedEdge(linkId(source, sourceHandle, target, targetHandle));
   }
@@ -1587,8 +1612,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     setSelectedEdge(undefined);
   }
 
-  function addStep(loop = false, at?: CanvasNode['position'], copy?: Step, preset?: Partial<Step>) {
-    if (!draft) return;
+  function addStep(loop = false, at?: CanvasNode['position'], copy?: Step, preset?: Partial<Step>, link?: typeof dropLink) {
+    if (!draft || locked) return;
     setPaletteOpen(false);
     setPaletteQuery('');
     const stepId = `step_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
@@ -1612,10 +1637,25 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
     { id: stepId, recognition: 'DirectHit', action: 'DoNothing', ...preset, label,
       ...(loop ? { loop: { mode: 'count' as const, limit: 3 } } : {}), ...position };
+    let linkedNodes: Step[] | undefined;
+    if (link) {
+      setDropLink(undefined);
+      const source = activeNodes.find(n => n.id === link.source);
+      if (!source || activeSubflowId !== link.scope || mode !== 'canvas') return;
+      if (edges.some(edge => edge.source === source.id && edge.sourceHandle === link.port)) {
+        void message.warning('此出口已有连线，原连线已保留');
+        return;
+      }
+      const patch = linkPatch(source, link.port, created.id);
+      if (!patch) return;
+      linkedNodes = activeNodes.map(node => node.id === source.id ? {...node,...patch} : node).concat(created);
+      const conflict = loopConflict(linkedNodes);
+      if (conflict) { void message.warning(conflict); return; }
+    }
     edit((current) => {
       const patched = patchActiveNodes(
         current,
-        (nodes) => [...nodes, created],
+        (nodes) => linkedNodes ?? [...nodes, created],
         activeSubflow ? { viewport: nextViewport, ...(activeSubflow.entry ? {} : { entry: stepId }) } : undefined,
       );
       return activeSubflowId ? patched : { ...patched, viewport: nextViewport };
@@ -2445,9 +2485,29 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               const selection = changes.find((change) => change.type === 'select' && change.selected);
               if (selection?.type === 'select') setSelectedEdge(selection.id);
             }}
-            onConnectEnd={(_, state) => {
-              if (state.isValid === false && state.toHandle) void message.warning(state.toHandle.id === 'return'
-                ? '只能从循环体内的下一步连接到所属循环的本轮结束' : '连接无效，请检查是否自连或形成闭环');
+            onConnectEnd={(event, state) => {
+              const from = state.fromHandle;
+              if (locked || !from) return;
+              if (state.isValid === false && state.toHandle) {
+                const to=state.toHandle;
+                const reason = from.type === to.type ? '请将出口连接到节点左侧的入口' :
+                  from.nodeId === to.nodeId ? '节点不能连接到自身' :
+                  from.id === 'return' || to.id === 'return' ? '只能从循环体内的下一步连接到所属循环的本轮结束' :
+                  '这条连线会形成闭环，请使用循环节点';
+                void message.warning(reason);
+                return;
+              }
+              if (state.toHandle || from.type !== 'source' || !isLinkType(from.id)) return;
+              const point = 'changedTouches' in event ? event.changedTouches[0] : event;
+              if (!point) return;
+              const target = document.elementFromPoint(point.clientX,point.clientY);
+              if (!target?.classList.contains('react-flow__pane') || !canvas.current?.contains(target)) return;
+              if (edges.some(edge => edge.source === from.nodeId && edge.sourceHandle === from.id)) {
+                void message.info('此出口已有连线，拖到目标节点入口可直接连接');
+                return;
+              }
+              const position=flow.current?.screenToFlowPosition({x:point.clientX,y:point.clientY});
+              if (position) setDropLink({source:from.nodeId,port:from.id,position,scope:activeSubflowId});
             }}
             onConnect={(connection) => updateLink(connection)} isValidConnection={validConnection} connectionRadius={26}
             onMoveEnd={(event, viewport) => {
@@ -2473,6 +2533,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           </ReactFlow>
         </div>
         </Dropdown>
+      <Modal title="在连线末端创建节点" open={!!dropLink} footer={null} onCancel={()=>setDropLink(undefined)}>
+        <Space wrap>
+          <Button type="primary" disabled={locked} onClick={()=>dropLink && addStep(false,dropLink.position,undefined,undefined,dropLink)}>创建普通节点</Button>
+          <Button disabled={locked} onClick={()=>dropLink && addStep(true,dropLink.position,undefined,undefined,dropLink)}>创建循环节点</Button>
+          <Button onClick={()=>setDropLink(undefined)}>取消</Button>
+        </Space>
+      </Modal>
       {showNode && step && <Card key={step.id} size="small" id="workflow-node-panel" title={step.loop ? '循环属性' : '节点属性'}
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => setSelected(undefined)} />}
         className="workflow-sidebar workflow-node-sidebar">
