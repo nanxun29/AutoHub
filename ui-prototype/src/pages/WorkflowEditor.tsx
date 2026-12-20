@@ -1971,7 +1971,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       <Space size="small">
         {analysisOpen && <FlowAnalysisPanel nodes={activeNodes}
           entries={activeSubflow?[activeSubflow.entry]:manifest.tasks.map(t=>t.entry)}
-          close={()=>setAnalysisOpen(false)} locate={id=>focusNode(id,activeSubflowId)} />}
+          subflows={subflows} root={activeSubflowId??''} close={()=>setAnalysisOpen(false)} locate={(id,scope)=>focusNode(id,scope||null)} />}
         <Modal title="草稿历史" open={!!archive} footer={null} onCancel={()=>setArchive(undefined)}>
           <Flex vertical gap={12} style={{maxHeight:'65vh',overflow:'auto'}}>
             {unsaved && <Alert type="warning" title="请先保存当前修改，再恢复历史草稿。" />}

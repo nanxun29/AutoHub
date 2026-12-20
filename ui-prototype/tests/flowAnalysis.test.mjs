@@ -18,3 +18,14 @@ test('diagnostics report unreachable and dangling edges',()=>{
  const findings=inspectFlow([...flow,{id:'orphan',action:'Click',next:'missing'}],['loop']);
  assert.deepEqual(findings.map(x=>x.level),['warning','error']);
 });
+
+test('nested calls return naturally and inherit the nearest exception target',()=>{
+ const call=(id,subflowId,next,onError)=>({id,action:'CallSubflow',subflow:{subflowId},next,onError});
+ const main=[call('start','a','ok','failed'),{id:'ok',action:'StopTask'},{id:'failed',action:'StopTask'}];
+ const children=[{id:'a',name:'A',entry:'start',nodes:[call('start','b')]},{id:'b',name:'B',entry:'start',nodes:[{id:'start',action:'Click'}]}];
+ const run=decisions=>simulateFlow(main,'start',decisions,20,children);
+ assert.deepEqual(run({}).trace.map(t=>t.scope+'/'+t.id),['/start','a/start','b/start','/ok']);
+ assert.equal(run({'b/start':'error'}).trace.at(-1).id,'failed');
+ children[1].nodes=[call('start','a')];
+ assert.match(run({}).reason,/循环调用/);
+});

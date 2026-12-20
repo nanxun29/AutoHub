@@ -36,27 +36,47 @@ export function inspectFlow(nodes: AnalysisNode[], entries: string[]) {
  return findings;
 }
 
-export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Record<string,string>, budget=500) {
- const byId=new Map(nodes.map(n=>[n.id,n]));
+export type SimulationFlow = {id:string; name:string; entry:string; nodes:AnalysisNode[]};
+export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Record<string,string>, budget=500, subflows:SimulationFlow[]=[], root='') {
+ const flows = new Map(subflows.map(f=>[f.id,f]));
+ const index = (list:AnalysisNode[])=>new Map(list.map(n=>[n.id,n]));
+ const maps = new Map(subflows.map(f=>[f.id,index(f.nodes)]));
+ let byId=index(nodes);
+ let scope=root;
+ const stack:{scope:string;byId:typeof byId;next:string;error?:string;rounds:Map<string,number>}[]=[];
+ budget=Math.min(5000,Math.max(1,Math.floor(budget)||500));
  const visits=new Map<string,number>();
- const rounds=new Map<string,number>();
- const trace:{id:string;visit:number;result:string}[]=[];
+ let rounds=new Map<string,number>();
+ const trace:{scope:string;id:string;visit:number;result:string}[]=[];
  let id=entry;
  const stop=(reason:string,complete=false)=>({trace,reason,complete});
  if(!entry)return stop('请选择入口');
- while(id && trace.length<budget){
+ const resume=(failure=false)=>{
+   while(stack.length){
+     const frame=stack.pop()!;
+     scope=frame.scope;byId=frame.byId;rounds=frame.rounds;
+     const target=failure?frame.error:frame.next;
+     if(target)return target;
+   }
+   return '';
+ };
+ while(id || stack.length){
+  if(!id){id=resume();continue;}
+  if(trace.length>=budget)return stop('达到 '+budget+' 步安全上限');
   const node=byId.get(id);
   if(!node)return stop('找不到节点 '+id);
-  const visit=(visits.get(id)??0)+1;
-  visits.set(id,visit);
-  const options=(decisions[id]??'').split(',').map(x=>x.trim());
+  const key=scope && scope!==root ? scope+'/'+id : id;
+  const visit=(visits.get(key)??0)+1;
+  visits.set(key,visit);
+  const options=(decisions[key]??'').split(',').map(x=>x.trim());
   const choice=options[Math.min(visit-1,options.length-1)]||'hit';
-  const mark=(result:string)=>trace.push({id,visit,result});
+  const mark=(result:string)=>trace.push({scope,id,visit,result});
   if(node.disabled){mark('已跳过');id=node.next??'';continue;}
   if(choice==='error'){
     mark('模拟异常');
-    if(!node.onError)return stop('异常未处理');
-    id=node.onError;continue;
+    id=node.onError||resume(true);
+    if(!id)return stop('异常未处理');
+    continue;
   }
   if(node.loop){
     const round=rounds.get(id)??0;
@@ -69,7 +89,7 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
   if(choice==='miss'){
     mark('模拟未命中');
     if(node.policy?.miss==='skip'){id=node.next??node.returnTo??'';continue;}
-    const target=node.policy?.onMiss??node.onError;
+    const target=node.policy?.onMiss||node.onError||resume(true);
     if(!target)return stop('未命中且没有后续分支');
     id=target;continue;
   }
@@ -77,7 +97,17 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
   const branches=node.policy?.cases?.length?node.policy.cases.map(x=>x.target):[node.next,...node.nextBranches??[]];
   const index=choice==='hit'?0:Number(choice)-1;
   if(!Number.isInteger(index)||index<0||index>=branches.length)return stop('无效分支编号 · '+node.id);
-  mark(node.subflow?'假定子流程成功':node.policy?.cases?.length||branches.length>1?'分支 '+(index+1):'模拟成功');
+  if(node.action==='CallSubflow'){
+    const child=flows.get(node.subflow?.subflowId??'');
+    if(!child?.entry)return stop('子流程不存在或未设置入口 · '+node.id);
+    if(scope===child.id||stack.some(f=>f.scope===child.id))return stop('子流程循环调用 · '+child.name);
+    if(stack.length>=5)return stop('子流程超过 5 层');
+    mark('进入 '+child.name);
+    stack.push({scope,byId,next:branches[index]||node.returnTo||'',error:node.onError,rounds});
+    rounds=new Map();scope=child.id;byId=maps.get(scope)!;id=child.entry;
+    continue;
+  }
+  mark(node.policy?.cases?.length||branches.length>1?'分支 '+(index+1):'模拟成功');
   id=branches[index]??node.returnTo??'';
  }
  return id?stop('达到 '+budget+' 步安全上限'):stop('路径结束',true);
