@@ -96,6 +96,16 @@
   border-width: 3px !important;
   border-color: var(--workflow-node-vision) !important;
 }
+.workflow-canvas .react-flow__node.trace-visited {
+  outline: 3px solid var(--workflow-primary);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+.workflow-canvas .react-flow__edge.trace-link .react-flow__edge-path {
+  stroke-width: 4;
+  stroke-dasharray: 8 3;
+}
+.workflow-canvas .trace-dim:not(.selected):not(:hover) { opacity: .48; }
 .workflow-canvas { position: absolute; inset: 0; outline: none; }
 .workflow-canvas .react-flow {
   --xy-connectionline-stroke: var(--workflow-primary);
@@ -125,7 +135,7 @@
 }
 .workflow-rail hr { border: 0; border-top: 1px solid var(--workflow-border); width: 22px; margin: 3px auto; }
 .workflow-rail .ant-btn { flex-shrink: 0; }
-.workflow-edge-actions { left: 50%; transform: translateX(-50%); padding: 4px; }
+.workflow-edge-actions { width: max-content; max-width: calc(100% - 128px); left: 50%; transform: translateX(-50%); padding: 4px; }
 .workflow-zoom { display: flex; padding: 3px; align-items: center; }
 .workflow-zoom .ant-btn:not(.ant-btn-icon-only) { width: 58px; padding-inline: 0; font-variant-numeric: tabular-nums; }
 .workflow-editor .react-flow__minimap { overflow: hidden; }
@@ -265,7 +275,7 @@
   .workflow-header .ant-segmented { margin-right: auto; }
   .workflow-rail { left: 8px; top: 8px; }
   #workflow-plugin-panel, #workflow-node-panel { inset: 8px 8px auto 60px; width: auto; max-height: calc(100% - 16px); }
-  .workflow-editor .react-flow__minimap { display: none; }
+  .workflow-editor .react-flow__minimap, .workflow-editor .workflow-map-toggle { display: none; }
 }
 
 .node-debug { padding-bottom: 10px; }

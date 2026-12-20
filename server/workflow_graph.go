@@ -674,7 +674,13 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			Subflows: graph.Subflows,
 		}
 	}
+	enabledNodes := make([]WorkflowNode, 0, len(expanded.Nodes))
 	for _, node := range expanded.Nodes {
+		if !node.Disabled {
+			enabledNodes = append(enabledNodes, node)
+		}
+	}
+	for _, node := range enabledNodes {
 		if node.Action == "RestoreApp" {
 			if err := write(restoreAppMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -699,7 +705,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	for _, m := range models {
 		needsInstall = needsInstall || m.Kind == "apk"
 	}
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		needsInstall = needsInstall || node.Install != nil
 	}
 	if needsInstall {
@@ -718,7 +724,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {
 		return nil, err
 	}
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		if usesWidgetV2(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetV2(*node.Loop.Condition) {
 			if err := write(widgetV2Marker, []byte(`{"version":2}`)); err != nil {
 				return nil, err
@@ -726,7 +732,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		if usesWidgetRecognition(node) || node.Loop != nil && node.Loop.Condition != nil && usesWidgetRecognition(*node.Loop.Condition) {
 			if err := write(widgetMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -735,7 +741,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		}
 	}
 	needsPolicy := false
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		if node.Policy != nil {
 			needsPolicy = true
 			break
@@ -756,7 +762,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			return nil, err
 		}
 	}
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		if isAppTest(node.Action) {
 			if err := write(appTestMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -764,7 +770,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		if node.Action == "WaitForOperator" || node.Action == "NotifyQR" {
 			if err := write(interactiveMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -772,7 +778,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		if node.Loop != nil && node.Loop.Mode == "screen" {
 			if err := write(loopScreenMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err
@@ -780,7 +786,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
-	for _, node := range expanded.Nodes {
+	for _, node := range enabledNodes {
 		if len(node.Coordinates) != 0 {
 			if err := write(coordinateMarker, []byte(`{"version":1}`)); err != nil {
 				return nil, err

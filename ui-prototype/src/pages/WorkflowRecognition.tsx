@@ -67,8 +67,23 @@ export function usesRecognition(spec: RecognitionSpec, match: (value: Recognitio
   });
 }
 
+const fieldHelp = new Map<string, string>([
+  ['Pipeline 节点标识', '流程连线和任务入口使用这个标识。只想修改画布上的显示文字时，请修改节点名称。'],
+  ['入口节点', '启动这项任务时，设备从这里开始执行。多个任务可以使用不同的入口。'],
+  ['临时禁用（跳过此节点）', '运行时直接进入后继节点，跳过识别和动作。循环和带识别策略的节点无法禁用。'],
+  ['后继识别超时（毫秒）', '当前动作完成后，等待后继节点识别成功的时间。1000 毫秒为 1 秒。留空使用继承值或默认值。'],
+  ['单次任务总时限（秒，0 不限）', '限制整次任务的运行时间，包含循环和重试。单个节点的超时仍然生效。'],
+  ['识别范围（可选，0–100%）', '按屏幕宽高的百分比框定区域。缩小范围可减少其他位置相似内容造成的误匹配。'],
+  ['提取正则（可选，优先取括号捕获组 1）', '例如用 余额：([0-9]+) 匹配“余额：120”，变量中会保存 120。'],
+  ['循环体', '每轮从这里开始执行。将本轮最后一个节点连接到循环的返回位置。'],
+  ['本轮结束', '选择本轮执行的最后一个节点。到达这里后，循环会判断是否需要继续。'],
+  ['SHA256', '填写可信来源提供的 APK 文件摘要，使用 64 位十六进制字符。下载内容与摘要不一致时会停止安装。'],
+  ['Android 应用包名', '填写应用的包名，例如 com.example.app。可从设备的应用列表中核对。'],
+  ['Android 键码', '填写 Android KeyEvent 的数字键码，例如返回键为 4，回车键为 66。'],
+]);
+
 export function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <Form.Item label={label}>{children}</Form.Item>;
+  return <Form.Item label={label} tooltip={fieldHelp.get(label)}>{children}</Form.Item>;
 }
 
 export function VectorInputs({ value, labels, max = 32767, onChange }: {

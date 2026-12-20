@@ -342,7 +342,7 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 	expandNodes = func(nodes []WorkflowNode, pathPrefix, labelPrefix string, depth int) ([]WorkflowNode, error) {
 		out := make([]WorkflowNode, 0, len(nodes))
 		for _, raw := range nodes {
-			if raw.Action != "CallSubflow" {
+			if raw.Action != "CallSubflow" || raw.Disabled {
 				out = append(out, raw)
 				continue
 			}

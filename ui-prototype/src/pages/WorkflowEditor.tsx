@@ -1,4 +1,4 @@
-import { AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   ApiOutlined, BulbOutlined, DownloadOutlined, ClearOutlined, SafetyCertificateOutlined, AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
   CodeOutlined, DeploymentUnitOutlined, DragOutlined, FieldTimeOutlined,
@@ -24,6 +24,7 @@ import { compactRunEvents } from './runLogs';
 import { APIError, api, downloadFile, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
+import {traceForCanvas,type TracePoint} from './flowAnalysis';
 import FlowAnalysisPanel from './FlowAnalysisPanel';
 import { workflowEdgeTypes, type CanvasLink } from './WorkflowLink';
 import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, templatesFor, usesRecognition,
@@ -653,7 +654,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </details>}
 
     {!cases && <>
-    {!step.policy && <Field label="临时禁用（跳过此节点）">
+    {!step.policy && !step.loop && <Field label="临时禁用（跳过此节点）">
       <Switch aria-label="临时禁用" checked={!!step.disabled} onChange={(v) => update({ disabled: v || undefined })} />
     </Field>}
     <details open><summary>识别配置</summary>
@@ -825,7 +826,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
   </Form>;
 }
 
-function ZoomBar() {
+function ZoomBar({mapVisible, toggleMap}: {mapVisible:boolean; toggleMap:()=>void}) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
   return <Panel position="bottom-left" className="workflow-floating workflow-zoom">
@@ -834,6 +835,7 @@ function ZoomBar() {
     <Button type="text" aria-label="放大" icon={<PlusOutlined />} onClick={() => void zoomIn()} />
     <Button type="text" aria-label="适应画布" title="适应画布 (F)" icon={<AimOutlined />}
       onClick={() => void fitView({ maxZoom: 1, padding: 0.18 })} />
+    <Button type="text" className="workflow-map-toggle" aria-label="小地图" title="显示或隐藏小地图" aria-pressed={mapVisible} icon={<AppstoreOutlined />} onClick={toggleMap} />
   </Panel>;
 }
 
@@ -905,6 +907,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [error, setError] = useState('');
   const [errorNodeId, setErrorNodeId] = useState<string>();
   const [validationIssues, setValidationIssues] = useState<{ nodeId?: string; message: string }[]>([]);
+  const [trace,setTrace]=useState<TracePoint[]>([]);
+  const path=useMemo(()=>traceForCanvas(trace,activeSubflowId??''),[trace,activeSubflowId]);
   const [analysisOpen,setAnalysisOpen] = useState(false);
   const [archive,setArchive] = useState<{revision:number;archivedAt:string;version:string;nodes:number;assets:number}[]>();
   const [saveError, setSaveError] = useState('');
@@ -920,6 +924,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [selectedEdge, setSelectedEdge] = useState<string>();
   const [group, setGroup] = useState<string[]>([]);
   const [snap, setSnap] = useState(false);
+  const [mapVisible, setMapVisible] = useState(() => {
+    try { return localStorage.getItem('autohub.workflow.minimap') !== 'off'; } catch { return true; }
+  });
+  function toggleMap() {
+    setMapVisible(!mapVisible);
+    try { localStorage.setItem('autohub.workflow.minimap', mapVisible ? 'off' : 'on'); } catch {}
+  }
   const [focus, setFocus] = useState(false);
   const [toolWidth,setToolWidth]=useState(()=>{
     try{return clampWidth(Number(localStorage.getItem('autohub.workflow.tools'))||300);}catch{return 300;}
@@ -1320,6 +1331,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
 
   function edit(update: (current: Draft) => Draft, includeView = false) {
     if (locked || !draft) return;
+    if (trace.length) setTrace([]);
     undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows, ...(includeView && { viewport: flow.current?.getViewport() }) });
     if (undo.current.length > 60) undo.current.shift();
     redo.current = [];
@@ -1383,6 +1395,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   // Keep obstacle references stable throughout a drag. React Flow updates
   // endpoints on its own. Rebuild obstacle routes once positions commit.
   const routeBoxes = useMemo(() => activeNodes.map(n=>box(n,sizes)),[activeNodes,sizes]);
+  const displayNodes=useMemo(()=>!trace.length?canvasNodes:canvasNodes.map(node=>({
+    ...node,className:path.visits.has(node.id)?'trace-visited':'trace-dim'
+  })),[canvasNodes,path,trace]);
   const edges = useMemo<CanvasLink[]>(() => activeNodes.flatMap((step, index) => {
     const branches = nextNodes(step);
     const make = (port: LinkType, target: string, label: string, targetHandle?: string, order?: number): CanvasLink => {
@@ -1402,6 +1417,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       ...(step.onError ? [make('onError', step.onError, '异常')] : []),
     ];
   }), [activeNodes, locked, selectedEdge, routeBoxes, token.colorError, token.colorPrimary]);
+  const displayEdges=useMemo(()=>!trace.length?edges:edges.map(edge=>({
+    ...edge,className:edge.className+(path.links.get(edge.source)?.has(edge.target)?' trace-link':' trace-dim')
+  })),[edges,path,trace]);
   const moveNodes: OnNodesChange<CanvasNode> = (changes) => {
     // React Flow hides controlled nodes until they have measured dimensions.
     const dimensions = changes.flatMap(c => c.type === 'dimensions' && c.dimensions ? [[c.id, c.dimensions] as const] : []);
@@ -1657,6 +1675,38 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
 
   const step = activeNodes.find(({ id }) => id === selected);
   const edge = edges.find(item => item.id === selectedEdge);
+  type Visit = { scope: string | null; node: string };
+  const [visits, setVisits] = useState({ entries: [] as Visit[], index: -1 });
+  const currentNode = step?.id;
+  useEffect(() => {
+    setVisits({ entries: [], index: -1 });
+  }, [id]);
+  useEffect(() => {
+    if (!currentNode) return;
+    setVisits(previous => {
+      const current = previous.entries[previous.index];
+      if (current?.scope === activeSubflowId && current.node === currentNode) return previous;
+      const entries = previous.entries.slice(0, previous.index + 1).slice(-49);
+      entries.push({ scope: activeSubflowId, node: currentNode });
+      return { entries, index: entries.length - 1 };
+    });
+  }, [id, currentNode, activeSubflowId]);
+  function visitIndex(direction: number) {
+    for (let i = visits.index + direction; i >= 0 && i < visits.entries.length; i += direction) {
+      const {scope, node} = visits.entries[i];
+      const nodes = scope === null ? draft?.nodes : draft?.subflows?.find(sf => sf.id === scope)?.nodes;
+      if (nodes?.some(n => n.id === node)) return i;
+    }
+    return -1;
+  }
+  function navigateTo(index: number) {
+    const target = visits.entries[index];
+    if (!target) return;
+    setVisits({...visits, index});
+    focusNode(target.node, target.scope);
+  }
+  const previousVisit = visitIndex(-1);
+  const nextVisit = visitIndex(1);
 
   // Keep the selected node clear of floating panels without moving the viewport during a drag.
   useEffect(() => {
@@ -1688,6 +1738,49 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     setSelectedEdge(undefined);
     setGroup([]);
     requestAnimationFrame(() => void flow.current?.fitView({ maxZoom: 1, padding: 0.2 }));
+  }
+
+  function updateSelection(patch:Partial<Step>){
+    const ids=new Set(group);
+    if(patch.disabled && activeNodes.some(node=>ids.has(node.id)&&(node.loop||node.policy))){
+      void message.warning('所选节点包含循环或识别策略，取消选中这些节点后再禁用');
+      return;
+    }
+    edit(current=>patchActiveNodes(current,nodes=>nodes.map(node=>ids.has(node.id)?{...node,...patch}:node)));
+  }
+
+  function assignTimeout() {
+    const eligible=activeNodes.filter(n=>group.includes(n.id)&&!n.loop&&!n.policy?.cases&&n.action!=='StopTask'&&n.action!=='CallSubflow');
+    if (!eligible.length) { void message.warning('所选节点均不支持设置后继识别超时'); return; }
+    let timeout:number|null=null;
+    const ids=new Set(eligible.map(n=>n.id));
+    modal.confirm({
+      title:'设置后继识别超时',
+      content:<Flex vertical gap={8}>
+        <span>将更新 {ids.size} 个节点，跳过 {group.length-ids.size} 个不适用节点。</span>
+        <InputNumber autoFocus min={0} max={120000} precision={0} style={{width:'100%'}} aria-label="批量超时毫秒" placeholder="0–120000 毫秒" onChange={value=>{timeout=value;}}/>
+      </Flex>,
+      okText:'应用超时',cancelText:'取消',
+      onOk:()=>{
+        if(timeout==null){void message.warning('请输入超时时间');return Promise.reject();}
+        const value=timeout;
+        edit(current=>patchActiveNodes(current,nodes=>nodes.map(node=>ids.has(node.id)?{...node,timeout:value}:node)));
+      },
+    });
+  }
+
+  function assignGroup(){
+    const labels=new Set(activeNodes.filter(node=>group.includes(node.id)).map(node=>node.group));
+    let label=labels.size===1?[...labels][0]??'':'';
+    modal.confirm({
+      title:'为 '+group.length+' 个节点设置分组',
+      content:<Input autoFocus maxLength={32} defaultValue={label} aria-label="分组名" placeholder="填写分组名" onChange={event=>{label=event.target.value.trim();}}/>,
+      okText:'应用分组',cancelText:'取消',
+      onOk:()=>{
+        if(!label){void message.warning('请填写分组名');return Promise.reject();}
+        updateSelection({group:label});
+      },
+    });
   }
 
   function align(axis: 'x' | 'y', distribute: boolean) {
@@ -1734,6 +1827,12 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   function command(key: string, at?: CanvasNode['position']) {
     if (locked || !draft || mode !== 'canvas' || dragPositions.size) return;
     switch (key) {
+      case 'toggleDisabled':
+        if (step && !step.loop && !step.policy) updateStep(step.id,{disabled:step.disabled ? undefined : true});
+        break;
+      case 'locate':
+        if(step) focusNode(step.id,activeSubflowId);
+        break;
       case 'save': void run(async () => { await save(); void message.success('草稿已保存'); }); break;
       case 'undo': restore(true); break;
       case 'redo': restore(false); break;
@@ -1856,7 +1955,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const models = draft.models ?? [];
   const menu = [
     { key: 'node', label: '添加节点　N' }, { key: 'loop', label: '添加循环' },
-    ...(step ? [{ key: 'copy', label: '复制　Ctrl+C' }, { key: 'duplicate', label: '创建副本　Ctrl+D' }] : []),
+    ...(step ? [
+      {key:'locate',label:'居中显示节点'},
+      {key:'toggleDisabled',label:step.disabled?'启用节点':'禁用节点',disabled:!!(step.loop||step.policy)},
+      { key: 'copy', label: '复制　Ctrl+C' }, { key: 'duplicate', label: '创建副本　Ctrl+D' }] : []),
     { key: 'paste', label: '粘贴　Ctrl+V', disabled: !clipboard },
     ...(edge || step ? [{ key: 'delete', label: (edge ? '断开连线' : '删除节点') + '　Del', danger: true }] : []),
     { key: 'undo', label: '撤销　Ctrl+Z', disabled: !undo.current.length },
@@ -1984,12 +2086,18 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         : autoSavedAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>已自动保存 {autoSavedAt}</Typography.Text>}
       <span style={{ flex: 1 }} />
       {mode === 'canvas' && <>
+        <Space.Compact>
+          <Button size="small" aria-label="后退到上一节点" title={visits.entries[previousVisit]?.node ?? '暂无上一节点'}
+            disabled={previousVisit < 0} onClick={() => navigateTo(previousVisit)} icon={<ArrowLeftOutlined />} />
+          <Button size="small" aria-label="前进到下一节点" title={visits.entries[nextVisit]?.node ?? '暂无下一节点'}
+            disabled={nextVisit < 0} onClick={() => navigateTo(nextVisit)} icon={<ArrowRightOutlined />} />
+        </Space.Compact>
         <Select<string>
           showSearch
           allowClear
           size="small"
           aria-label="搜索定位节点"
-          placeholder="搜索定位节点"
+          placeholder="搜索节点、类型或分组"
           style={{ width: 190 }}
           value={null}
           optionFilterProp="label"
@@ -1998,14 +2106,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               label: '主流程',
               options: (draft?.nodes ?? []).map((n) => ({
                 value: `__main__::${n.id}`,
-                label: `${nodeName(n)}${n.expected?.length ? ` · ${n.expected.join('/')}` : ''}`,
+                label: `${nodeName(n)} · ${n.id}${n.group ? " · "+n.group : ""} · ${actionLabels[n.action]} · ${recognitionLabels[n.recognition]}${n.expected?.length ? ` · ${n.expected.join('/')}` : ''}`,
               })),
             },
             ...subflows.map((sf) => ({
               label: `子流程 · ${sf.name}`,
               options: sf.nodes.map((n) => ({
                 value: `${sf.id}::${n.id}`,
-                label: `${nodeName(n)}${n.expected?.length ? ` · ${n.expected.join('/')}` : ''}`,
+                label: `${nodeName(n)} · ${n.id}${n.group ? " · "+n.group : ""} · ${actionLabels[n.action]} · ${recognitionLabels[n.recognition]}${n.expected?.length ? ` · ${n.expected.join('/')}` : ''}`,
               })),
             })),
           ]}
@@ -2032,7 +2140,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           if (value === 'json') setJSONOpened(true);
         }} />
       <Space size="small">
-        {analysisOpen && <FlowAnalysisPanel nodes={activeNodes}
+        {analysisOpen && <FlowAnalysisPanel nodes={activeNodes} highlight={points=>{
+          setTrace(points);
+          if(points.length)focusNode(points[0].id,points[0].scope||null);
+        }}
           entries={activeSubflow?[activeSubflow.entry]:manifest.tasks.map(t=>t.entry)}
           subflows={subflows} root={activeSubflowId??''} close={()=>setAnalysisOpen(false)} locate={(id,scope)=>focusNode(id,scope||null)} />}
         <Modal title="草稿历史" open={!!archive} footer={null} onCancel={()=>setArchive(undefined)}>
@@ -2209,8 +2320,19 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         <PanelHandle side="left" width={toolWidth} change={setToolWidth}/>
         {({ settings, tasks, resources })[tab]}
       </Card>}
-      {showTools && group.length > 1 && <Space className="workflow-floating workflow-edge-actions" size={2}>
+      {showTools && group.length===0 && step?.group && activeNodes.some(node=>node.id!==step.id&&node.group===step.group) && <Button className="workflow-floating workflow-edge-actions" onClick={()=>{
+        setGroup(activeNodes.filter(node=>node.group===step.group).map(node=>node.id));
+        setSelected(undefined);
+      }}>选中同组节点 · {step.group}</Button>}
+      {showTools && group.length > 1 && <Space wrap className="workflow-floating workflow-edge-actions" size={2}>
         <Tag>已选 {group.length}</Tag>
+        <Dropdown disabled={locked} trigger={['click']} menu={{items:[
+          {key:'timeout',label:'设置后继识别超时',onClick:assignTimeout},
+          {key:'group',label:'设置分组',onClick:assignGroup},
+          {key:'ungroup',label:'移除分组',onClick:()=>updateSelection({group:undefined})},
+          {key:'disable',label:'批量禁用',onClick:()=>updateSelection({disabled:true})},
+          {key:'enable',label:'批量启用',onClick:()=>updateSelection({disabled:undefined})},
+        ]}}><Button size="small">批量操作</Button></Dropdown>
         <Button size="small" type="text" disabled={locked} onClick={() => align('x',false)}>左对齐</Button>
         <Button size="small" type="text" disabled={locked} onClick={() => align('y',false)}>顶对齐</Button>
         <Button size="small" type="text" disabled={locked || group.length<3} onClick={() => align('x',true)}>水平分布</Button>
@@ -2237,7 +2359,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           setMenuPoint(flow.current?.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
         }}>
           <ReactFlow<CanvasNode, CanvasLink>
-            nodes={canvasNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={workflowEdgeTypes}
+            nodes={displayNodes} edges={displayEdges} nodeTypes={nodeTypes} edgeTypes={workflowEdgeTypes}
             onNodesChange={moveNodes} onInit={(instance) => { flow.current = instance; fitInitially.current = false; }}
             onNodeContextMenu={(_, node) => { selectNode(node.id); }}
             onEdgeContextMenu={(_, link) => { setSelected(undefined); setSelectedEdge(link.id); }}
@@ -2275,8 +2397,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               {guideY && <div className="workflow-guide" style={{ top: moving.y, left: moving.x - 10000, width: 20000, borderTopWidth: 1 }} />}
             </ViewportPortal>}
             <Background gap={20} size={1.2} color={token.colorBorder} />
-            {showTools && <ZoomBar />}
-            {showTools && !showNode && activeNodes.length > 1 && <MiniMap pannable zoomable nodeColor={token.colorPrimary}
+            {showTools && <ZoomBar mapVisible={mapVisible} toggleMap={toggleMap} />}
+            {trace.length>0&&<Panel position="bottom-center">
+              <Button onClick={()=>setTrace([])}>清除模拟高亮 · 本画布 {path.visits.size} 个节点</Button>
+            </Panel>}
+            {showTools && mapVisible && !showNode && activeNodes.length > 1 && <MiniMap<CanvasNode> pannable zoomable
+              ariaLabel="流程小地图" onNodeClick={(_,node)=>focusNode(node.id,activeSubflowId)}
+              nodeColor={node=>node.selected ? token.colorWarning : node.data.step.disabled ? token.colorTextDisabled : token.colorPrimary}
               maskColor={token.colorFillSecondary} style={{ width: 152, height: 96, background: token.colorBgContainer }} />}
           </ReactFlow>
         </div>

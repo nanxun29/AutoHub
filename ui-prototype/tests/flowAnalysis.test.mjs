@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectFlow,simulateFlow} from '../src/pages/flowAnalysis.ts';
+import {inspectFlow,simulateFlow,traceForCanvas} from '../src/pages/flowAnalysis.ts';
 test('breaking a child loop resumes the parent and resets child counts',()=>{
  const nodes=[
   {id:'outer',loop:{mode:'count',body:'inner',limit:2},next:'end'},
@@ -24,6 +24,14 @@ test('unhandled inner failure reaches outer handler',()=>{
  ],'outer',{work:'error'});
  assert.equal(result.complete,true);
  assert.equal(result.trace.at(-1).id,'recover');
+});
+test('path highlights are scoped and include subflow continuations',()=>{
+ const trace=[{id:'start',scope:''},{id:'start',scope:'nested'},{id:'inner',scope:'nested'},{id:'done',scope:''}];
+ const root=traceForCanvas(trace,'');
+ assert.equal(root.visits.get('start'),1);
+ assert.equal(root.visits.has('inner'),false);
+ assert.equal(root.links.get('start').has('done'),true);
+ assert.equal(traceForCanvas(trace,'nested').links.get('start').has('inner'),true);
 });
 const flow=[
  {id:'loop',action:'DoNothing',loop:{mode:'count',body:'do',limit:2},next:'end'},

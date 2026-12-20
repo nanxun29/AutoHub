@@ -59,6 +59,16 @@ func TestSubflowLocalParams(t *testing.T) {
 	if g.Subflows[0].Nodes[0].Variable.Name != "a" {
 		t.Fatal("mutated source")
 	}
+	g.Nodes[0].Disabled = true
+	skipped, err := compileWorkflow(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := skipped["First"]["next"].([]string)
+	if len(next) != 1 || next[0] != "Second" {
+		t.Fatal("disabled call entered child or assigned inputs", next)
+	}
+	g.Nodes[0].Disabled = false
 	call.Outputs["a"] = "a"
 	if _, err := expandSubflows(g, false); err == nil {
 		t.Fatal("duplicate output accepted")

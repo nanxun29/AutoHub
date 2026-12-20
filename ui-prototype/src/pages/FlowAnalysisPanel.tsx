@@ -1,9 +1,9 @@
 import {Alert,Button,Collapse,Flex,Input,InputNumber,Modal,Pagination,Select,Space,Tag,Typography} from 'antd';
 import {useMemo,useState} from 'react';
-import {inspectFlow,simulateFlow,type AnalysisNode,type SimulationFlow} from './flowAnalysis';
+import {inspectFlow,simulateFlow,type AnalysisNode,type SimulationFlow,type TracePoint} from './flowAnalysis';
 
-export default function FlowAnalysisPanel({nodes,entries,close,locate,subflows,root}:{
-  nodes:AnalysisNode[];entries:string[];close:()=>void;locate:(id:string,scope:string)=>void;subflows:SimulationFlow[];root:string;
+export default function FlowAnalysisPanel({nodes,entries,close,locate,subflows,root,highlight}:{
+  highlight:(trace:TracePoint[])=>void;nodes:AnalysisNode[];entries:string[];close:()=>void;locate:(id:string,scope:string)=>void;subflows:SimulationFlow[];root:string;
 }){
  const [entry,setEntry]=useState(entries[0]??nodes[0]?.id);
  const [choices,setChoices]=useState<Record<string,string>>({});
@@ -45,6 +45,7 @@ export default function FlowAnalysisPanel({nodes,entries,close,locate,subflows,r
     <Button type="primary" disabled={!entry} onClick={()=>{setPage(1);setResult(simulateFlow(nodes,entry,choices,budget,subflows,root));}}>模拟路径</Button>
    </Space>
    {result && <><Alert type={result.complete?'success':'warning'} title={'模拟 '+result.trace.length+' 步 · '+result.reason}/>
+    <Button disabled={!result.trace.length} onClick={()=>{highlight(result.trace);close();}}>在画布高亮路径</Button>
     <div style={{maxHeight:'28vh',overflow:'auto'}}>{result.trace.slice((page-1)*50,page*50).map((step,i)=><div key={i}>{(page-1)*50+i+1}. {link(step.id,step.scope)} {step.result}</div>)}</div><Pagination hideOnSinglePage current={page} onChange={setPage} pageSize={50} showSizeChanger={false} total={result.trace.length} /></>}
   </Flex>
  </Modal>;

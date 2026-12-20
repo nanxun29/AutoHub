@@ -36,6 +36,24 @@ export function inspectFlow(nodes: AnalysisNode[], entries: string[]) {
  return findings;
 }
 
+export type TracePoint = {scope:string;id:string};
+export function traceForCanvas(trace:TracePoint[],scope:string) {
+ const visits=new Map<string,number>();
+ const links=new Map<string,Set<string>>();
+ let previous:string|undefined;
+ for(const point of trace){
+   if(point.scope!==scope)continue;
+   visits.set(point.id,(visits.get(point.id)??0)+1);
+   if(previous!==undefined){
+     const targets=links.get(previous)??new Set<string>();
+     targets.add(point.id);
+     links.set(previous,targets);
+   }
+   previous=point.id;
+ }
+ return {visits,links};
+}
+
 export type SimulationFlow = {id:string; name:string; entry:string; nodes:AnalysisNode[]};
 export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Record<string,string>, budget=500, subflows:SimulationFlow[]=[], root='') {
  const flows = new Map(subflows.map(f=>[f.id,f]));
@@ -84,7 +102,7 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
     rounds.delete(node.returnTo);
     return byId.get(node.returnTo)?.next??'';
   };
-  if(node.disabled){mark('已跳过');id=node.next??'';continue;}
+  if(node.disabled){mark('已跳过');id=node.next??finishRound();continue;}
   if(choice==='error'){
     mark('模拟异常');
     id=node.onError||loopHandler()||resume(true);
