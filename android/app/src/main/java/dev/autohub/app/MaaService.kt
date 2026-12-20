@@ -175,6 +175,12 @@ class MaaService : IMaaService.Stub() {
                 }
                 if (synchronized(handles) { stopped }) 0 else 1
             }
+            val restoreAppAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val pkg = org.json.JSONObject(params.getString(0, "UTF-8")).getString("package")
+                    if (local.restoreApp(pkg) { synchronized(handles) { stopped } }) 1.toByte() else 0.toByte()
+                }.getOrDefault(0.toByte())
+            }
             val wakeUpAction = CustomAction { _, _, _, _, _, _, _, _ ->
                 if (local.wakeUp()) 1.toByte() else 0.toByte()
             }
@@ -381,6 +387,7 @@ class MaaService : IMaaService.Stub() {
                 check(maa.MaaResourceRegisterCustomAction(resource, SET_VAR_ACTION, setVarAction, null).toInt() != 0) {
                     "无法注册内置变量设置动作"
                 }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubRestoreAppV1", restoreAppAction, null).toInt() != 0)
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubWakeUp", wakeUpAction, null).toInt() != 0) {
                     "无法注册内置亮屏动作"
                 }
@@ -439,6 +446,7 @@ class MaaService : IMaaService.Stub() {
                 local.close()
                 maa.MaaResourceDestroy(resource)
                 maa.close()
+                java.lang.ref.Reference.reachabilityFence(restoreAppAction)
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(sleepAction)
                 java.lang.ref.Reference.reachabilityFence(contextSink)

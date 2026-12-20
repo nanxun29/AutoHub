@@ -103,7 +103,7 @@ func runWorkflowAssistAgent(
    - "DoNothing"、"Click"（可选 target:[x,y]）、"LongPress"、"Swipe"（begin:[x,y], end:[x,y], duration:300）
    - "InputText"（inputText:"文本"，无障碍/剪贴板写入普通文本与中文）、"TypeKeys"（inputText:"{{sms_code}}"，模拟键盘逐字符按键，仅 ASCII，专用于自定义验证码框/屏蔽粘贴的输入框）、"ClearInput"（清空当前输入框）、"ClickKey"（keyCodes:[4] 静态系统键码，如4返回/3主页/66回车）
    - "Sleep"（duration:1000，可选 durationMax:2000）、"WakeUp"（点亮并解锁屏幕）
-   - "StartApp" / "StopApp"（package:"com.example.app"）
+   - "StartApp" / "StopApp" / "RestoreApp"（仅在目标应用不在前台时打开并验证）（package:"com.example.app"）
    - "SetVariable"（variable:{name:"var_name", op:"set"|"inc", value:"...", regex:"可选提取正则"}）
    - 流程变量语法（在 InputText / TypeKeys / SetVariable / HttpRequest / AIAct 中通用）：支持索引 {{var[1]}} / {{var[-1]}}、切片 {{var[0:4]}} / {{var[-4:]}}、管道正则 {{var | regex('\d{6}')}}、替换 {{var | replace('\s+','')}}、拆分 {{var | split(',')[1]}}、trim/lower/upper/len/default('兜底') 及任意拼接如 {{a[0:2]}}-{{b[-2:]}}
    - "HttpRequest"（http:{method:"POST", url:"https://...", headers:{}, body:"...", saveAs:"resp"}）

@@ -33,7 +33,7 @@ import type { Receiver } from './NotificationSettings';
 import AIAssistModal from './AIAssistModal';
 import { AIActFields, DefaultsFields, HttpRequestFields, SetVariableFields, SubflowCallFields, WebViewFields, type AIActSpec, type HttpRequestSpec, type SubflowCallSpec, type SubflowSummary, type VariableSpec, type WebViewSpec, type WorkflowDefaults } from './WorkflowAuxPanels';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'CallSubflow';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'CallSubflow';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[]; saveAs?: string; autoInput?: boolean };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
@@ -122,7 +122,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: 
 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
-  DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
+  DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', RestoreApp:'恢复应用到前台', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
   MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', WebView: 'WebView DOM', CallSubflow: '调用子流程', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
 };
 const keyPresets = [
@@ -134,7 +134,7 @@ const optionsFor = <T extends string>(labels: Record<T, string>) =>
   (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
 const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
-  DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
+  DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, RestoreApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
   InputText: FontSizeOutlined, TypeKeys: KeyOutlined, WebView: CodeOutlined, CallSubflow: ApartmentOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
 };
@@ -150,7 +150,7 @@ const appTestHints: Partial<Record<ActionType, string>> = {
   ClearAppData: '清除当前用户的应用数据，包括登录状态、设置和本地文件，无法恢复。',
   CheckAppInstalled: '检查当前用户是否已安装此测试应用。未安装时动作失败。',
 };
-const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'StopApp' || !!appTestHints[action];
+const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'RestoreApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
   return { action, install: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
@@ -707,6 +707,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     )}
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {step.action === 'InstallApp' && <InstallFields value={step.install} models={models} onChange={install=>update({install})}/>}
+    {step.action==='RestoreApp' && <Typography.Paragraph type="secondary">已在前台时直接继续，否则打开应用并检查前台包名。恢复失败时走异常出口。</Typography.Paragraph>}
     {usesPackage(step.action) && <Field label="Android 应用包名">
       <Input aria-label="Android 应用包名" placeholder="com.example.app" value={step.package ?? ''}
         onChange={(event) => update({ package: event.target.value.trim() })} />

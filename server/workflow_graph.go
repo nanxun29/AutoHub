@@ -342,6 +342,13 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			fields["custom_action"] = installAction
 		}
 		fields["custom_action_param"] = params
+	case "RestoreApp":
+		if !incomplete && !validAndroidPackage(n.Package) {
+			return invalid("请填写要恢复的 Android 应用包名")
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = restoreAppAction
+		fields["custom_action_param"] = map[string]string{"package": n.Package}
 	case "StartApp", "StopApp":
 		if !incomplete && !validAndroidPackage(n.Package) {
 			return invalid("请填写 Android 应用包名，例如 com.example.app")
@@ -665,6 +672,14 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		sfMeta = &packagedSubflowGraph{
 			Nodes:    graph.Nodes,
 			Subflows: graph.Subflows,
+		}
+	}
+	for _, node := range expanded.Nodes {
+		if node.Action == "RestoreApp" {
+			if err := write(restoreAppMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
 		}
 	}
 	if graph.Manifest.BudgetSeconds > 0 {

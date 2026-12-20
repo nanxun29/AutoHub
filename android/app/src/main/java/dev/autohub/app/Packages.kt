@@ -28,7 +28,7 @@ internal fun unpack(stream: InputStream, folder: File) {
             check(output.canonicalPath.startsWith(folder.canonicalPath + File.separator)) { "插件包路径无效" }
             if (entry.isDirectory) { output.mkdirs(); continue }
             val model = (name.startsWith("model/apk/") && name.endsWith(".apk")) || (name.startsWith("model/classify/") || name.startsWith("model/detect/")) && name.endsWith(".onnx")
-            check(model || name == "plugin.json" || name == COORDINATE_MARKER || name == BUDGET_MARKER || name == NESTED_MARKER || name == LOOP_SCREEN_MARKER || name == INTERACTIVE_MARKER || name == POLICY_MARKER || name == APP_TEST_MARKER || name == "autohub-install-v2.json" || name == WIDGET_MARKER || name == "autohub-widgets-v2.json" ||
+            check(model || name == "plugin.json" || name == COORDINATE_MARKER || name == RESTORE_APP_MARKER || name == BUDGET_MARKER || name == NESTED_MARKER || name == LOOP_SCREEN_MARKER || name == INTERACTIVE_MARKER || name == POLICY_MARKER || name == APP_TEST_MARKER || name == "autohub-install-v2.json" || name == WIDGET_MARKER || name == "autohub-widgets-v2.json" ||
                 name.startsWith("pipeline/") && name.endsWith(".json") || name.startsWith("image/") && name.endsWith(".png", true)) { "插件文件类型无效" }
             val entryLimit = if (model) MODEL_LIMIT else ENTRY_LIMIT
             output.parentFile?.mkdirs()

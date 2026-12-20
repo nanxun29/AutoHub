@@ -178,7 +178,7 @@ class Repository(private val context: Context) {
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
                 .header("X-AutoHub-Version", BuildConfig.VERSION_NAME)
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header("X-AutoHub-Remote-Action", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header("X-AutoHub-Remote-Action", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -838,7 +838,7 @@ class Repository(private val context: Context) {
         val secret = checkNotNull(credentials)
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
-            .header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
+            .header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
     }
 
     private fun body(response: Response): String {

@@ -14,6 +14,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,7 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &server{db: db, key: key, admin: randomID()}
+	go app.publishLoop(t.Context())
 	host := httptest.NewServer(app.routes(""))
 	t.Cleanup(host.Close)
 	jar, err := cookiejar.New(nil)
@@ -371,6 +373,29 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if len(live) != 2 || live[0].Status != "running" || live[1].Status != "done" {
 		t.Fatalf("unexpected live events: %+v (%v)", live, scanner.Err())
 	}
+	t.Run("reconnect resumes after the last delivered event", func(t *testing.T) {
+		req, err := http.NewRequest(http.MethodGet, host.URL+"/api/v1/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Last-Event-ID", strconv.FormatInt(live[0].StreamID, 10))
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		replay := bufio.NewScanner(res.Body)
+		for replay.Scan() {
+			if raw, ok := strings.CutPrefix(replay.Text(), "data: "); ok {
+				var ev RunEvent
+				if json.Unmarshal([]byte(raw), &ev) != nil || ev.StreamID != live[1].StreamID || ev.RunID != run.ID || ev.Sequence != 2 {
+					t.Fatalf("unexpected replay %s", raw)
+				}
+				return
+			}
+		}
+		t.Fatal("no event on reconnect")
+	})
 	var history []RunEvent
 	if err := json.Unmarshal(request("GET", "/runs/"+run.ID+"/events", nil, "", 200), &history); err != nil || len(history) != 2 || history[1].Status != "done" {
 		t.Fatalf("history=%+v, error=%v", history, err)

@@ -567,9 +567,6 @@ func (s *server) timeoutStaleRuns() {
 				return res.Error
 			}
 			changed = true
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
-				return err
-			}
 			var lastSeq int
 			if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&lastSeq).Error; err != nil {
 				return err

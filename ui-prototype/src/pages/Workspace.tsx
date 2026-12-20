@@ -2,7 +2,7 @@ import {parseTaskRows} from './taskRows';
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
-import { Alert, App, Badge, Button, Card, Checkbox, Col, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Flex, Form, Image, Input, Modal, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
+import { Alert, App, Badge, Button, Card, Checkbox, Col, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Flex, Form, Image, Input, Modal, Pagination, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { BellOutlined, SearchOutlined, MobileOutlined, SettingOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, RobotOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { PageContainer, ProForm, ProFormDependency, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
@@ -234,6 +234,11 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
   const { message } = App.useApp();
   const [now, setNow] = useState(Date.now);
   const [rawLogs, setRawLogs] = useState(false);
+  const [logPage,setLogPage]=useState<number>();
+  const pageSize=150;
+  const pages=Math.max(1,Math.ceil(events.length/pageSize));
+  const currentPage=Math.min(logPage??pages,pages);
+  const visibleEvents=events.slice((currentPage-1)*pageSize,currentPage*pageSize);
   const pending = active(run);
   useEffect(() => {
     if (!pending) return;
@@ -328,9 +333,15 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
       <Typography.Title level={5} style={{ margin: 0 }}>运行日志</Typography.Title>
       <Button size="small" type="link" onClick={() => setRawLogs((v) => !v)}>{rawLogs ? '切换精简折叠' : '查看原始日志'}</Button>
     </Flex>
+    {pages>1 && <Flex wrap gap={8} align="center">
+      <Pagination size="small" current={currentPage} pageSize={pageSize} total={events.length} showSizeChanger={false}
+        onChange={page=>setLogPage(page===pages?undefined:page)}/>
+      <Button size="small" disabled={logPage===undefined} onClick={()=>setLogPage(undefined)}>跟随最新</Button>
+      <Typography.Text type="secondary">共 {events.length} 条，按页折叠</Typography.Text>
+    </Flex>}
     <div role="log"><Timeline items={rawLogs
-      ? events.map((event) => ({ content: `${displayTime(event.createdAt)} · ${event.message}` }))
-      : compactRunEvents(events).map((entry) => entry.kind === 'loop'
+      ? visibleEvents.map((event) => ({ content: `${displayTime(event.createdAt)} · ${event.message}` }))
+      : compactRunEvents(visibleEvents).map((entry) => entry.kind === 'loop'
         ? {
           content: (
             <details>
@@ -463,8 +474,10 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
     const controller = new AbortController();
     let after = 0;
     let loading = false;
+    let again = false;
     const reload = async () => {
-      if (loading) return;
+      if (controller.signal.aborted) return;
+      if (loading) {again=true;return;}
       loading = true;
       try {
         while (!controller.signal.aborted) {
@@ -478,7 +491,7 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
         }
       } catch (e) {
         if (!controller.signal.aborted) setEventError('日志刷新失败，将自动重试。' + (e as Error).message);
-      } finally { loading = false; }
+      } finally { loading = false; if(again&&!controller.signal.aborted){again=false;void reload();} }
     };
     reloadEvents.current = id => { if (runID === id) void reload(); };
     void reload();

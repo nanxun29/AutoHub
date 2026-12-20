@@ -208,6 +208,12 @@ func (s *server) queueInstall(c *gin.Context, deviceID, commandID string, input 
 		if archiveNeedsCoordinates(version.Archive) && !s.screens.supports(device.ID) {
 			return badRequest("该插件使用百分比坐标，请升级 Android AutoHub 并重新连接")
 		}
+		if archiveHasMarker(version.Archive, restoreAppMarker) {
+			peer, ok := s.launchers.Load(device.ID)
+			if !ok || !peer.(*launcherPeer).restoreApp {
+				return badRequest("恢复应用需要新版 Android AutoHub，请升级后重新连接")
+			}
+		}
 		if archiveHasMarker(version.Archive, budgetMarker) && !s.screens.supportsBudget(device.ID) {
 			return badRequest("该插件设置了任务总时限，请升级 Android AutoHub 并重新连接")
 		}
@@ -480,10 +486,6 @@ func (s *server) requestStop(ctx context.Context, id string, force bool) error {
 				return err
 			}
 			return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
-		}
-
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
-			return err
 		}
 		var last int
 		if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&last).Error; err != nil {

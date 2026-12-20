@@ -77,9 +77,6 @@ func promoteWaiting(db *gorm.DB, device string) error {
 				reason = "计划已停用"
 			}
 			if reason != "" {
-				if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
-					return err
-				}
 				if err := tx.Create(&RunEvent{ServerEvent: true, RunID: run.ID, DeviceID: device, Status: "stopped", Sequence: 1, Message: "排队任务已跳过：" + reason, CreatedAt: time.Now()}).Error; err != nil {
 					return err
 				}
