@@ -432,6 +432,63 @@ const { chromium } = require("playwright-core"),
       await assistant.click();
       await pin.waitFor();
     }
+    const toolSteps = Array.from({ length: 240 }, (_, i) => ({
+      id: "tool-" + i,
+      tool: "observe",
+      label: "查看页面 " + i,
+      ok: i !== 3,
+      summary: "结果 " + i,
+    }));
+    await p.route(
+      "**/ai-assist",
+      (r) =>
+        r.fulfill({
+          contentType: "text/event-stream",
+          body:
+            toolSteps
+              .map(
+                (step) =>
+                  "event: tool_call\r\ndata: " +
+                  JSON.stringify({
+                    id: step.id,
+                    tool: step.tool,
+                    label: step.label,
+                  }) +
+                  "\r\n\r\n" +
+                  "event: tool_result\r\ndata: " +
+                  JSON.stringify(step) +
+                  "\r\n\r\n",
+              )
+              .join("") +
+            "event: done\ndata: " +
+            JSON.stringify({ reply: "测试结束", valid: true }) +
+            "\n\n",
+        }),
+      { times: 1 },
+    );
+    await composer.fill("长任务回归");
+    await p.locator(".ai-chat-composer .ant-btn-primary").last().click();
+    const toggle = p
+      .locator(".ai-tool-toggle")
+      .filter({ hasText: "240 次工具调用" });
+    await p.getByText("测试结束", { exact: true }).first().waitFor();
+    await toggle.waitFor();
+    const entries = p.locator(".ai-chat-tool-item");
+    if (await entries.count()) throw Error("collapsed tool rows");
+    await toggle.click();
+    if ((await entries.count()) !== 12) throw Error("tool window");
+    await p.getByText(/查看较早调用/).click();
+    if ((await entries.count()) !== 24) throw Error("tool expansion");
+    await p.getByText("只看失败", { exact: true }).click();
+    if (
+      (await entries.count()) !== 1 ||
+      !(await entries.first().innerText()).includes("结果 3")
+    )
+      throw Error("failed filter");
+    await p.getByText("显示全部调用", { exact: true }).click();
+    if ((await entries.count()) !== 12) throw Error("tool reset");
+    await toggle.click();
+    console.log("240 tools, paging and failure filter");
     if (errors.length) throw errors[0];
   } finally {
     await b.close();

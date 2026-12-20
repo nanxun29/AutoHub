@@ -45,11 +45,12 @@ import {
   type MenuProps,
 } from 'antd';
 import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, TouchEvent, WheelEvent } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import AgentContext, { type Usage } from './AgentContext';
 import { applies, persistSummary, restoreSummary, type StoredSummary, type Compact } from './chatSummary';
 import { api, json, online, type Device, type Manifest } from '../api';
 import './AIAssistModal.css';
+import {readAssistantStream} from './assistantStream';
 import type { AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
 
@@ -379,6 +380,10 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
   const stopped = !streaming && steps.some(step => step.status === 'running');
   const [expanded, setExpanded] = useState<boolean>();
   const open = expanded ?? Boolean(running);
+  const [limit,setLimit] = useState(12);
+  const [failuresOnly,setFailuresOnly] = useState(false);
+  const filtered = failuresOnly && failed ? steps.filter(s => s.status === 'done' && s.ok === false) : steps;
+  const hidden = Math.max(0,filtered.length - limit);
   const total = steps.every(s => s.durationMs != null)
     ? steps.reduce((sum, s) => sum + s.durationMs!, 0) : undefined;
   return (
@@ -394,7 +399,15 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
         <span className="ai-tool-time">{elapsed(total)}</span>
       </button>
       {open && <div className="ai-chat-tools">
-        {steps.map(step => (
+        {(failed > 0 || hidden > 0 || limit > 12) && <Flex wrap gap={4}>
+          {failed > 0 && <Button size="small" type={failuresOnly?'primary':'text'} aria-pressed={failuresOnly}
+            onClick={()=>{setFailuresOnly(!failuresOnly);setLimit(12);}}>
+            {failuresOnly?'显示全部调用':'只看失败'}
+          </Button>}
+          {hidden > 0 && <Button type="link" size="small" onClick={()=>setLimit(n=>n+12)}>查看较早调用（剩余 {hidden}）</Button>}
+          {limit > 12 && filtered.length > 12 && <Button size="small" type="text" onClick={()=>setLimit(12)}>只看最近 12 条</Button>}
+        </Flex>}
+        {filtered.slice(hidden).map(step => (
           <div key={step.id} className="ai-chat-tool-item">
             <div className="ai-tool-title">
               {step.status === 'running' && streaming ? <Spin size="small" /> : step.ok
@@ -409,7 +422,7 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
                 : step.summary}
             </div>}
             {step.imageBase64 && <div className="ai-chat-tool-thumb">
-              <Image src={imageDataSrc(step.imageBase64)} width={84} alt="真机画面" />
+              <Image loading="lazy" src={imageDataSrc(step.imageBase64)} width={84} alt="真机画面" />
             </div>}
           </div>
         ))}
@@ -418,8 +431,8 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
   );
 }
 
-function TurnContent({ parts, streaming }: { parts: ChatPart[]; streaming: boolean }) {
-  const sections = turnSections(parts);
+const TurnContent = memo(function TurnContent({ msg, streaming }: { msg: ChatMessage; streaming: boolean }) {
+  const sections = turnSections(resolveRenderParts(msg));
   return <div className="ai-chat-segments">
     {sections.map((section, index) => section.type === 'tools'
       ? <ToolGroup key={section.steps[0].id} steps={section.steps} streaming={streaming} />
@@ -427,7 +440,7 @@ function TurnContent({ parts, streaming }: { parts: ChatPart[]; streaming: boole
           <MarkdownView content={section.text} />
         </div>)}
   </div>;
-}
+});
 
 function ReasoningBlock({ text, streaming, duration }: { text: string; streaming: boolean; duration?: number }) {
   const [expanded, setExpanded] = useState(false);
@@ -1201,10 +1214,6 @@ export default function AIAssistModal({
         return;
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-
       const handleEventBlock = (block: string) => {
         const lines = block.split('\n');
         let eventName = 'message';
@@ -1326,22 +1335,7 @@ export default function AIAssistModal({
         }
       };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let sepIndex: number;
-        while ((sepIndex = buffer.indexOf('\n\n')) >= 0) {
-          const block = buffer.slice(0, sepIndex);
-          buffer = buffer.slice(sepIndex + 2);
-          if (block.trim()) {
-            handleEventBlock(block);
-          }
-        }
-      }
-      if (buffer.trim()) {
-        handleEventBlock(buffer);
-      }
+      await readAssistantStream(response.body, handleEventBlock, controller.signal);
       const finalizeRunningSteps = (reason: string) => {
         setMessages((prev) =>
           prev.map((m) => {
@@ -1947,8 +1941,8 @@ export default function AIAssistModal({
               const isStreaming = msg.id === streamingId;
               const isEditing = editingMsgId === msg.id;
               const hasFollowing = msgIdx < visible.length - 1;
-              const renderParts = msg.role === 'assistant' ? resolveRenderParts(msg) : [];
-              const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && renderParts.length === 0;
+              const hasParts = msg.role === 'assistant' && !!(msg.parts?.length || msg.content || msg.toolSteps?.length);
+              const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && !hasParts;
               return (
                 <div
                   key={msg.id}
@@ -2027,8 +2021,8 @@ export default function AIAssistModal({
                           </div>
                         )}
                       </div>
-                    ) : renderParts.length > 0 ? (
-                      <TurnContent parts={renderParts} streaming={isStreaming} />
+                    ) : hasParts ? (
+                      <TurnContent msg={msg} streaming={isStreaming} />
                     ) : isStreaming && !msg.reasoning ? (
                       <Space size={8}>
                         <Spin size="small" />
