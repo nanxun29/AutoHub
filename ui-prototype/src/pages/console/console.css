@@ -240,6 +240,20 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+}
+
+.hub-mobile-card-head > :first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+.hub-mobile-card-head .ant-btn {
+  white-space: normal;
+  height: auto;
+  max-width: 100%;
+  justify-content: flex-start;
+  text-align: left;
 }
 
 .hub-mobile-card-meta {
@@ -291,6 +305,10 @@
   overscroll-behavior: contain;
 }
 
+.hub-workspace .ant-select {
+  max-width: 100%;
+}
+
 /* Z06: Coarse pointer / touch devices get >= 44px tap targets */
 @media (pointer: coarse) {
   .hub-workspace {
@@ -305,7 +323,7 @@
   }
 }
 
-/* Z02, Z03, Z05: Narrow screen (390px - 767px) */
+/* Z02, Z03, Z05, Z13, Z15: Narrow screen (390px - 767px) */
 @media (max-width: 767px) {
   .hub-workspace .ant-pro-page-container-children-container {
     padding-inline: 12px;
@@ -315,6 +333,28 @@
   }
   .hub-workspace .ant-pro-page-container .ant-select {
     min-width: 0;
+    max-width: 100%;
+  }
+  .hub-workspace .ant-space {
+    max-width: 100%;
+  }
+  .hub-workspace .ant-space-item {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .hub-workspace .ant-page-header-heading-left {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .hub-workspace .ant-page-header-heading-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+  }
+  .hub-workspace .ant-page-header-heading-sub-title {
+    white-space: normal;
+    margin-inline-end: 0;
+    flex-basis: 100%;
   }
   .hub-workspace .ant-drawer-content-wrapper {
     max-width: 100vw !important;

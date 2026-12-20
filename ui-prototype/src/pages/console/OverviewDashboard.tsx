@@ -275,13 +275,20 @@ export default function OverviewDashboard({
             ) : (
               <Flex vertical gap={8}>
                 {upcomingSchedules.map((sch) => {
-                  const devName = data.devices.find((d) => d.id === sch.deviceId)?.name ?? sch.deviceId.slice(0, 8);
+                  const ids = Array.isArray(sch.deviceIds) && sch.deviceIds.length > 0
+                    ? sch.deviceIds
+                    : sch.deviceId
+                      ? [sch.deviceId]
+                      : [];
+                  const devNames = ids.length > 0
+                    ? ids.map((id) => data.devices.find((d) => d.id === id)?.name ?? id.slice(0, 8)).join('、')
+                    : '未指定设备';
                   return (
                     <Flex key={sch.id} align="center" justify="space-between" wrap gap={8} style={{ paddingBlock: 4, borderBottom: '1px solid var(--hub-border-subtle)' }}>
                       <Flex vertical gap={2} style={{ minWidth: 0 }}>
                         <Space size={6} wrap>
                           <Typography.Text strong className="hub-long-text">{sch.name}</Typography.Text>
-                          <Tag>{devName}</Tag>
+                          <Tag className="hub-long-text">{devNames}</Tag>
                           {!sch.enabled && <Tag color="default">已停用</Tag>}
                         </Space>
                         <MetaText
@@ -290,7 +297,7 @@ export default function OverviewDashboard({
                               ? `停用原因：${sch.pauseReason || sch.lastError || '手动停用或连续失败暂停'}`
                               : sch.nextRunAt
                                 ? `下次执行：${displayTime(sch.nextRunAt)}`
-                                : `规则：${sch.timeOfDay || sch.cronExpr || '按计划触发'}`
+                                : `规则：每日 ${sch.timeOfDay || '按计划触发'}`
                           }
                         />
                       </Flex>

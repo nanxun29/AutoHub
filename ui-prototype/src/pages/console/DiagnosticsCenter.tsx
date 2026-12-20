@@ -2,6 +2,7 @@ import { Alert, Button, Card, Col, Flex, Row, Segmented, Select, Space, Statisti
 import React, { useCallback, useEffect, useState } from 'react';
 import { displayTime, type Device, type Workspace as WorkspaceData } from '../../api';
 import {
+  canUseDeviceLiveScreen,
   fetchDiagnosticsOverview,
   fetchPerformanceMetrics,
   fetchSuccessRate,
@@ -198,9 +199,13 @@ export default function DiagnosticsCenter({
                         {
                           title: '设备',
                           render: (_, item) => (
-                            <Flex vertical gap={2}>
-                              <Button type="link" style={{ padding: 0, textAlign: 'left' }} onClick={() => onOpenDevice(item.deviceId)}>
-                                {item.name}
+                            <Flex vertical gap={2} align="flex-start">
+                              <Button
+                                type="link"
+                                style={{ padding: 0, height: 'auto', textAlign: 'left', justifyContent: 'flex-start', whiteSpace: 'normal' }}
+                                onClick={() => onOpenDevice(item.deviceId)}
+                              >
+                                <span className="hub-long-text">{item.name}</span>
                               </Button>
                               <MetaText value={`版本 ${item.clientVersion || '未上报'}`} />
                             </Flex>
@@ -244,9 +249,18 @@ export default function DiagnosticsCenter({
                           title: '操作',
                           render: (_, item) => {
                             const dev = data.devices.find((d) => d.id === item.deviceId);
+                            const cap = dev ? canUseDeviceLiveScreen(dev) : { allowed: false, reason: '设备不可用' };
                             return (
                               <Space size={4} wrap>
-                                {dev && <Button size="small" onClick={() => onOpenPreview(dev)}>实机画面</Button>}
+                                {dev && (
+                                  <Tooltip title={cap.reason || '查看实机画面'}>
+                                    <span>
+                                      <Button size="small" disabled={!cap.allowed} onClick={() => onOpenPreview(dev)}>
+                                        实机画面
+                                      </Button>
+                                    </span>
+                                  </Tooltip>
+                                )}
                                 {item.lastFailureRunId && (
                                   <Button size="small" onClick={() => onOpenRun(item.lastFailureRunId!)}>
                                     最近失败

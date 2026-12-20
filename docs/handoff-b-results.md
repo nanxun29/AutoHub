@@ -10,19 +10,20 @@
   3. `feat(web): integrate Q/R/S/C/O/Y/Z console dashboard, diagnostics, task/log tools, AI settings, and responsive views`
   4. **跨组最小接线提交**：`feat(web): wire Z07-Z10 responsive shell for WorkflowEditor and AIAssistModal`（仅涉及自适应外壳、全屏属性/AI 抽屉与 `visualViewport` 软键盘 CSS 变量，未改动草稿保存、图结构、聊天流、权限或设备协议）
   5. `docs: record handoff-b implementation and verification results`
+  6. `test(server): add PostgreSQL HTTP integration tests and fix live UI findings`（补充真实 PostgreSQL 集成测试，并修复实服验证中发现的定时计划 `deviceIds` 数组兼容、S15 单页过滤计数/重置条、390px 长设备名溢出与页头标题截断、任务页重复选中提示条及诊断表 R15 实机画面能力限制）
 - **导出补丁目录**：`/home/antigravity/nanxun29/AutoHub-B-delivery`（由 `git format-patch --output-directory ../AutoHub-B-delivery "$base..HEAD"` 生成）
 
-## 2. 自动化测试与构建验证记录
+## 2. 自动化测试与实服验证记录
 
-| 检查项 | 执行命令 | 结果 | 说明 |
+| 检查项 | 执行命令 / 环境 | 结果 | 说明 |
 | --- | --- | --- | --- |
-| 前端单元测试 | `cd ui-prototype && node --test tests/*.mjs tests/*.cjs` | 通过（23/23） | 覆盖原有 7 组测试 + 新增 `consoleFoundation.test.mjs`、`consoleNavAndLogs.test.mjs` |
+| 前端单元测试（模拟/纯逻辑） | `cd ui-prototype && node --test tests/*.mjs tests/*.cjs` | 通过（23/23） | 覆盖原有 7 组测试 + 新增 `consoleFoundation.test.mjs`、`consoleNavAndLogs.test.mjs` |
 | TypeScript 类型检查 | `cd ui-prototype && npm run typecheck` | 通过（0 错误） | 完整通过 `max setup && tsc --noEmit` |
 | 生产管理台构建 | `cd ui-prototype && npm run build:app` | 通过 | `dist-app` 打包成功，无 esbuild 冲突 |
 | Go 静态检查 | `cd server && go vet ./...` | 通过（0 警告） | 覆盖新增 `dashboard_stats.go`、`diagnostics_center.go` |
-| Go 单元测试 | `cd server && go test ./...` | 通过 | 覆盖 `TestComputeSuccessRate`、`TestSanitizeDiagnosticText`、`TestEvaluateDeviceDiagnostic`、`TestSummarizeDurations` 及原有测试 |
-| PostgreSQL 集成测试 | 未配置 `AUTOHUB_TEST_DATABASE_URL` | 已跳过（无外部 PG） | 纯函数聚合、脱敏、诊断评估与百分位汇总均已通过 Go 单元测试；需在带独立 PostgreSQL 的环境复测 SQL 查询路径 |
-| 真机/实网与多视口人工复测 | 待 A 组合并后联调 | 待验证 | 代码已覆盖 390×844、平板横屏、桌面宽屏、浅/深色主题与 200% 缩放断点；真机实跑、实机画面、软键盘真机弹出与真实后端接口压测需在联调环境复测 |
+| Go 全量测试（含独立临时 PostgreSQL 16） | `AUTOHUB_TEST_DATABASE_URL="postgres://...@127.0.0.1:55432/autohub_test?sslmode=disable" go test -count=1 ./...` | 全部通过（9.3s） | 含新增真实数据库 HTTP 集成测试 `TestDashboardSuccessRateDatabaseIntegration`（验证 401 鉴权、30+ 条跨页全量聚合、周期/设备/插件过滤）与 `TestDiagnosticsAndPerformanceDatabaseIntegration`（验证诊断脱敏、耗时与首事件延迟统计、缺失指标不可用标记及 3 秒节流缓存）及仓库全部原有 PostgreSQL 集成测试 |
+| 真实 Go 服务 + Playwright 浏览器全链路 E2E | 独立临时 PostgreSQL 16 + 编译后 Go 服务端 + `dist-app` 生产前端 | 18/18 项全部通过（0 页面错误，0 横向溢出） | 实测覆盖：空态登录与新手引导（R14）、配对码生成与倒计时（R12）、总览异常优先/C12成功率/定时计划/设备状态/自定义布局与撤销（R01-R15, X08）、Ctrl+K 命令面板/收藏/术语表（Q12, V01）、诊断中心脱敏与性能监控（C12, O06, O10）、任务页跨设备清空勾选与敏感参数掩码预览（S05, S06, S08）、35 条跨页执行记录与 320 条大日志分页/错误过滤/重置/脱敏/批量停止范围确认（S10, S13, S15, S16, S18）、AI 设置分组/预设保护/显式清空密钥不回显/默认模型/离开保护（Y06-Y12）、浅色与深色主题（P11, P12）、1440×900 桌面、1024×768 平板横屏（Z12）、390×844 手机卡片/筛选抽屉/底部固定条/窄屏编辑器分步切换/全屏属性/全屏 AI 抽屉（Z02, Z03, Z05, Z07, Z08, Z09）、720×450 200% 缩放（Z15） |
+| 剩余需真机联调项 | 需连接真实 Android 设备 | 待真机联调 | 真实 WebSocket 实机画面帧流、人工接管手势回传、移动设备原生软键盘实际弹起/收起高度及真实 AI 服务商外网连通测试需在带真机环境联调复测 |
 
 ## 3. 跨组接线清单（供 A 组合并参考）
 
