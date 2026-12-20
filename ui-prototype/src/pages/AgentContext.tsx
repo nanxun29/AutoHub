@@ -1,10 +1,10 @@
-import { Alert, Button, Flex, Input, Modal, Popconfirm, Progress, Space, Typography } from 'antd';
+import { Alert, Button, Flex, Input, Modal, Popconfirm, Progress, Select, Space, Typography } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { api, json } from '../api';
 
-type Note = { id: string; revision: number; source: string; content: string; updatedAt: string };
+type Note = { id: string; revision: number; source: string; content: string; updatedAt: string; expiresAt?:string; expired?:boolean };
 import { applies, type Text, type Compact, type Summary } from './chatSummary';
-export type Usage = { Tokens: number; Window: number; Estimated: boolean; Breakdown?: Record<string,number> };
+export type Usage = { Tokens: number; Window: number; ContextVersion?:number; DraftRevision?:number; Estimated: boolean; Breakdown?: Record<string,number>; MemoryReferences?: {id:string;revision:number;source:string;updatedAt:string}[] };
 const signature = (list: Text[]) => JSON.stringify(list.map(m => [m.id,m.role,m.content]));
 export default function AgentContext({plugin, configId, rows, usage, close, busy, compact, update, focus}: {
   plugin: string; configId?: string; rows: Text[]; usage?: Usage; close: () => void;
@@ -14,6 +14,7 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
   const [notes,setNotes] = useState<Note[]>([]);
   const [note,setNote] = useState<Note>();
   const [content,setContent] = useState('');
+  const [expiry,setExpiry]=useState('keep');
   const [suggested,setSuggested] = useState(false);
   const [hint,setHint] = useState(focus);
   const [preview,setPreview] = useState<Compact>();
@@ -32,11 +33,12 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
     setWorking(true);setError('');
     try { await fn(); } catch(e) {setError((e as Error).message);} finally {setWorking(false);}
   };
-  const reset = () => {setNote(undefined);setContent('');setSuggested(false);};
+  const reset = () => {setNote(undefined);setContent('');setSuggested(false);setExpiry('keep');};
   const save = (remove?:Note) => perform(async()=>{
     const target = remove ?? note;
     await api(base + (target ? '/' + target.id : ''),json(remove?'DELETE':target?'PUT':'POST',
-      {revision:target?.revision,content,source:suggested?'AI 建议':'手动添加'}));
+      {revision:target?.revision,content,source:suggested?'AI 建议':'手动添加',
+       ...(remove ? {} : expiry==='never' ? {clearExpiry:true} : expiry==='keep' ? {} : {expiresAt:new Date(Date.now()+Number(expiry)*86400000).toISOString()})}));
     reset();
     setNotes(await api<Note[]>(base));
   });
@@ -58,6 +60,9 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
       {usage?.Window ? <>
         <Typography.Text>{usage.Estimated?'预计输入':'上次模型输入'} {usage.Tokens.toLocaleString()} / {usage.Window.toLocaleString()} tokens</Typography.Text>
         <Progress showInfo={false} percent={Math.min(100,100*usage.Tokens/usage.Window)} />
+        {usage.ContextVersion ? <Typography.Text type="secondary">
+          本次任务上下文版本 {usage.ContextVersion}{usage.DraftRevision ? ' · 草稿版本 '+usage.DraftRevision : ''}
+        </Typography.Text> : null}
         {Object.entries(usage.Breakdown ?? {}).map(([key,n]) =>
           <Flex key={key} justify="space-between"><span>{key}</span><span>约 {n.toLocaleString()}</span></Flex>)}
         <Typography.Text type="secondary">分类按内容长度估算，与模型计费可能不同。输入预算达到 75% 时裁剪，85% 时尝试压缩。</Typography.Text>
@@ -80,16 +85,31 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
       {error && <Alert type="error" title={error} />}
       <Typography.Text strong>项目记忆</Typography.Text>
       {!plugin ? '保存插件后可使用项目记忆。' : <>
-        <Typography.Text type="secondary">仅当前插件可见。优先加载最近更新的 20 条，受模型上下文预算限制。</Typography.Text>
+        <Typography.Text type="secondary">仅当前插件可见。优先加载最近更新的有效记忆，最多 20 条。已到期的记忆可续期或删除。</Typography.Text>
+        {usage?.MemoryReferences?.length ? <Typography.Text type="secondary">本轮引用 {usage.MemoryReferences.length} 条记忆。列表标出送入模型的版本。</Typography.Text> : null}
         {notes.map(n=><div key={n.id} style={{overflowWrap:'anywhere'}}>
           {n.content}
+          {usage?.MemoryReferences?.filter(ref=>ref.id===n.id).map(ref=><div key={ref.id}>
+            <Typography.Text type="secondary">本轮引用版本 {ref.revision}{ref.revision!==n.revision?' · 当前版本 '+n.revision:''}</Typography.Text>
+          </div>)}
           <Flex wrap align="center" gap={8}>
-            <Typography.Text type="secondary">{n.source} · {new Date(n.updatedAt).toLocaleString()}</Typography.Text>
-            <Button type="link" disabled={working} onClick={()=>{setNote(n);setContent(n.content);setSuggested(false);}}>编辑</Button>
+            <Typography.Text type="secondary">{n.source} · 更新于 {new Date(n.updatedAt).toLocaleString()}{n.expired ? ' · 已到期' : n.expiresAt ? ' · 到期于 '+new Date(n.expiresAt).toLocaleString() : ''}</Typography.Text>
+            <Button type="link" disabled={working} onClick={()=>{setNote(n);setContent(n.content);setSuggested(false);setExpiry('keep');}}>编辑</Button>
             <Popconfirm title="删除这条项目记忆？" onConfirm={()=>save(n)}><Button type="link" danger disabled={working}>删除</Button></Popconfirm>
           </Flex>
         </div>)}
+        {usage?.MemoryReferences?.filter(ref=>!notes.some(note=>note.id===ref.id)).map(ref=><Typography.Text key={ref.id} type="secondary">
+          本轮引用的记忆已从列表移除 · 版本 {ref.revision} · {ref.id}
+        </Typography.Text>)}
         <Input.TextArea value={content} maxLength={800} disabled={working} onChange={e=>setContent(e.target.value)} placeholder="输入项目规则，请勿包含凭据" />
+        <Select aria-label="项目记忆有效期" value={expiry} disabled={working} onChange={setExpiry}
+          options={[
+            {value:'keep',label:note?'保留当前有效期':'长期有效'},
+            ...(note?[{value:'never',label:'改为长期有效'}]:[]),
+            {value:'7',label:'7 天后到期'},
+            {value:'30',label:'30 天后到期'},
+            {value:'90',label:'90 天后到期'},
+          ]}/>
         <Space wrap>
           <Button type="primary" disabled={!content.trim() || working} onClick={()=>void save()}>{suggested?'确认保存建议':note?'保存修改':'添加记忆'}</Button>
           {note || content ? <Button onClick={reset} disabled={working}>取消</Button> :

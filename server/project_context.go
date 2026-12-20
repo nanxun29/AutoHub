@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const memorySchema = `
@@ -19,18 +20,46 @@ CREATE TABLE IF NOT EXISTS project_memories (
 CREATE INDEX IF NOT EXISTS memory_project_idx ON project_memories(plugin_id,updated_at DESC);`
 
 type projectMemory struct {
-	ID        string    `json:"id"`
-	PluginID  string    `json:"pluginId"`
-	Content   string    `json:"content"`
-	Source    string    `json:"source"`
-	Revision  int64     `json:"revision"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Expired   bool       `gorm:"-" json:"expired,omitempty"`
+	ID        string     `json:"id"`
+	PluginID  string     `json:"pluginId"`
+	Content   string     `json:"content"`
+	Source    string     `json:"source"`
+	Revision  int64      `json:"revision"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
 var sensitiveNote = regexp.MustCompile(`(?i)(?:密码|密钥|口令|secret|token|authorization|password|api[_ -]?key)["']?\s*[:=：]\s*[^\n]+|-----BEGIN [^-]*PRIVATE KEY-----`)
 
 func cleanNote(text string) string {
 	return strings.TrimSpace(sensitiveNote.ReplaceAllString(credentialText.ReplaceAllString(text, "[已隐藏]"), "[已隐藏]"))
+}
+
+type memoryReference struct {
+	ID        string    `json:"id"`
+	Revision  int64     `json:"revision"`
+	Source    string    `json:"source"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+func prepareProjectMemory(notes []projectMemory, limit int) (string, []memoryReference) {
+	var memory strings.Builder
+	var references []memoryReference
+	for _, note := range notes {
+		if memory.Len()+len(note.Content)+3 > limit {
+			continue
+		}
+		memory.WriteString("\n- " + note.Content)
+		references = append(references, memoryReference{ID: note.ID, Revision: note.Revision, Source: note.Source, UpdatedAt: note.UpdatedAt})
+	}
+	return memory.String(), references
+}
+
+func activeProjectNotes(db *gorm.DB, plugin string) ([]projectMemory, error) {
+	var notes []projectMemory
+	err := db.Where("plugin_id=? AND (expires_at IS NULL OR expires_at>now())", plugin).Order("updated_at DESC,id").Limit(20).Find(&notes).Error
+	return notes, err
 }
 
 func (s *server) projectNotes(c *gin.Context) {
@@ -40,18 +69,28 @@ func (s *server) projectNotes(c *gin.Context) {
 	if c.Request.Method == "GET" {
 		rows := []projectMemory{}
 		if !report(c, db.Where("plugin_id=?", plugin).Order("updated_at DESC,id").Find(&rows).Error) {
+			now := time.Now()
+			for i := range rows {
+				rows[i].Expired = rows[i].ExpiresAt != nil && !rows[i].ExpiresAt.After(now)
+			}
 			c.JSON(200, rows)
 		}
 		return
 	}
 	var input struct {
 		Content, Source string
+		ExpiresAt       *time.Time
+		ClearExpiry     bool
 		Revision        int64
 	}
 	if !bind(c, &input) {
 		return
 	}
-	row := projectMemory{PluginID: plugin, Content: cleanNote(input.Content), Revision: 1, Source: "手动添加", UpdatedAt: time.Now()}
+	if c.Request.Method != "DELETE" && input.ExpiresAt != nil && (input.ClearExpiry || !input.ExpiresAt.After(time.Now())) {
+		fail(c, 400, "到期时间须晚于当前时间")
+		return
+	}
+	row := projectMemory{ExpiresAt: input.ExpiresAt, PluginID: plugin, Content: cleanNote(input.Content), Revision: 1, Source: "手动添加", UpdatedAt: time.Now()}
 	if c.Request.Method != "DELETE" && (row.Content == "" || utf8.RuneCountInString(row.Content) > 800 || row.Content != strings.TrimSpace(input.Content)) {
 		fail(c, 400, "记忆需为 1 至 800 字，不能包含密钥或密码")
 		return
@@ -70,7 +109,11 @@ func (s *server) projectNotes(c *gin.Context) {
 	if c.Request.Method == "DELETE" {
 		q = q.Delete(&projectMemory{})
 	} else {
-		q = q.Updates(map[string]any{"content": row.Content, "revision": input.Revision + 1, "updated_at": row.UpdatedAt})
+		changes := map[string]any{"content": row.Content, "revision": input.Revision + 1, "updated_at": row.UpdatedAt}
+		if input.ExpiresAt != nil || input.ClearExpiry {
+			changes["expires_at"] = input.ExpiresAt
+		}
+		q = q.Updates(changes)
 	}
 	if report(c, q.Error) {
 		return

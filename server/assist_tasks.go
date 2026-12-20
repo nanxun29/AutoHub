@@ -21,6 +21,9 @@ CREATE INDEX ai_assist_tasks_expiry ON ai_assist_tasks(updated_at)`
 var activeAssistTasks sync.Map
 
 type assistSnapshot struct {
+	ContextVersion                            int               `json:",omitempty"`
+	DraftRevision                             int64             `json:",omitempty"`
+	MemoryReferences                          []memoryReference `json:",omitempty"`
 	Completed                                 []int
 	Breakdown                                 map[string]int
 	DeviceID, ParentID, AttachmentID, Summary string
@@ -38,10 +41,14 @@ type assistSnapshot struct {
 	Valid                                     bool
 }
 type assistProgress struct {
-	Label, Summary, Tool string
-	OK, Pending, Unknown bool
-	Started              time.Time
-	Elapsed              int64
+	CallID                                       string `json:",omitempty"`
+	CallSequence, ResultSequence, ContextVersion int
+	DraftRevision                                int64
+	HasImage                                     bool
+	Label, Summary, Tool                         string
+	OK, Pending, Unknown                         bool
+	Started                                      time.Time
+	Elapsed                                      int64
 }
 
 func (snap *assistSnapshot) update(event string, payload any, rev int64) {
@@ -51,6 +58,9 @@ func (snap *assistSnapshot) update(event string, payload any, rev int64) {
 	case "context":
 		info := payload.(contextUsage)
 		snap.Breakdown = info.Breakdown
+		snap.MemoryReferences = info.MemoryReferences
+		snap.ContextVersion = info.ContextVersion
+		snap.DraftRevision = info.DraftRevision
 		snap.Tokens = info.Tokens
 		snap.Window = info.Window
 		snap.Estimated = info.Estimated
@@ -69,13 +79,29 @@ func (snap *assistSnapshot) update(event string, payload any, rev int64) {
 	case "tool_call":
 		step := payload.(aiToolStep)
 		snap.Stage = step.Label
-		snap.Steps = append(snap.Steps, assistProgress{Tool: step.Tool, Label: step.Label, Started: time.Now(), Pending: true})
+		snap.Steps = append(snap.Steps, assistProgress{
+			CallID: step.ID, CallSequence: snap.Sequence, ContextVersion: snap.ContextVersion,
+			DraftRevision: rev, Tool: step.Tool, Label: step.Label, Started: time.Now(), Pending: true,
+		})
 	case "tool_result":
 		if len(snap.Steps) == 0 {
 			return
 		}
 		step := payload.(aiToolStep)
-		p := &snap.Steps[len(snap.Steps)-1]
+		index := len(snap.Steps) - 1
+		for index >= 0 {
+			candidate := snap.Steps[index]
+			if candidate.Pending && candidate.CallID == step.ID {
+				break
+			}
+			index--
+		}
+		if index < 0 {
+			return
+		}
+		p := &snap.Steps[index]
+		p.ResultSequence = snap.Sequence
+		p.HasImage = step.ImageBase64 != ""
 		p.Pending = false
 		p.OK = step.OK
 		p.Elapsed = time.Since(p.Started).Milliseconds()

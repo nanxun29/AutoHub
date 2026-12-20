@@ -14,6 +14,8 @@ import (
 )
 
 type assistWorkspace struct {
+	contextVersion                   int
+	memoryReferences                 []memoryReference
 	completed                        []int
 	reviews                          int
 	initialInvalid                   bool
@@ -82,6 +84,15 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 		out = append(out, aiToolDefinition{Type: "function", Function: aiToolFunctionSchema{Name: name, Description: workspaceDescriptions[name], Parameters: gin.H{"type": "object", "properties": props, "required": required}}})
 	}
 	return out
+}
+
+func toolReference(tools []aiToolDefinition) string {
+	var docs strings.Builder
+	docs.WriteString(advancedNodeGuide)
+	for _, tool := range tools {
+		fmt.Fprintf(&docs, "%s %s\n", tool.Function.Name, encoded(tool.Function))
+	}
+	return docs.String()
 }
 
 func toolAnswer(s string, err error) aiToolOutput {
@@ -166,7 +177,12 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 	switch c.Tool {
 	case "search_docs":
 		for _, line := range strings.Split(w.docs+"\n"+assistGuide, "\n") {
-			add("内置说明", line)
+			if q != "" && strings.HasPrefix(line, q+" ") {
+				return none, toolAnswer(line, nil)
+			}
+			if strings.Contains(strings.ToLower(line), strings.ToLower(q)) && b.Len() < 8000 {
+				b.WriteString(line + "\n")
+			}
 		}
 	case "search_project":
 		raw, _ := json.Marshal(graph)

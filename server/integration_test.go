@@ -736,6 +736,28 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	request("DELETE", memoryPath+"/"+note.ID, map[string]int{"revision": 1}, "", 409)
 	request("DELETE", "/plugins/unrelated/memories/"+note.ID, map[string]int{"revision": 2}, "", 409)
 	request("DELETE", memoryPath+"/"+note.ID, map[string]int{"revision": 2}, "", 204)
+	t.Run("memory expiry and renewal", func(t *testing.T) {
+		request("POST", memoryPath, map[string]any{"content": "old", "expiresAt": time.Now().Add(-time.Hour)}, "", 400)
+		var n projectMemory
+		if err := json.Unmarshal(request("POST", memoryPath, map[string]any{"content": "temporary", "expiresAt": time.Now().Add(time.Hour)}, "", 201), &n); err != nil || n.ExpiresAt == nil {
+			t.Fatalf("missing expiry %v", err)
+		}
+		if err := db.Model(&projectMemory{}).Where("id=?", n.ID).Update("expires_at", time.Now().Add(-time.Hour)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if active, err := activeProjectNotes(db, manifest.ID); err != nil || len(active) != 0 {
+			t.Fatalf("expired memory injected %v", err)
+		}
+		var rows []projectMemory
+		if json.Unmarshal(request("GET", memoryPath, nil, "", 200), &rows) != nil || len(rows) != 1 || !rows[0].Expired {
+			t.Fatal("expired note lost")
+		}
+		request("PUT", memoryPath+"/"+n.ID, map[string]any{"revision": 1, "content": "renew", "clearExpiry": true}, "", 204)
+		if active, err := activeProjectNotes(db, manifest.ID); err != nil || len(active) != 1 || active[0].ExpiresAt != nil {
+			t.Fatal("renewal failed")
+		}
+		request("DELETE", memoryPath+"/"+n.ID, map[string]int{"revision": 2}, "", 204)
+	})
 	request("DELETE", "/plugins/"+manifest.ID, nil, "", 204)
 	request("DELETE", "/plugins/"+manifest.ID, nil, "", 404)
 

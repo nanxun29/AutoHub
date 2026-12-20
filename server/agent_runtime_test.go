@@ -18,6 +18,38 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestToolEvidenceMatchesPendingCall(t *testing.T) {
+	snapshot := assistSnapshot{ContextVersion: 3}
+	snapshot.update("tool_call", aiToolStep{ID: "first"}, 7)
+	snapshot.update("tool_call", aiToolStep{ID: "second"}, 7)
+	snapshot.update("tool_result", aiToolStep{ID: "first", OK: true, ImageBase64: "image"}, 8)
+	snapshot.update("tool_result", aiToolStep{ID: "first", OK: false}, 8)
+	step := snapshot.Steps[0]
+	if step.Pending || !step.OK || !step.HasImage || step.ContextVersion != 3 || step.DraftRevision != 7 || step.CallSequence != 1 || step.ResultSequence != 3 || !snapshot.Steps[1].Pending {
+		t.Fatal(snapshot.Steps)
+	}
+}
+
+func TestReplanAfterUserInput(t *testing.T) {
+	workspace := assistWorkspace{tasks: []string{"confirmed", "pending"}, completed: []int{1}}
+	messages := workspace.replan(nil, []string{"new scope", "latest input"})
+	if len(messages) != 3 || messages[2].Content != "latest input" || len(workspace.tasks) > 0 || len(workspace.completed) > 0 {
+		t.Fatal("stale plan or lost instruction")
+	}
+	history := messages[0].Content.(string)
+	if !strings.Contains(history, "confirmed") || !strings.Contains(history, "pending") {
+		t.Fatal("lost task context")
+	}
+}
+
+func TestToolReferenceHonorsAvailability(t *testing.T) {
+	w := assistWorkspace{}
+	readOnly := toolReference(w.tools(true))
+	if strings.Contains(readOnly, "save_template_image ") || !strings.Contains(readOnly, "search_docs ") || !strings.Contains(readOnly, "CallSubflow") {
+		t.Fatal("incorrect tool documentation")
+	}
+}
+
 func TestAgentCyclesAndProgress(t *testing.T) {
 	for period := 1; period <= 5; period++ {
 		var g assistGuard

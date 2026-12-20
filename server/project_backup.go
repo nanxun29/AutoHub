@@ -35,7 +35,7 @@ var projectParts = []archivePart{
 	{"plugins", "workflow_history", "plugin_id,revision,assets_changed,graph,archived_at", ""},
 	{"plugins", "workflow_blobs", "digest,content", "WHERE EXISTS(SELECT 1 FROM workflow_history_assets a WHERE a.digest=workflow_blobs.digest)"},
 	{"plugins", "workflow_history_assets", "plugin_id,revision,kind,name,width,height,digest", ""},
-	{"memory", "project_memories", "id,plugin_id,content,source,revision,updated_at", ""},
+	{"memory", "project_memories", "id,plugin_id,content,source,revision,updated_at,expires_at", ""},
 	{"config", "ai_configs", "id,name,base_url,api_key,model,vision,is_default,updated_at,max_tokens,context_window", ""},
 	{"config", "notification_receivers", "id,name,transport,url,credential,updated_at", ""},
 	{"devices", "devices", "id,name,token_hash,revoked", ""},

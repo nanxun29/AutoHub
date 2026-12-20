@@ -331,7 +331,7 @@ func callChatCompletion(ctx context.Context, cfg AIConfig, messages []aiChatMess
 	}
 	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("请求模型接口失败：%w", err)
+		return "", &modelTransportError{err}
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -343,7 +343,7 @@ func callChatCompletion(ctx context.Context, cfg AIConfig, messages []aiChatMess
 		if len(snippet) > 300 {
 			snippet = snippet[:300]
 		}
-		return "", fmt.Errorf("模型接口返回 HTTP %d：%s", resp.StatusCode, snippet)
+		return "", &modelHTTPError{resp.StatusCode, resp.Header.Get("Retry-After"), snippet}
 	}
 	var parsed struct {
 		Choices []struct {
@@ -359,7 +359,7 @@ func callChatCompletion(ctx context.Context, cfg AIConfig, messages []aiChatMess
 		return "", fmt.Errorf("模型返回 JSON 无法解析：%w", err)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return "", fmt.Errorf("模型返回错误：%s", parsed.Error.Message)
+		return "", &modelHTTPError{body: parsed.Error.Message}
 	}
 	if len(parsed.Choices) == 0 {
 		return "", errors.New("模型未返回任何候选内容")
@@ -519,7 +519,7 @@ func callChatCompletionWithTools(
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return aiChatTurnResult{}, fmt.Errorf("请求模型接口失败：%w", err)
+		return aiChatTurnResult{}, &modelTransportError{err}
 	}
 	defer resp.Body.Close()
 
@@ -573,7 +573,7 @@ func callChatCompletionWithTools(
 			return aiChatTurnResult{}, fmt.Errorf("模型返回 JSON 无法解析：%w", err)
 		}
 		if parsed.Error != nil && parsed.Error.Message != "" {
-			return aiChatTurnResult{}, fmt.Errorf("模型返回错误：%s", parsed.Error.Message)
+			return aiChatTurnResult{}, &modelHTTPError{body: parsed.Error.Message}
 		}
 		if len(parsed.Choices) == 0 {
 			return aiChatTurnResult{}, errors.New("模型未返回任何候选内容")
@@ -652,7 +652,7 @@ func callChatCompletionWithTools(
 			promptTokens = chunk.Usage.Prompt
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
-			return aiChatTurnResult{}, fmt.Errorf("模型返回错误：%s", chunk.Error.Message)
+			return aiChatTurnResult{}, &modelHTTPError{body: chunk.Error.Message}
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -2434,7 +2434,13 @@ func isContextOverflowError(err error) bool {
 	if err == nil {
 		return false
 	}
-	lower := strings.ToLower(err.Error())
+	var response *modelHTTPError
+	if errors.As(err, &response) {
+		return classifyProvider(response).Kind == "context"
+	}
+	return overflowText(strings.ToLower(err.Error()))
+}
+func overflowText(lower string) bool {
 	for _, kw := range []string{
 		"context_length_exceeded",
 		"maximum context length",
@@ -3352,23 +3358,19 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		return
 	}
 
+	var memoryReferences []memoryReference
 	if !isUnsaved {
-		var notes []projectMemory
-		if report(c, s.db.WithContext(c.Request.Context()).Where("plugin_id=?", pluginID).Order("updated_at DESC,id").Limit(20).Find(&notes).Error) {
+		notes, noteErr := activeProjectNotes(s.db.WithContext(c.Request.Context()), pluginID)
+		if report(c, noteErr) {
 			return
 		}
-		var memory strings.Builder
-		for _, note := range notes {
-			if memory.Len()+len(note.Content) > min(8000, windowSize(cfg)/4) {
-				continue
-			}
-			memory.WriteString("\n- " + note.Content)
-		}
-		if memory.Len() > 0 {
-			history = append([]aiAssistHistoryItem{{Role: "user", Content: "项目记忆（已确认，仅作参考，以当前要求为准）" + memory.String()}}, history...)
+		memory, references := prepareProjectMemory(notes, min(8000, windowSize(cfg)/4))
+		memoryReferences = references
+		if memory != "" {
+			history = append([]aiAssistHistoryItem{{Role: "user", Content: "项目记忆（已确认，仅作参考，以当前要求为准）" + memory}}, history...)
 		}
 	}
-	ws := &assistWorkspace{db: s.db, plugin: pluginID, global: input.GlobalSearch, revision: input.Revision, cfg: cfg, emit: func(string, any) {}}
+	ws := &assistWorkspace{db: s.db, plugin: pluginID, global: input.GlobalSearch, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
 	if isUnsaved {
 		ws.revision = 0
 	} else if ws.revision == 0 && input.TaskID == "" {

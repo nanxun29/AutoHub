@@ -563,7 +563,7 @@ type TaskSnapshot = {
   Goal: string; Stage: string; Tasks?: string[]; Reply: string; Error: string;
   Sequence: number; Workflow?: WorkflowPayload; Revision: number; Valid: boolean;
   Question?: ChatQuestion;
-  Steps?: { Label: string; Summary: string; OK: boolean; Pending: boolean; Unknown: boolean; Elapsed: number }[];
+  Steps?: { CallID?:string; CallSequence?:number; ResultSequence?:number; ContextVersion?:number; DraftRevision?:number; HasImage?:boolean; Label: string; Summary: string; OK: boolean; Pending: boolean; Unknown: boolean; Elapsed: number }[];
 };
 
 type TaskRow = { ID: string; Status: string; Goal: string; UpdatedAt: string };
@@ -1815,7 +1815,15 @@ export default function AIAssistModal({
             {eventLog.length > 0 && <details><summary>执行记录 · 最近 {eventLog.length} 条</summary>
               {eventLog.map(event => <div key={event.Seq}>#{event.Seq} {new Date(event.CreatedAt).toLocaleTimeString()} {event.Kind} {String(event.Payload?.label ?? event.Payload?.stage ?? event.Payload?.status ?? '')}</div>)}
             </details>}
-            {snapshot.Steps?.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}</div>)}
+            {snapshot.Steps?.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}
+              {step.CallSequence ? <details>
+                <summary>调用记录 #{step.CallSequence}{step.ResultSequence ? ' → #'+step.ResultSequence : ''}</summary>
+                <Typography.Text type="secondary">
+                  上下文版本 {step.ContextVersion || '—'} · 草稿版本 {step.DraftRevision || '—'}{step.HasImage?' · 返回过图片':''}
+                </Typography.Text>
+                {step.CallID && <div><Typography.Text copyable>{step.CallID}</Typography.Text></div>}
+              </details> : null}
+            </div>)}
             {snapshot.Error && <div>{snapshot.Error}</div>}
             {snapshot.Reply && <MarkdownView content={snapshot.Reply} />}
             {snapshot.Inbox?.map((v,i) => <div key={i}>待处理 · {v}</div>)}

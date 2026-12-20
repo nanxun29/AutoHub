@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,9 +11,12 @@ import (
 )
 
 type contextUsage struct {
-	Breakdown      map[string]int
-	Tokens, Window int
-	Estimated      bool
+	ContextVersion   int               `json:",omitempty"`
+	DraftRevision    int64             `json:",omitempty"`
+	MemoryReferences []memoryReference `json:",omitempty"`
+	Breakdown        map[string]int
+	Tokens, Window   int
+	Estimated        bool
 }
 
 type modelHTTPError struct {
@@ -22,32 +24,37 @@ type modelHTTPError struct {
 	retryAfter, body string
 }
 
-func (e *modelHTTPError) Error() string {
-	return fmt.Sprintf("模型接口返回 HTTP %d：%s", e.status, e.body)
-}
 func modelDelay(err error, n int) (time.Duration, bool) {
-	if n >= 3 || err == nil || errors.Is(err, context.Canceled) || isContextOverflowError(err) {
+	if n < 0 || n >= 3 || err == nil || !modelFailureFor(err).Retry {
 		return 0, false
 	}
 	delay := time.Second << n
 	var response *modelHTTPError
 	if errors.As(err, &response) {
-		if response.status != 429 && response.status != 408 && response.status < 500 {
-			return 0, false
-		}
-		if sec, e := strconv.Atoi(response.retryAfter); e == nil && sec >= 0 && sec <= 1200 {
+		if sec, e := strconv.Atoi(response.retryAfter); e == nil && sec >= 0 {
+			if sec > 1200 {
+				return 0, false
+			}
 			delay = time.Duration(sec) * time.Second
 		} else if at, e := http.ParseTime(response.retryAfter); e == nil {
 			delay = max(0, time.Until(at))
+			if delay > 20*time.Minute {
+				return 0, false
+			}
 		}
 		return delay, true
 	}
-	var netErr net.Error
-	return delay, errors.As(err, &netErr) && netErr.Timeout()
+	return delay, true
 }
 
 func (cb aiAssistCallbacks) publish(kind string, data any) {
 	if cb.Workspace != nil && cb.Workspace.emit != nil {
+		if usage, ok := data.(contextUsage); kind == "context" && ok {
+			usage.MemoryReferences = cb.Workspace.memoryReferences
+			usage.ContextVersion = cb.Workspace.contextVersion
+			usage.DraftRevision = cb.Workspace.revision
+			data = usage
+		}
 		cb.Workspace.emit(kind, data)
 	}
 }
@@ -79,12 +86,16 @@ func (cb aiAssistCallbacks) request(ctx context.Context, cfg AIConfig, messages 
 			return aiChatTurnResult{}, ctx.Err()
 		}
 		delay, ok := modelDelay(err, n)
+		if deadline, exists := ctx.Deadline(); exists && time.Until(deadline) <= delay {
+			ok = false
+		}
 		if !ok || sent {
 			return turn, err
 		}
-		cb.publish("retry", map[string]any{"attempt": n + 1, "delayMs": delay.Milliseconds()})
+		failure := modelFailureFor(err)
+		cb.publish("retry", map[string]any{"kind": failure.Kind, "attempt": n + 1, "delayMs": delay.Milliseconds()})
 		if cb.OnStage != nil {
-			cb.OnStage(fmt.Sprintf("模型暂时不可用，%s 后重试（%d/3）", delay, n+1))
+			cb.OnStage(fmt.Sprintf("%s。%s 后重试（%d/3）", strings.Split(failure.Hint, "，")[0], delay, n+1))
 		}
 		select {
 		case <-ctx.Done():
@@ -200,6 +211,5 @@ func (cb aiAssistCallbacks) manageContext(ctx context.Context, cfg AIConfig, m [
 			m = shorter
 		}
 	}
-	cb.publish("context", describeContext(m, toolChars, window, 0))
 	return m
 }
