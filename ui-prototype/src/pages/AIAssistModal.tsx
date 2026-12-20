@@ -49,6 +49,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import AgentContext, { type Usage } from './AgentContext';
 import { applies, persistSummary, restoreSummary, type StoredSummary, type Compact } from './chatSummary';
 import { api, json, online, type Device, type Manifest } from '../api';
+import { useResponsiveAIDrawer } from './console/useSoftKeyboard';
 import './AIAssistModal.css';
 import {readAssistantStream} from './assistantStream';
 import type { AIConfigItem } from './AISettings';
@@ -1725,6 +1726,7 @@ export default function AIAssistModal({
     ? SLASH_ACTIONS.find((a) => a.key === selectedAction)
     : undefined;
 
+  const responsiveDrawer = useResponsiveAIDrawer();
   const themeVars = {
     '--ai-chat-user-bg': token.colorPrimary,
     '--ai-chat-user-text': token.colorTextLightSolid,
@@ -1733,15 +1735,16 @@ export default function AIAssistModal({
     '--ai-chat-code-bg': token.colorFillTertiary,
     '--ai-chat-border': token.colorBorderSecondary,
     '--ai-chat-muted': token.colorTextSecondary,
+    '--ai-kb-inset': `${responsiveDrawer.keyboardInset}px`,
   } as CSSProperties;
 
   return (
     <Drawer
       open={open}
       placement="right"
-      size="min(500px, 100vw)"
-      rootClassName="workflow-assistant"
-      mask={false}
+      size={docked ? 500 : responsiveDrawer.width}
+      rootClassName={responsiveDrawer.fullscreen ? 'workflow-assistant ai-drawer-fullscreen' : 'workflow-assistant'}
+      mask={responsiveDrawer.fullscreen}
       onClose={onClose}
       title={
         <Space size={6}>

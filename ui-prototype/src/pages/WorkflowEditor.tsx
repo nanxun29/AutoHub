@@ -1035,6 +1035,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [autoSavedAt, setAutoSavedAt] = useState('');
   const editSeqRef = useRef(0);
   const [tab, setTab] = useState<typeof sideTools[number]['key']>();
+  const [nodeFullscreen, setNodeFullscreen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [jsonDirty, setJSONDirty] = useState(false);
@@ -2466,6 +2467,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       </Space>} />}
     {jsonDirty && <Alert type="info" showIcon title="应用或放弃 JSON 改动后，可继续编辑画布、保存和发布。" />}
     <div className="workflow-stage" aria-busy={busy}>
+      {showTools && <div className="workflow-narrow-bar" role="tablist" aria-label="窄屏编辑切换">
+        <Button size="small" type={!tab && !nodeFullscreen ? 'primary' : 'default'}
+          onClick={() => { setTab(undefined); setNodeFullscreen(false); }}>画布</Button>
+        <Button size="small" type={tab ? 'primary' : 'default'}
+          onClick={() => { setNodeFullscreen(false); openPanel(tab ? undefined : 'settings'); }}>工具</Button>
+        <Button size="small" type={nodeFullscreen ? 'primary' : 'default'} disabled={!step}
+          onClick={() => { setTab(undefined); setNodeFullscreen((v) => !v); }}>属性</Button>
+      </div>}
       {showTools && <nav className="workflow-floating workflow-rail" aria-label="画布工具">
         {sideTools.map(tool => <Tooltip key={tool.key} title={tab === tool.key ? null : tool.name} placement="right">
           <Button type={tab === tool.key ? 'primary' : 'text'} aria-label={tool.name} aria-expanded={tab === tool.key}
@@ -2625,8 +2634,15 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         </div>
       </Modal>
       {showNode && step && <Card key={step.id} size="small" id="workflow-node-panel" title={step.loop ? '循环属性' : '节点属性'}
-        extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => setSelected(undefined)} />}
-        className="workflow-sidebar workflow-node-sidebar">
+        extra={<Space size={2}>
+          <Tooltip title={nodeFullscreen ? '退出全屏属性（返回原节点与视口）' : '全屏编辑属性'}>
+            <Button size="small" type="text" icon={nodeFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              aria-label={nodeFullscreen ? '退出全屏属性' : '全屏编辑属性'}
+              onClick={() => setNodeFullscreen((v) => !v)} />
+          </Tooltip>
+          <Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => { setNodeFullscreen(false); setSelected(undefined); }} />
+        </Space>}
+        className={`workflow-sidebar workflow-node-sidebar${nodeFullscreen ? ' workflow-node-fullscreen' : ''}`}>
         <PanelHandle side="right" width={panelWidth} change={setPanelWidth}/>
         <ParameterNavigator />
         <fieldset disabled={locked} className="workflow-fields">
