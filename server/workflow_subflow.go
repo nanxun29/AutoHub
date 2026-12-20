@@ -27,8 +27,10 @@ type WorkflowSubflow struct {
 }
 
 type WorkflowSubflowCall struct {
-	SubflowID string            `json:"subflowId"`
-	Inputs    map[string]string `json:"inputs,omitempty"`
+	SubflowID   string            `json:"subflowId"`
+	LocalInputs bool              `json:"localInputs,omitempty"`
+	Outputs     map[string]string `json:"outputs,omitempty"`
+	Inputs      map[string]string `json:"inputs,omitempty"`
 }
 
 type packagedSubflowGraph struct {
@@ -50,9 +52,16 @@ func (c *WorkflowSubflowCall) validate(incomplete bool) error {
 	if len(c.Inputs) > 32 {
 		return badRequest("子流程入参变量不能超过 32 个")
 	}
+	destinations := map[string]bool{}
+	for k, dest := range c.Outputs {
+		if _, ok := c.Inputs[k]; !c.LocalInputs || !ok || !varNamePattern.MatchString(dest) || destinations[dest] {
+			return badRequest("返回参数须引用已声明的局部参数，目标变量名须有效且不能重复")
+		}
+		destinations[dest] = true
+	}
 	for k, v := range c.Inputs {
 		name := strings.TrimSpace(k)
-		if !varNamePattern.MatchString(name) {
+		if !varNamePattern.MatchString(name) || c.LocalInputs && k != name {
 			return badRequest(fmt.Sprintf("子流程入参变量名无效：%q", k))
 		}
 		if len(v) > 2000 {
@@ -399,12 +408,18 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 			// A call can itself end an iteration. Route natural exits through a
 			// single continuation so the return never competes with the entry.
 			var continuation *WorkflowNode
-			if raw.ReturnTo != "" {
+			params := raw.Subflow.params(callPath)
+			var outputs []WorkflowNode
+			if raw.ReturnTo != "" || len(raw.Subflow.Outputs) > 0 {
 				continuation = &WorkflowNode{ID: prefix + "__exit", Recognition: "DirectHit", Action: "DoNothing", Next: raw.Next, NextBranches: slices.Clone(raw.NextBranches), ReturnTo: raw.ReturnTo, BreakLoop: raw.BreakLoop}
+			}
+			if continuation != nil {
+				outputs = raw.Subflow.exportNodes(prefix, params, continuation.ID, raw.OnError)
 			}
 			remapped := make([]WorkflowNode, 0, len(innerExpanded))
 			for _, in := range innerExpanded {
 				rn := rewriteNodeIDs(in, remap)
+				params.bind(&rn)
 				if rn.Label == "" {
 					rn.Label = in.ID
 				}
@@ -417,6 +432,9 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 					rn.NextBranches = slices.Clone(raw.NextBranches)
 					if continuation != nil {
 						rn.Next = continuation.ID
+						if len(outputs) > 0 {
+							rn.Next = outputs[0].ID
+						}
 						rn.NextBranches = nil
 					}
 				}
@@ -449,7 +467,7 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 						Recognition: "DirectHit",
 						Action:      "SetVariable",
 						Variable: &WorkflowVariable{
-							Name:  strings.TrimSpace(k),
+							Name:  params.name(strings.TrimSpace(k)),
 							Value: raw.Subflow.Inputs[k],
 							Op:    "set",
 						},
@@ -467,6 +485,7 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 			bridge.Next = entryTarget
 			bridge.ReturnTo, bridge.BreakLoop = "", false
 			if continuation != nil {
+				remapped = append(remapped, outputs...)
 				remapped = append(remapped, *continuation)
 			}
 			bridge.NextBranches = nil

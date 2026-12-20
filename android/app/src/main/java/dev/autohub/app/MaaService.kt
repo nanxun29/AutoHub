@@ -274,15 +274,14 @@ class MaaService : IMaaService.Stub() {
                     val op = cfg.optString("op", "set").trim().lowercase()
                     val rawVal = cfg.optString("value")
                     val regex = cfg.optString("regex").trim()
-                    val resolved = if (op == "inc") {
+                    if (op == "inc") {
                         variables.increment(name, variables.resolve(rawVal))
                     } else {
                         val interpolated = variables.resolve(rawVal)
                         val finalVal = if (regex.isNotEmpty()) WorkflowVariables.extractText(interpolated, regex) else interpolated
                         variables.set(name, finalVal)
-                        finalVal
                     }
-                    diagnostics.stage("变量「$name」已设置为「${resolved.take(30)}」")
+                    diagnostics.stage("已设置变量「$name」")
                     1.toByte()
                 }.getOrDefault(0.toByte())
             }
@@ -317,7 +316,7 @@ class MaaService : IMaaService.Stub() {
                                         val extracted = WorkflowVariables.extractText(rawText, rule.second)
                                         variables.set(rule.first, extracted)
                                         variables.set("last_text", extracted)
-                                        diagnostics.stage("已提取变量「${rule.first}」= ${extracted.take(30)}")
+                                        diagnostics.stage("已提取变量「${rule.first}」")
                                     }
                                 } finally {
                                     if (box != null) maa.MaaRectDestroy(box)
