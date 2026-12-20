@@ -48,6 +48,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import AgentContext, { type Usage } from './AgentContext';
 import { applies, persistSummary, restoreSummary, type StoredSummary, type Compact } from './chatSummary';
 import { api, json, online, type Device, type Manifest } from '../api';
+import { useResponsiveAIDrawer } from './console/useSoftKeyboard';
 import './AIAssistModal.css';
 import type { AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
@@ -1685,6 +1686,7 @@ export default function AIAssistModal({
     ? SLASH_ACTIONS.find((a) => a.key === selectedAction)
     : undefined;
 
+  const responsiveDrawer = useResponsiveAIDrawer();
   const themeVars = {
     '--ai-chat-user-bg': token.colorPrimary,
     '--ai-chat-user-text': token.colorTextLightSolid,
@@ -1693,14 +1695,16 @@ export default function AIAssistModal({
     '--ai-chat-code-bg': token.colorFillTertiary,
     '--ai-chat-border': token.colorBorderSecondary,
     '--ai-chat-muted': token.colorTextSecondary,
+    '--ai-kb-inset': `${responsiveDrawer.keyboardInset}px`,
   } as CSSProperties;
 
   return (
     <Drawer
       open={open}
       placement="right"
-      size={500}
-      mask={false}
+      size={responsiveDrawer.width}
+      rootClassName={responsiveDrawer.fullscreen ? 'ai-drawer-fullscreen' : undefined}
+      mask={responsiveDrawer.fullscreen}
       onClose={onClose}
       title={
         <Space size={6}>
