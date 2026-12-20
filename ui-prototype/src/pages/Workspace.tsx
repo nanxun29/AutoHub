@@ -877,7 +877,7 @@ function RunPanel({
         </Space>
       </Flex>
 
-      {(pages > 1 || unreadCount > 0) && (
+      {(pages > 1 || unreadCount > 0 || onlyErrors || !!logQuery) && (
         <Flex wrap gap={8} align="center">
           {pages > 1 && (
             <Pagination
@@ -889,18 +889,32 @@ function RunPanel({
               onChange={(page) => setLogPage(page === pages ? undefined : page)}
             />
           )}
-          <Button
-            size="small"
-            type={unreadCount > 0 ? 'primary' : 'default'}
-            disabled={!isViewingHistory && unreadCount === 0}
-            onClick={() => {
-              setLogPage(undefined);
-              setUnreadCount(0);
-              logBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-            }}
-          >
-            {unreadCount > 0 ? `返回最新（新增 ${unreadCount} 条）` : '跟随最新'}
-          </Button>
+          {(pages > 1 || unreadCount > 0) && (
+            <Button
+              size="small"
+              type={unreadCount > 0 ? 'primary' : 'default'}
+              disabled={!isViewingHistory && unreadCount === 0}
+              onClick={() => {
+                setLogPage(undefined);
+                setUnreadCount(0);
+                logBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+              }}
+            >
+              {unreadCount > 0 ? `返回最新（新增 ${unreadCount} 条）` : '跟随最新'}
+            </Button>
+          )}
+          {(onlyErrors || !!logQuery) && (
+            <Button
+              size="small"
+              onClick={() => {
+                setOnlyErrors(false);
+                setLogQuery('');
+                setLogPage(undefined);
+              }}
+            >
+              重置过滤
+            </Button>
+          )}
           <MetaText value={`匹配 ${filteredEvents.length}/${events.length} 条`} />
         </Flex>
       )}
@@ -1481,6 +1495,7 @@ function Manager({
     <Select
       aria-label="执行设备"
       placeholder="选择设备"
+      style={{ width: isNarrow ? 'min(100%, calc(100vw - 24px))' : 240, maxWidth: '100%' }}
       value={device?.id}
       onChange={handleSelectDevice}
       options={data.devices.map((target) => ({
@@ -2701,6 +2716,7 @@ function Manager({
                       search={false}
                       options={false}
                       pagination={false}
+                      tableAlertRender={false}
                       dataSource={filteredDeviceTasks}
                       scroll={{ x: 600 }}
                       rowSelection={{

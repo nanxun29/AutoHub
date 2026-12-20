@@ -92,14 +92,16 @@ export type PerformanceResponse = {
 export type ScheduleSummary = {
   id: string;
   name: string;
-  deviceId: string;
+  deviceIds: string[];
+  deviceId?: string;
   enabled: boolean;
   nextRunAt?: string;
-  cronExpr?: string;
   timeOfDay?: string;
+  lastStatus?: string;
   lastError?: string;
   pauseReason?: string;
   groupName?: string;
+  failureLimit?: number;
 };
 
 export function fetchSuccessRate(
