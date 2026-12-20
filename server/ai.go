@@ -3549,7 +3549,44 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	c.JSON(200, res)
 }
 
+type sessionSummary struct {
+	Summary string `json:"summary"`
+	Through string `json:"through"`
+	Before  int    `json:"before"`
+	After   int    `json:"after"`
+}
+
+func sessionCompact(input *sessionSummary, raw json.RawMessage) (*JSON, error) {
+	if input == nil {
+		return nil, nil
+	}
+	var rows []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(input.Summary) == "" || len(input.Summary) > 24000 || input.Through == "" || input.Before <= 0 || input.After < 1 || input.After >= input.Before {
+		return nil, badRequest("压缩摘要无效")
+	}
+	found := false
+	for i, row := range rows {
+		if row.ID == input.Through {
+			if found || i >= len(rows)-4 {
+				return nil, badRequest("压缩范围无效，请保留最近四条消息")
+			}
+			found = true
+		}
+	}
+	if !found {
+		return nil, badRequest("对话已变化，请重新生成摘要")
+	}
+	data := encoded(input)
+	return &data, nil
+}
+
 type AIChatSession struct {
+	Compact   *JSON           `gorm:"type:jsonb" json:"compact,omitempty"`
 	Revision  int64           `json:"revision"`
 	PluginID  string          `gorm:"primaryKey" json:"pluginId"`
 	Messages  json.RawMessage `gorm:"type:jsonb" json:"messages"`
@@ -3630,6 +3667,7 @@ func (s *server) getAIChatSession(c *gin.Context) {
 		msgs = json.RawMessage("[]")
 	}
 	c.JSON(200, gin.H{
+		"compact":   session.Compact,
 		"revision":  session.Revision,
 		"pluginId":  session.PluginID,
 		"messages":  msgs,
@@ -3646,6 +3684,7 @@ func (s *server) saveAIChatSession(c *gin.Context) {
 		return
 	}
 	var input struct {
+		Compact  *sessionSummary `json:"compact"`
 		Revision int64           `json:"revision"`
 		Messages json.RawMessage `json:"messages"`
 	}
@@ -3665,17 +3704,21 @@ func (s *server) saveAIChatSession(c *gin.Context) {
 		fail(c, 404, "插件不存在，请先保存插件草稿")
 		return
 	}
-	s.writeSession(c, pluginID, input.Revision, sanitized)
+	compact, err := sessionCompact(input.Compact, sanitized)
+	if report(c, err) {
+		return
+	}
+	s.writeSession(c, pluginID, input.Revision, sanitized, compact)
 }
 
-func (s *server) writeSession(c *gin.Context, pluginID string, revision int64, messages json.RawMessage) {
+func (s *server) writeSession(c *gin.Context, pluginID string, revision int64, messages json.RawMessage, compact *JSON) {
 	db := s.db.WithContext(c.Request.Context())
-	rec := AIChatSession{PluginID: pluginID, Revision: revision + 1, Messages: messages, UpdatedAt: time.Now()}
+	rec := AIChatSession{Compact: compact, PluginID: pluginID, Revision: revision + 1, Messages: messages, UpdatedAt: time.Now()}
 	var op *gorm.DB
 	if revision == 0 {
 		op = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&rec)
 	} else {
-		op = db.Model(&AIChatSession{}).Where("plugin_id=? AND revision=?", pluginID, revision).Select("messages", "revision", "updated_at").Updates(&rec)
+		op = db.Model(&AIChatSession{}).Where("plugin_id=? AND revision=?", pluginID, revision).Select("compact", "messages", "revision", "updated_at").Updates(&rec)
 	}
 	if report(c, op.Error) {
 		return
@@ -3693,5 +3736,5 @@ func (s *server) deleteAIChatSession(c *gin.Context) {
 	if !bind(c, &input) {
 		return
 	}
-	s.writeSession(c, c.Param("id"), input.Revision, json.RawMessage("[]"))
+	s.writeSession(c, c.Param("id"), input.Revision, json.RawMessage("[]"), nil)
 }

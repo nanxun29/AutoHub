@@ -126,7 +126,7 @@ func (s *server) summarizeProject(c *gin.Context) {
 		fail(c, 422, "没有可用的摘要或项目规则")
 		return
 	}
-	if input.Mode != "memory" && len(summary) >= len(raw) {
+	if input.Mode != "memory" && (len(summary)+1)/2 >= (len(raw)+1)/2 {
 		fail(c, 422, "未能缩短对话，已保留原上下文")
 		return
 	}

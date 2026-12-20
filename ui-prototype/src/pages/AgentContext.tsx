@@ -3,15 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api, json } from '../api';
 
 type Note = { id: string; revision: number; source: string; content: string; updatedAt: string };
-type Text = { id: string; role: string; content: string };
-type Summary = { summary: string; before: number; after: number };
-export type Compact = Summary & { plugin: string; prefix: Text[] };
+import { applies, type Text, type Compact, type Summary } from './chatSummary';
 export type Usage = { Tokens: number; Window: number; Estimated: boolean; Breakdown?: Record<string,number> };
 const signature = (list: Text[]) => JSON.stringify(list.map(m => [m.id,m.role,m.content]));
-export function applies(compact: Compact | undefined, plugin: string, rows: Text[]): compact is Compact {
-  return !!compact && compact.plugin === plugin && signature(compact.prefix) === signature(rows.slice(0,compact.prefix.length));
-}
-
 export default function AgentContext({plugin, configId, rows, usage, close, busy, compact, update, focus}: {
   plugin: string; configId?: string; rows: Text[]; usage?: Usage; close: () => void;
   busy: boolean; compact?: Compact; update: (c?: Compact) => void; focus: string;
@@ -22,6 +16,7 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
   const [content,setContent] = useState('');
   const [suggested,setSuggested] = useState(false);
   const [hint,setHint] = useState(focus);
+  const [preview,setPreview] = useState<Compact>();
   const [working,setWorking] = useState(false);
   const [error,setError] = useState('');
   const current = useRef(rows);
@@ -56,7 +51,7 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
     if (signal?.aborted) return;
     if (signature(current.current)!==signature(rows)) throw new Error('对话已变化，请重新生成。');
     if (memory) { setContent(response.summary); setSuggested(true); }
-    else update({...response,plugin,prefix});
+    else setPreview({...response,plugin,prefix:prefix.map(({id,role,content})=>({id,role,content}))});
   });
   return <Modal open title="上下文与项目记忆" onCancel={close} footer={null} width={560}>
     <Flex vertical gap={12}>
@@ -72,10 +67,16 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
       </details>
       {applies(compact,plugin,rows) && <Alert type="success" title={'早期对话约 ' + compact.before + ' → ' + compact.after + ' tokens'}
         description={<details><summary>查看摘要</summary>{compact.summary}</details>}
-        action={<Button onClick={()=>update()}>恢复原文</Button>} />}
+        action={<Button disabled={busy || working} onClick={()=>{update();setPreview(undefined);}}>恢复原文</Button>} />}
       <Input value={hint} onChange={e=>setHint(e.target.value)} placeholder="压缩时重点保留的内容（可选）" />
+      {preview && <Alert type="info" title={'摘要预览 · 约 '+preview.before+' → '+preview.after+' tokens'}
+        description={<div style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{preview.summary}</div>}
+        action={<Flex vertical gap={6}>
+          <Button type="primary" disabled={working || busy || !applies(preview,plugin,rows)} onClick={()=>{update(preview);setPreview(undefined);}}>应用摘要</Button>
+          <Button onClick={()=>setPreview(undefined)}>放弃</Button>
+        </Flex>} />}
       <Button disabled={busy || working || rows.length<5} onClick={()=>void summarize(false)}>压缩早期对话，保留最近 4 条</Button>
-      <Typography.Text type="secondary">压缩在本次会话的下一轮生效，原始聊天记录不变。请在任务暂停或结束后操作。</Typography.Text>
+      <Typography.Text type="secondary">应用后从下一轮生效，原文仍保留。已保存插件会同步摘要，压缩范围超出历史保留窗口时失效。</Typography.Text>
       {error && <Alert type="error" title={error} />}
       <Typography.Text strong>项目记忆</Typography.Text>
       {!plugin ? '保存插件后可使用项目记忆。' : <>

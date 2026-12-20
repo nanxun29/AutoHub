@@ -678,6 +678,29 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if err := json.Unmarshal(request("GET", sessionPath, nil, "", 200), &cleared); err != nil || cleared.Revision != 2 || string(cleared.Messages) != "[]" {
 		t.Fatalf("session not cleared: %+v", cleared)
 	}
+	t.Run("compressed session retains originals and clears stale summaries", func(t *testing.T) {
+		messages := []map[string]string{}
+		for _, id := range []string{"a", "b", "c", "d", "e"} {
+			messages = append(messages, map[string]string{"role": "user", "id": id, "content": "original"})
+		}
+		summary := sessionSummary{Summary: "短摘要", Through: "b", Before: 100, After: 12}
+		payload := map[string]any{"revision": 2, "messages": messages, "compact": &summary}
+		request("PUT", sessionPath, payload, "", 400)
+		summary.Through = "a"
+		request("PUT", sessionPath, payload, "", 200)
+		var session AIChatSession
+		if err := json.Unmarshal(request("GET", sessionPath, nil, "", 200), &session); err != nil || session.Compact == nil || !strings.Contains(string(*session.Compact), "短摘要") || strings.Count(string(session.Messages), "original") != 5 {
+			t.Fatal("summary or source lost", err)
+		}
+		request("PUT", sessionPath, payload, "", 409)
+		delete(payload, "compact")
+		payload["revision"] = 3
+		request("PUT", sessionPath, payload, "", 200)
+		var restored AIChatSession
+		if err := json.Unmarshal(request("GET", sessionPath, nil, "", 200), &restored); err != nil || restored.Compact != nil || strings.Count(string(restored.Messages), "original") != 5 {
+			t.Fatal("originals not restored", err)
+		}
+	})
 	memoryPath := "/plugins/" + manifest.ID + "/memories"
 	var note projectMemory
 	request("POST", memoryPath, map[string]string{"content": "密码：secret"}, "", 400)

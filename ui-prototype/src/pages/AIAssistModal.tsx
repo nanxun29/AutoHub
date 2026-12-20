@@ -45,7 +45,8 @@ import {
 } from 'antd';
 import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, TouchEvent, WheelEvent } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import AgentContext, { applies, type Compact, type Usage } from './AgentContext';
+import AgentContext, { type Usage } from './AgentContext';
+import { applies, persistSummary, restoreSummary, type StoredSummary, type Compact } from './chatSummary';
 import { api, json, online, type Device, type Manifest } from '../api';
 import './AIAssistModal.css';
 import type { AIConfigItem } from './AISettings';
@@ -739,11 +740,12 @@ export default function AIAssistModal({
   const writeSession = (id:string, rows:ChatMessage[]) => {
     const state = syncState.current;
     const payload = stripHeavyFields(rows);
-    const serialized = JSON.stringify(payload);
+    const summary = persistSummary(compact,id,rows,payload);
+    const serialized = JSON.stringify([payload,summary]);
     state.queue = state.queue.then(async () => {
       if (state.blocked || state.written === serialized) return;
       const result = await api<{revision:number}>('/plugins/'+encodeURIComponent(id)+'/ai-session',
-        json('PUT',{revision:state.revision, messages:payload}));
+        json('PUT',{revision:state.revision, messages:payload, compact:summary}));
       state.revision = result.revision;
       state.written = serialized;
     }).catch((e: Error)=>{
@@ -839,7 +841,7 @@ export default function AIAssistModal({
     let canceled = false;
     const originalRows = liveMessages.current;
     const state = syncState.current;
-    api<{ messages?: ChatMessage[]; revision?: number }>(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`)
+    api<{ messages?: ChatMessage[]; revision?: number; compact?:StoredSummary }>(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`)
       .then((res) => {
         if (canceled) return;
         serverHydratedKeyRef.current = key;
@@ -859,7 +861,10 @@ export default function AIAssistModal({
           return;
         }
         state.revision = res.revision ?? 0;
-        state.written = JSON.stringify(stripHeavyFields(remote));
+        const restored = restoreSummary(res.compact,trimmedId,remote);
+        setCompact(restored);
+        const stored = stripHeavyFields(remote);
+        state.written = JSON.stringify([stored,persistSummary(restored,trimmedId,remote,stored)]);
         setSyncError('');
         if (state.revision > 0) {
           setMessages(remote);
@@ -880,7 +885,7 @@ export default function AIAssistModal({
     if (sessionKeyRef.current !== key || (saved && serverHydratedKeyRef.current !== key)) return;
     saveMessages(pluginId, saved, messages);
     if (saved && pluginId.trim() && serverHydratedKeyRef.current === key) writeSession(pluginId.trim(), messages);
-  }, [pluginId, saved, messages, streamingId]);
+  }, [pluginId, saved, messages, streamingId, compact]);
 
   useEffect(() => {
     return () => {

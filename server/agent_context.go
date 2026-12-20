@@ -115,6 +115,22 @@ func summaryCut(messages []aiChatMessage) int {
 }
 
 func (cb aiAssistCallbacks) condense(ctx context.Context, cfg AIConfig, m []aiChatMessage) ([]aiChatMessage, bool) {
+	// Confirmed plugin memory has its own revision and budget. Keep it
+	// verbatim and out of the model-generated history summary.
+	if len(m) > 1 && m[1].Role == "user" {
+		if text, ok := m[1].Content.(string); ok && strings.HasPrefix(text, "项目记忆（已确认") {
+			history := append([]aiChatMessage{m[0]}, m[2:]...)
+			result, changed := cb.condenseHistory(ctx, cfg, history)
+			if !changed {
+				return m, false
+			}
+			return append([]aiChatMessage{m[0], m[1]}, result[1:]...), true
+		}
+	}
+	return cb.condenseHistory(ctx, cfg, m)
+}
+
+func (cb aiAssistCallbacks) condenseHistory(ctx context.Context, cfg AIConfig, m []aiChatMessage) ([]aiChatMessage, bool) {
 	cut := summaryCut(m)
 	if cut < 2 {
 		return compactAssistMessages(m, true)

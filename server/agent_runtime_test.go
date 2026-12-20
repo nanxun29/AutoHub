@@ -98,6 +98,12 @@ func TestAgentRetryAndSummary(t *testing.T) {
 	}))
 	defer host.Close()
 	m := []aiChatMessage{{Role: "system", Content: "rules"}, {Role: "user", Content: "目标：签到"}, {Role: "assistant", ToolCalls: []aiWireToolCall{{ID: "a"}}}, {Role: "tool", ToolCallID: "a", Content: "A"}, {Role: "user", Content: "只读"}, {Role: "assistant", ToolCalls: []aiWireToolCall{{ID: "b"}}}, {Role: "tool", ToolCallID: "b", Content: "B"}, {Role: "user", Content: "新要求"}}
+	memory := aiChatMessage{Role: "user", Content: "项目记忆（已确认，仅作参考）优先控件"}
+	withMemory := append([]aiChatMessage{m[0], memory}, m[1:]...)
+	kept, changed := (aiAssistCallbacks{}).condense(t.Context(), AIConfig{BaseURL: host.URL}, withMemory)
+	if !changed || len(kept) < 3 || kept[1].Content != memory.Content {
+		t.Fatal("lost confirmed project memory")
+	}
 	out, ok := (aiAssistCallbacks{}).condense(t.Context(), AIConfig{BaseURL: host.URL}, m)
 	if !ok || out[0].Content != "rules" || !strings.Contains(out[1].Content.(string), "只读") || out[len(out)-1].Content != "新要求" || out[2].Role == "tool" {
 		t.Fatal(out)
