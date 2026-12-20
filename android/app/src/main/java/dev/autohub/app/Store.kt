@@ -19,6 +19,8 @@ data class Record(@PrimaryKey val key: String, val value: String)
 interface Records {
     @Query("SELECT value FROM records WHERE `key` = :key") suspend fun get(key: String): String?
     @Query("SELECT * FROM records WHERE `key` LIKE :prefix || '%' ORDER BY rowid") suspend fun list(prefix: String): List<Record>
+    @Query("SELECT `key` FROM records WHERE `key` LIKE 'command:%' ORDER BY rowid DESC LIMIT 256 OFFSET :skip")
+    suspend fun commandKeys(skip: Int): List<String>
     @Upsert suspend fun put(record: Record)
     @Query("DELETE FROM records WHERE `key` = :key") suspend fun remove(key: String)
 }

@@ -15,6 +15,7 @@ import (
 )
 
 type deviceMessage struct {
+	Health    *deviceHealth     `json:"health"`
 	Result    string            `json:"result"`
 	Detail    string            `json:"detail"`
 	Debug     *debugState       `json:"debug"`
@@ -25,6 +26,7 @@ type deviceMessage struct {
 
 func (s *server) socket(c *gin.Context) {
 	id := c.GetString("device")
+	connected := time.Now()
 	upgrader := websocket.Upgrader{}
 	connection, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -45,6 +47,10 @@ func (s *server) socket(c *gin.Context) {
 		s.debug.connect(id, connection)
 		defer s.debug.disconnect(id, connection)
 	}
+	res := s.db.Model(&Device{}).Where("id = ? AND revoked = false", id).Updates(map[string]any{"connected_at": connected, "health": nil, "capabilities": deviceCapabilities(c), "last_seen": connected, "client_version": shortText(cleanNote(c.GetHeader("X-AutoHub-Version")), 80)})
+	if res.Error != nil || res.RowsAffected == 0 {
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -61,7 +67,15 @@ func (s *server) socket(c *gin.Context) {
 				if result != "failed" && result != "success" && result != "accepted" {
 					result = "received"
 				}
-				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND acknowledged_at IS NULL", message.ID, id).Updates(map[string]any{"acknowledged_at": time.Now(), "result": result, "result_message": shortText(cleanNote(message.Detail), 350)}).Error; err != nil {
+				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND (acknowledged_at IS NULL OR (kind = 'selfUpdate' AND result='accepted' AND ?='failed'))", message.ID, id, result).Updates(map[string]any{"acknowledged_at": time.Now(), "result": result, "result_message": shortText(cleanNote(message.Detail), 350)}).Error; err != nil {
+					return
+				}
+			case "health":
+				if message.Health == nil || !message.Health.valid() {
+					continue
+				}
+				message.Health.ReportedAt = time.Now()
+				if err := s.db.Model(&Device{}).Where("id=? AND revoked=false AND connected_at=?", id, connected).Update("health", encoded(message.Health)).Error; err != nil {
 					return
 				}
 			case "inventory":
@@ -86,9 +100,6 @@ func (s *server) socket(c *gin.Context) {
 	refresh := func() bool {
 		result := s.db.Model(&Device{}).Where("id = ? AND revoked = false", id).Update("last_seen", time.Now())
 		return result.Error == nil && result.RowsAffected == 1
-	}
-	if !refresh() {
-		return
 	}
 	s.screens.connect(id, connection, captureReady, c.GetHeader(loopScreenCapabilityHeader) == "1")
 	defer s.screens.disconnect(id, connection)

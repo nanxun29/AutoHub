@@ -126,6 +126,39 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	var auth struct{ DeviceID, Token string }
 	_ = json.Unmarshal(request("POST", "/pair", input, "", 201), &auth)
 	request("POST", "/pair", input, "", 400)
+	t.Run("retention settings and cleanup", func(t *testing.T) {
+		var state struct{ Policy retentionPolicy }
+		if err := json.Unmarshal(request("GET", "/settings/retention", nil, "", 200), &state); err != nil || state.Policy.Revision == 0 {
+			t.Fatal(err)
+		}
+		policy := state.Policy
+		policy.RunDays = -1
+		request("PUT", "/settings/retention", policy, "", 400)
+		policy.RunDays = 30
+		request("POST", "/settings/retention/preview", policy, "", 200)
+		request("PUT", "/settings/retention", policy, "", 200)
+		request("PUT", "/settings/retention", policy, "", 409)
+		tx := db.Begin()
+		defer tx.Rollback()
+		now := time.Now()
+		for _, status := range []string{"unconfirmed", "waiting", "failed", "done"} {
+			age := now.AddDate(0, 0, -40)
+			if status == "done" {
+				age = now
+			}
+			row := Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "android", Status: status, Items: JSON("[]"), CreatedAt: age, UpdatedAt: age}
+			if err := tx.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := pruneBatch(tx, now); err != nil {
+			t.Fatal(err)
+		}
+		var statuses []string
+		if err := tx.Model(&Run{}).Where("device_id=?", auth.DeviceID).Order("status").Pluck("status", &statuses).Error; err != nil || len(statuses) != 3 || statuses[0] != "done" || statuses[1] != "unconfirmed" || statuses[2] != "waiting" {
+			t.Fatalf("unexpected retained runs %v %v", statuses, err)
+		}
+	})
 	testWorkflowAPI(t, request, host.URL, auth.Token, pub)
 	t.Run("collect orphan history without deleting shared assets", func(t *testing.T) {
 		tx := db.Begin()
@@ -170,7 +203,7 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatal("invalid retrieved package signature")
 	}
 	socket, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(host.URL, "http")+"/api/v1/device/socket", http.Header{
-		"Authorization": {"Bearer " + auth.Token}, coordinateCapabilityHeader: {coordinateCapability}, "X-AutoHub-Debug": {"1"}, "X-AutoHub-Uninstall": {"1"},
+		"Authorization": {"Bearer " + auth.Token}, coordinateCapabilityHeader: {coordinateCapability}, "X-AutoHub-Version": {"0.2.8"}, "X-AutoHub-Debug": {"1"}, "X-AutoHub-Uninstall": {"1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +290,27 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatal("batch order does not follow task list")
 	}
 	request("POST", "/runs", runBody, "", 409)
+	if err := socket.WriteJSON(deviceMessage{Kind: "health", Health: &deviceHealth{Battery: 82, Charging: true, Controller: "Shizuku", Authorization: "GRANTED"}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		var current Device
+		if err := db.First(&current, "id=?", auth.DeviceID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if current.Health != nil && current.Capabilities != nil && strings.Contains(string(*current.Health), "82") {
+			break
+		}
+		if i == 49 {
+			t.Fatal("missing device health")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	request("POST", "/devices/"+auth.DeviceID+"/self-update", map[string]string{"url": "https://example.org/app.apk"}, "", 409)
+	var upgrade struct{ State, Version string }
+	if err := json.Unmarshal(request("GET", "/devices/"+auth.DeviceID+"/self-update", nil, "", 200), &upgrade); err != nil || upgrade.State != "idle" || upgrade.Version != "0.2.8" {
+		t.Fatalf("unexpected version report %+v %v", upgrade, err)
+	}
 	var waiter Run
 	if err := json.Unmarshal(request("POST", "/runs", map[string]any{"deviceId": auth.DeviceID, "taskIds": order, "enqueue": true}, "", 202), &waiter); err != nil || waiter.Status != "waiting" {
 		t.Fatalf("waiting: %s %v", waiter.Status, err)
@@ -274,6 +328,12 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if err := socket.ReadJSON(&command); err != nil || command.ID != run.ID || command.Kind != "run" {
 		t.Fatalf("command=%+v, error=%v", command, err)
 	}
+	var retired struct{ IDs []string }
+	missing := randomID()
+	if err := json.Unmarshal(request("POST", "/device/commands/retired", map[string]any{"ids": []string{command.ID, missing}}, auth.Token, 200), &retired); err != nil || len(retired.IDs) != 1 || retired.IDs[0] != missing {
+		t.Fatalf("pending command forgotten: %+v %v", retired, err)
+	}
+	request("POST", "/device/commands/retired", map[string]any{"ids": []string{"invalid"}}, auth.Token, 400)
 	if err := socket.WriteJSON(deviceMessage{Kind: "ack", ID: command.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -369,6 +429,21 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		if err := tx.Create(&sched).Error; err != nil {
 			t.Fatal(err)
 		}
+		sched.ConflictPolicy = "queue"
+		sched.Priority = 8
+		if err := tx.SavePoint("queue_test").Error; err != nil {
+			t.Fatal(err)
+		}
+		if n, _, err := dispatchSchedule(tx, sched); err != nil || n != 1 {
+			t.Fatalf("queue schedule %v %d", err, n)
+		}
+		var waiting Run
+		if err := tx.First(&waiting, "schedule_id=? AND status='waiting'", sched.ID).Error; err != nil || waiting.Priority != 8 {
+			t.Fatal(err, waiting.Priority)
+		}
+		if err := tx.RollbackTo("queue_test").Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := tx.Model(&Run{}).Where("id=?", debugRun.ID).Update("status", "stopped").Error; err != nil {
 			t.Fatal(err)
 		}
@@ -398,6 +473,53 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	if err := db.Model(&Run{}).Where("id = ?", debugRun.ID).Update("status", "stopped").Error; err != nil {
 		t.Fatal(err)
 	}
+	t.Run("confirm changed version and keep original parameters", func(t *testing.T) {
+		original := run.Items[0]
+		item := original
+		item.Version = "0.0.0-old"
+		item.Configuration = Configuration{Count: 2, Vars: map[string]string{"reference": "keep"}}
+		previous := Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "web", Status: "failed", Items: encoded([]Item{item})}
+		if err := db.Create(&previous).Error; err != nil {
+			t.Fatal(err)
+		}
+		endpoint := "/runs/" + previous.ID + "/rerun"
+		request("POST", endpoint, nil, "", 409)
+		request("POST", endpoint, map[string]any{"confirmedVersions": map[string]string{item.PluginID: "outdated"}}, "", 409)
+		var retry Run
+		if err := json.Unmarshal(request("POST", endpoint, map[string]any{"confirmedVersions": map[string]string{item.PluginID: original.Version}}, "", 200), &retry); err != nil {
+			t.Fatal(err)
+		}
+		var items []Item
+		if json.Unmarshal(retry.Items, &items) != nil || len(items) != 1 || items[0].Configuration.Count != 2 || items[0].Configuration.Vars["reference"] != "keep" || items[0].Version != original.Version {
+			t.Fatal("incorrect rerun", items)
+		}
+		if err := db.Model(&retry).Update("status", "stopped").Error; err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("group scheduling and dependencies", func(t *testing.T) {
+		body := map[string]any{"name": "first", "enabled": false, "groupName": "test", "priority": 3, "conflictPolicy": "queue", "deviceIds": []string{auth.DeviceID}, "pluginId": manifest.ID, "actionId": manifest.Tasks[0].ID, "count": 1, "timeOfDay": "07:00", "weekdays": []int{0, 1, 2, 3, 4, 5, 6}}
+		var a, b Schedule
+		if err := json.Unmarshal(request("POST", "/schedules", body, "", 200), &a); err != nil {
+			t.Fatal(err)
+		}
+		body["name"] = "second"
+		body["dependsOn"] = a.ID
+		if err := json.Unmarshal(request("POST", "/schedules", body, "", 200), &b); err != nil {
+			t.Fatal(err)
+		}
+		body["name"] = "first"
+		body["dependsOn"] = b.ID
+		request("PUT", "/schedules/"+a.ID, body, "", 400)
+		request("DELETE", "/schedules/"+a.ID, nil, "", 409)
+		request("POST", "/schedules/group", map[string]any{"name": "test", "ids": []string{a.ID, b.ID}, "enabled": true}, "", 200)
+		var entries []calendarEntry
+		if json.Unmarshal(request("GET", "/schedules/calendar?group=test", nil, "", 200), &entries) != nil || len(entries) < 26 || !entries[0].Conflict {
+			t.Fatal("missing group conflict")
+		}
+		request("DELETE", "/schedules/"+b.ID, nil, "", 204)
+		request("DELETE", "/schedules/"+a.ID, nil, "", 204)
+	})
 	t.Run("queued snapshots promote once and respect uncertain devices", func(t *testing.T) {
 		tx := db.Begin()
 		defer tx.Rollback()

@@ -54,13 +54,17 @@ type Manifest struct {
 }
 
 type Device struct {
-	ID             string    `gorm:"primaryKey" json:"id"`
-	Name           string    `json:"name"`
-	TokenHash      string    `json:"-"`
-	LastSeen       time.Time `json:"lastSeen"`
-	Revoked        bool      `json:"revoked"`
-	Installed      JSON      `json:"installed"`
-	OfflineAlerted bool      `json:"-"`
+	Capabilities   *JSON      `json:"capabilities,omitempty"`
+	Health         *JSON      `json:"health,omitempty"`
+	ID             string     `gorm:"primaryKey" json:"id"`
+	Name           string     `json:"name"`
+	TokenHash      string     `json:"-"`
+	LastSeen       time.Time  `json:"lastSeen"`
+	Revoked        bool       `json:"revoked"`
+	Installed      JSON       `json:"installed"`
+	ClientVersion  string     `json:"clientVersion,omitempty"`
+	ConnectedAt    *time.Time `json:"connectedAt,omitempty"`
+	OfflineAlerted bool       `json:"-"`
 }
 
 type PairingCode struct {
@@ -109,6 +113,7 @@ type Item struct {
 }
 
 type Run struct {
+	Priority         int       `json:"priority,omitempty"`
 	ID               string    `gorm:"primaryKey" json:"id"`
 	DeviceID         string    `json:"deviceId"`
 	Source           string    `json:"source"`

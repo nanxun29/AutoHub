@@ -154,7 +154,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''"} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -225,6 +225,7 @@ func (s *server) routes(web string) *gin.Engine {
 	device.GET("/plugins/:id/:version", s.download)
 	device.GET("/debug-packages/:id", s.downloadDraftDebugPackage)
 	device.POST("/events", s.receiveEvents)
+	device.POST("/commands/retired", s.retiredCommands)
 	device.PUT("/runs/:id/failure-image", s.uploadFailureImage)
 	device.PUT("/screenshots/:capture", s.finishScreenshot)
 	device.PUT("/widget-snapshots/:snapshot", s.finishWidgetSnapshot)
@@ -285,6 +286,9 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.PUT("/ai/configs/:id", s.saveAIConfig)
 	admin.DELETE("/ai/configs/:id", s.deleteAIConfig)
 	admin.POST("/ai/configs/:id/test", s.testAIConfig)
+	admin.GET("/settings/retention", s.retention)
+	admin.PUT("/settings/retention", s.retention)
+	admin.POST("/settings/retention/preview", s.retention)
 	admin.GET("/backup/export", s.exportConfigBackup)
 	admin.POST("/backup/import", s.importConfigBackup)
 	admin.GET("/alerts/offline", s.getOfflineAlert)
@@ -310,6 +314,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/devices/:device/install", s.install)
 	admin.POST("/devices/batch-install", s.batchInstallPlugin)
 	admin.POST("/devices/:device/self-update", s.selfUpdateDevice)
+	admin.GET("/devices/:device/self-update", s.updateStatus)
 	admin.POST("/devices/:device/widget-snapshots", s.startWidgetSnapshot)
 	admin.POST("/devices/:device/webview-dom", s.captureWebViewDom)
 	admin.GET("/devices/:device/widget-snapshots/:snapshot", s.readWidgetSnapshot)
@@ -334,6 +339,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/runs/:id/failure-image", s.readFailureImage)
 	admin.POST("/runs/:id/ai-diagnose", s.diagnoseRunWithAI)
 	admin.GET("/schedules", s.listSchedules)
+	admin.GET("/schedules/calendar", s.scheduleCalendar)
+	admin.POST("/schedules/group", s.scheduleGroup)
 	admin.POST("/schedules", s.saveSchedule)
 	admin.PUT("/schedules/:id", s.saveSchedule)
 	admin.DELETE("/schedules/:id", s.deleteSchedule)

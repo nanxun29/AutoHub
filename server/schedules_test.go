@@ -115,3 +115,56 @@ func TestScheduleTimeZone(t *testing.T) {
 		t.Fatal(gap)
 	}
 }
+
+func TestSchedulePolicies(t *testing.T) {
+	p := SchedulePolicy{MaintenanceStart: "23:00", MaintenanceEnd: "02:00", ConflictPolicy: "queue", Priority: 9, CatchUpMinutes: 5}
+	if err := p.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for hour := 0; hour < 24; hour++ {
+		if p.inMaintenance(time.Date(2026, 1, 1, hour, 0, 0, 0, time.UTC)) != (hour < 2 || hour >= 23) {
+			t.Fatalf("maintenance at %d", hour)
+		}
+	}
+	now := time.Now()
+	sched := Schedule{SchedulePolicy: p, NextRunAt: &now}
+	if sched.missed(now.Add(5*time.Minute)) || !sched.missed(now.Add(6*time.Minute)) {
+		t.Fatal("compensation window")
+	}
+	p.Priority = 10
+	if p.validate() == nil {
+		t.Fatal("accepted invalid priority")
+	}
+}
+
+func TestCalendarConflicts(t *testing.T) {
+	sample := Schedule{ID: "a", Enabled: true, TimeZone: "UTC", DeviceIDs: encoded([]string{"one", "one", "two"}), Weekdays: encoded([]int{1}), TimeOfDay: "08:30", JitterMinutes: 10}
+	overlap := sample
+	overlap.ID = "b"
+	overlap.TimeOfDay = "08:39"
+	overlap.DeviceIDs = encoded([]string{"one"})
+	entries, err := calendarEntries([]Schedule{sample, overlap}, time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(entries) != 6 {
+		t.Fatalf("wrong calendar %v %v", entries, err)
+	}
+	for _, entry := range entries {
+		if entry.Conflict != (entry.DeviceID == "one") {
+			t.Fatal(entry)
+		}
+	}
+}
+
+func TestPowerConditions(t *testing.T) {
+	p := SchedulePolicy{ChargingOnly: true, MinBattery: 50}
+	now := time.Now()
+	h := deviceHealth{Battery: 50, Charging: true, ReportedAt: now, Controller: "Shizuku"}
+	data := encoded(h)
+	if !h.valid() || p.checkPower(&data, now) != "" || p.checkPower(nil, now) == "" || p.checkPower(&data, now.Add(time.Minute*2)) == "" {
+		t.Fatal("power gate mismatch")
+	}
+	h.Charging = false
+	data = encoded(h)
+	if p.checkPower(&data, now) == "" {
+		t.Fatal("allowed unplugged device")
+	}
+}

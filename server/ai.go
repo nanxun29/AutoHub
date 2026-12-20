@@ -2712,7 +2712,7 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		var latest Run
 		for {
 			if err := s.db.WithContext(ctx).First(&latest, "id = ?", run.ID).Error; err == nil {
-				if terminal(latest.Status) {
+				if terminal(latest.Status) || latest.Status == "unconfirmed" {
 					break
 				}
 			}
@@ -2733,20 +2733,13 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		if timedOut || canceled {
 			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = s.db.WithContext(stopCtx).Transaction(func(tx *gorm.DB) error {
-				var cur Run
-				if err := tx.First(&cur, "id = ?", run.ID).Error; err != nil || terminal(cur.Status) {
-					return nil
-				}
-				_ = tx.Model(&cur).Updates(map[string]any{"status": "stopping", "updated_at": time.Now()}).Error
-				return tx.Create(&Command{
-					ID:       randomID(),
-					DeviceID: deviceID,
-					Kind:     "stop",
-					Payload:  encoded(gin.H{"runId": run.ID}),
-				}).Error
-			})
-			_ = s.db.WithContext(stopCtx).First(&latest, "id = ?", run.ID).Error
+			stopErr := s.requestStop(stopCtx, run.ID, false)
+			if err := s.db.WithContext(stopCtx).First(&latest, "id = ?", run.ID).Error; err != nil || (stopErr != nil && !terminal(latest.Status) && latest.Status != "unconfirmed") {
+				return aiToolOutput{Summary: "试跑状态待核实", TextForLLM: "无法确认停止请求或设备状态，请在执行记录核实任务 " + run.ID + "，暂停重试与设备操作。"}
+			}
+			if terminal(latest.Status) {
+				timedOut = false
+			}
 		}
 
 		var events []RunEvent
@@ -2773,7 +2766,7 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		if timedOut {
 			statusLabel = fmt.Sprintf("timeout（等待 %ds 后已自动请求停止，当前状态=%s）", timeoutSec, latest.Status)
 		} else if canceled {
-			statusLabel = "canceled（已取消）"
+			statusLabel = "已取消等待，设备状态为 " + latest.Status
 		}
 		fmt.Fprintf(&buf, "草稿真机试跑结果（Run %s）：\n- 最终状态：%s（进度 %d%%）\n", run.ID, statusLabel, latest.Progress)
 		if len(events) == 0 {
@@ -2793,7 +2786,9 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		if ok {
 			summary = fmt.Sprintf("试跑成功（%d 条日志）", len(events))
 		} else if timedOut {
-			summary = fmt.Sprintf("试跑超时（%ds，已停止）", timeoutSec)
+			summary = fmt.Sprintf("试跑超时（%ds），已请求停止，等待设备确认", timeoutSec)
+		} else if latest.Status == "unconfirmed" {
+			summary = "设备状态待核实，暂停试跑"
 		} else if failureImgB64 != "" {
 			summary = fmt.Sprintf("试跑失败（含失败截图，%d 条日志）", len(events))
 		}

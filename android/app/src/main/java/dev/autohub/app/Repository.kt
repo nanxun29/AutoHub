@@ -90,9 +90,34 @@ class Repository(private val context: Context) {
             }
         }
         scope.launch {
+            ready.withLock { }
+            while (true) {
+                delay(15 * 60_000L)
+                if (connected.value) runCatching { compactReceipts() }
+            }
+        }
+        scope.launch {
             while (true) {
                 delay(5000)
                 if (connected.value) sync()
+            }
+        }
+    }
+
+    // Retain a local replay window even for commands the server has retired.
+    private suspend fun compactReceipts() {
+        val owner = credentials?.optString("deviceId") ?: return
+        val keys = store.commandKeys(512)
+        if (keys.isEmpty()) return
+        val ids = keys.map { it.removePrefix("command:") }
+        val payload = JSONObject().put("ids", JSONArray(ids))
+        val request = deviceRequest("/commands/retired").post(payload.toString().toRequestBody(JSON_TYPE)).build()
+        val retired = client.newCall(request).execute().use { JSONObject(body(it)).getJSONArray("ids") }
+        if (credentials?.optString("deviceId") != owner) return
+        database.withTransaction {
+            for (index in 0 until retired.length()) {
+                val id = retired.getString(index)
+                if (id in ids) store.remove("command:$id")
             }
         }
     }
@@ -152,12 +177,19 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
+                .header("X-AutoHub-Version", BuildConfig.VERSION_NAME)
                 .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header("X-AutoHub-Remote-Action", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
                     connected.value = true
                     debugBar.replay()
+                    scope.launch {
+                        while (socket === webSocket) {
+                            runCatching { reportHealth() }
+                            delay(30_000)
+                        }
+                    }
                     scope.launch { inventory(); sync() }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -348,6 +380,18 @@ class Repository(private val context: Context) {
     }
 
     private fun send(value: JSONObject) { socket?.send(value.toString()) }
+    private fun reportHealth() {
+        val battery = context.getSystemService(android.os.BatteryManager::class.java) ?: return
+        val percentage = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val health = JSONObject()
+            .put("battery", if (percentage in 0..100) percentage else -1)
+            .put("charging", battery.isCharging)
+            .put("freeBytes", context.filesDir.usableSpace)
+            .put("controller", if (maa.root.value) "Root" else "Shizuku")
+            .put("authorization", maa.status.value.name)
+        send(JSONObject().put("kind", "health").put("health", health))
+    }
+
     private fun inventory() {
         val versions = JSONObject()
         installed.value.forEach { versions.put(it.getString("id"), it.getString("version")) }
@@ -383,18 +427,22 @@ class Repository(private val context: Context) {
                                 }
                             }
                             check(apkFile.length() > 100_000) { "下载的 APK 文件无效" }
-                            store.put(Record("command:$id", "1"))
-                            send(JSONObject().put("kind", "ack").put("id", id))
+                            val info = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                            check(info != null && info.packageName == context.packageName) { "安装包与当前客户端不匹配" }
+                            ack.put("detail", "安装包已下载，目标版本 " + info.versionName)
+                            store.put(Record("command:$id", ack.toString()))
+                            send(ack)
                             kotlinx.coroutines.delay(300)
                             val tmpApk = "/data/local/tmp/autohub-update.apk"
                             val script = "cp '${apkFile.absolutePath}' '$tmpApk' && chmod 644 '$tmpApk' && rm -f '${apkFile.absolutePath}' && " +
                                 "(pm install -r -d '$tmpApk' || pm install -r '$tmpApk'); " +
                                 "rm -f '$tmpApk'; " +
-                                "am start-foreground-service -n dev.autohub.app/.ConnectionService || am start -n dev.autohub.app/.MainActivity"
+                                "am start-foreground-service -n ${context.packageName}/dev.autohub.app.ConnectionService || am start -n ${context.packageName}/dev.autohub.app.MainActivity"
                             notice.value = "正在执行 Root 静默升级，升级完成后将自动重连"
                             ProcessBuilder("su", "-c", "setsid sh -c \"$script\" </dev/null >/dev/null 2>&1 &").start()
                         }.onFailure {
                             notice.value = "远程升级失败：${it.message ?: it.javaClass.simpleName}"
+                            ack.put("result", "failed").put("detail", "升级失败，请检查下载地址、安装包和 Root 权限")
                         }
                     }
                 }

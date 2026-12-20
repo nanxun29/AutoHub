@@ -9,6 +9,9 @@ import { history, Link, useLocation } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import defaultSettings from '../../config/defaultSettings';
 import { APIError, active, api, displayTime, downloadFile, json, online, statusLabel, type Device, type Manifest, type Run, type RunEvent, type Task, type Workspace as WorkspaceData } from '../api';
+import DeviceHealth from './DeviceHealth';
+import DeviceUpdate from './DeviceUpdate';
+import RetentionSettings from './RetentionSettings';
 import BackupSettings from './BackupSettings';
 import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
@@ -535,8 +538,11 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
     }}>{debug ? '开始调试' : inProgress && !held ? '加入队列' : '开始执行'}{runnable.length ? `（${runnable.length}）` : ''}</Button></Space>;
 
   function devices() {
-    return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices.filter(d => (!onlineOnly || online(d)) && matches(d.name, d.id))} pagination={false} scroll={{ x: 790 }} columns={[
-      { title: '设备', dataIndex: 'name' }, { title: '连接状态', render: (_, target) => <Badge status={online(target) ? 'success' : 'default'} text={online(target) ? '在线' : '离线'} /> },
+    return <ProTable<Device> rowKey="id" search={false} options={false} dataSource={data!.devices.filter(d => (!onlineOnly || online(d)) && matches(d.name, d.id))} pagination={false} scroll={{ x: 1100 }} columns={[
+      { title: '设备', render: (_, target) => <Button type="link" onClick={()=>setDetail({kind:'device',id:target.id})}>{target.name}</Button> },
+      { title: '客户端', render: (_, target) => target.clientVersion || '未上报' },
+      { title: '设备状态', render: (_, target) => <DeviceHealth compact device={target} /> },
+      { title: '连接状态', render: (_, target) => <Badge status={online(target) ? 'success' : 'default'} text={online(target) ? '在线' : '离线'} /> },
       { title: '设备画面', render: (_, target) => <Button type="link" onClick={() => setPreview(target)}>查看画面</Button> },
       { title: '最近同步', render: (_, target) => displayTime(target.lastSeen) }, { title: '插件', render: (_, target) => Object.entries(target.installed).map(([key, version]) => <Tag key={key}>{key} {version}</Tag>) },
       { title: '操作', valueType: 'option', fixed: 'right', width: 198, render: (_, target) => [
@@ -573,6 +579,7 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
       const target = data!.devices.find(item => item.id === detail.id);
       if (!target) return <Empty description="设备已删除" />;
       return <Flex vertical gap="large">
+        <DeviceHealth device={target} />
         <Form key={target.id} layout="vertical" initialValues={{ name: target.name }}
           onFinish={({ name }) => action(async () => {
             await api('/devices/' + encodeURIComponent(target.id), json('PATCH', { name: name.trim() }));
@@ -586,17 +593,7 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
           </Form.Item>
           <Space><Button type="primary" htmlType="submit">保存名称</Button><Button onClick={() => setDetail(undefined)}>取消</Button></Space>
         </Form>
-        <Card size="small" title="远程升级客户端 APK（Root 静默安装）">
-          <Form layout="vertical" onFinish={({ url }: { url: string }) => action(async () => {
-            await api(`/devices/${encodeURIComponent(target.id)}/self-update`, json('POST', { url }));
-            void message.success('已向设备下发远程静默升级指令');
-          })}>
-            <Form.Item name="url" label="APK 直链地址" rules={[{ required: true, message: '请输入 http/https APK 下载直链' }]}>
-              <Input placeholder="https://example.com/autohub-debug.apk" />
-            </Form.Item>
-            <Button htmlType="submit" disabled={!online(target)}>推送静默升级</Button>
-          </Form>
-        </Card>
+        <DeviceUpdate key={target.id} device={target} />
       </Flex>;
     }
     if (detail.kind === 'pair') return pair ? <Descriptions column={1} items={[{ label: '配对码', children: <Typography.Text copyable code>{pair.code}</Typography.Text> }, { label: '过期时间', children: displayTime(pair.expiresAt) }]} /> : null;
@@ -625,11 +622,27 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
     })} />;
     if (run) return <>{eventError && <Alert type="warning" title={eventError} />}<RunPanel key={run.id} run={run} events={events.filter((event) => event.runId === run.id)} device={data?.devices.find((device) => device.id === run.deviceId)}
       showPreview={() => setPreview(data?.devices.find(({ id }) => id === run.deviceId))}
-      onRerun={() => void action(async () => {
-        const started = await api<Run>(`/runs/${run.id}/rerun`, { method: 'POST' });
-        setDetail({ kind: 'run', id: started.id });
-        void message.success('已重新启动任务');
-      })}
+      onRerun={() => {
+        const installed = data?.devices.find(row => row.id === run.deviceId)?.installed ?? {};
+        const changed = run.items.filter(item => item.version !== installed[item.pluginId]);
+        const submit = () => action(async () => {
+          const confirmedVersions = changed.length ? Object.fromEntries(run.items.map(item => [item.pluginId, installed[item.pluginId]])) : undefined;
+          const started = await api<Run>(`/runs/${run.id}/rerun`, json('POST', { confirmedVersions }));
+          setDetail({ kind: 'run', id: started.id });
+          void message.success('已提交重跑任务');
+        });
+        if (!changed.length) { void submit(); return; }
+        if (changed.some(item => !installed[item.pluginId])) {
+          void message.warning('设备未安装所需插件，请先恢复原版本。');
+          return;
+        }
+        modal.confirm({
+          title: '插件版本已变化，使用设备当前版本重跑？',
+          content: <><p>保留原执行次数和参数，按当前版本重新匹配任务入口。</p>
+            {changed.map((item,index)=><p key={index}>{item.name}　{item.version} → {installed[item.pluginId]}</p>)}</>,
+          okText:'使用当前版本', cancelText:'取消', onOk:submit,
+        });
+      }}
       stop={(force) => void action(() => api(`/runs/${run.id}/stop${force ? '?force=1' : ''}`, { method: 'POST' }))} /></>;
     return <Empty />;
   }
@@ -697,7 +710,7 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
         {page.path === '/devices' && <><Checkbox checked={onlineOnly} onChange={e=>setOnlineOnly(e.target.checked)}>仅在线设备</Checkbox>{devices()}</>}
         {page.path === '/notifications' && <NotificationSettings />}
         {page.path === '/schedules' && <ScheduleSettings devices={data.devices} versions={data.versions} />}
-        {page.path === '/settings' && <><Card title="界面偏好"><Space wrap><Checkbox checked={compact} onChange={e=>setCompact(e.target.checked)}>紧凑布局</Checkbox><Button onClick={changeTheme}>{dark?'切换到浅色':'切换到深色'}</Button><Button onClick={()=>setCommands(true)}>命令面板</Button></Space></Card><BackupSettings /></>}
+        {page.path === '/settings' && <><Card title="界面偏好"><Space wrap><Checkbox checked={compact} onChange={e=>setCompact(e.target.checked)}>紧凑布局</Checkbox><Button onClick={changeTheme}>{dark?'切换到浅色':'切换到深色'}</Button><Button onClick={()=>setCommands(true)}>命令面板</Button></Space></Card><RetentionSettings /><BackupSettings /></>}
         {page.path === '/ai' && <AISettings />}
         {page.path === '/plugins' && <><ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins.filter(p => matches(p.id, p.draft.name))} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },

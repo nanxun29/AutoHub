@@ -34,6 +34,7 @@ type RunFailureImage struct {
 }
 
 type Schedule struct {
+	SchedulePolicy   `gorm:"embedded"`
 	ID               string     `gorm:"primaryKey" json:"id"`
 	Name             string     `json:"name"`
 	Enabled          bool       `json:"enabled"`
@@ -273,6 +274,7 @@ func (s *server) listSchedules(c *gin.Context) {
 func (s *server) saveSchedule(c *gin.Context) {
 	noStore(c)
 	var input struct {
+		SchedulePolicy
 		Name             string            `json:"name"`
 		Enabled          *bool             `json:"enabled"`
 		DeviceIDs        []string          `json:"deviceIds"`
@@ -349,6 +351,7 @@ func (s *server) saveSchedule(c *gin.Context) {
 	}
 	id := c.Param("id")
 	sched := Schedule{
+		SchedulePolicy:   input.SchedulePolicy,
 		ID:               id,
 		Name:             input.Name,
 		Enabled:          enabled,
@@ -368,6 +371,9 @@ func (s *server) saveSchedule(c *gin.Context) {
 		NextRunAt:        nextRun,
 		UpdatedAt:        time.Now(),
 	}
+	if err := sched.validate(); report(c, err) {
+		return
+	}
 	if sched.TaskName == "" {
 		sched.TaskName = sched.Name
 	}
@@ -386,7 +392,14 @@ func (s *server) saveSchedule(c *gin.Context) {
 		err = s.persistSchedule(&sched, false)
 	}
 	if err != nil {
-		fail(c, 409, "保存定时计划失败，请检查名称是否重复")
+		var invalid badRequest
+		if errors.As(err, &invalid) {
+			fail(c, 400, invalid.Error())
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			fail(c, 409, "插件或前置计划已不存在，请刷新后重试")
+		} else {
+			fail(c, 409, "保存定时计划失败，请检查名称是否重复")
+		}
 		return
 	}
 	c.JSON(200, sched)
@@ -394,6 +407,12 @@ func (s *server) saveSchedule(c *gin.Context) {
 
 func (s *server) persistSchedule(sched *Schedule, create bool) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(760322)").Error; err != nil {
+			return err
+		}
+		if err := sched.checkDependency(tx); err != nil {
+			return err
+		}
 		var plugin Plugin
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&plugin, "id = ?", sched.PluginID).Error; err != nil {
 			return err
@@ -401,13 +420,36 @@ func (s *server) persistSchedule(sched *Schedule, create bool) error {
 		if create {
 			return tx.Create(sched).Error
 		}
-		return tx.Save(sched).Error
+		res := tx.Model(&Schedule{}).Where("id=?", sched.ID).Select("*").Omit("id", "last_run_at", "last_status", "last_error").Updates(sched)
+		if res.Error == nil && res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return res.Error
 	})
 }
 
 func (s *server) deleteSchedule(c *gin.Context) {
 	noStore(c)
-	if report(c, s.db.Delete(&Schedule{}, "id = ?", c.Param("id")).Error) {
+	if report(c, s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(760322)").Error; err != nil {
+			return err
+		}
+		id := c.Param("id")
+		var count int64
+		if err := tx.Model(&Schedule{}).Where("depends_on=?", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return workflowConflict("请先解除其他计划对此计划的依赖")
+		}
+		if err := tx.Model(&Run{}).Where("schedule_id=? AND status='waiting'", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return workflowConflict("请先取消排队中的计划任务")
+		}
+		return tx.Delete(&Schedule{}, "id=?", id).Error
+	})) {
 		return
 	}
 	c.Status(204)
@@ -456,6 +498,9 @@ func (s *server) dispatchDue(ctx context.Context, sched Schedule, now time.Time)
 		if next == nil {
 			return badRequest("无法计算下次执行时间")
 		}
+		if current.missed(now) {
+			return tx.Model(&current).Updates(map[string]any{"last_run_at": now, "last_status": "skipped", "last_error": "已超过补偿窗口", "next_run_at": next}).Error
+		}
 		if _, _, err := dispatchSchedule(tx, current); err != nil {
 			return err
 		}
@@ -490,6 +535,12 @@ func dispatchSchedule(db *gorm.DB, sched Schedule) (int, []string, error) {
 		}
 		if !available(dev) {
 			skipped = append(skipped, dev.Name+":设备离线")
+			continue
+		}
+		if reason, err := sched.blocked(db, dev.ID, now); err != nil {
+			return 0, nil, err
+		} else if reason != "" {
+			skipped = append(skipped, dev.Name+"："+reason)
 			continue
 		}
 		installed := map[string]string{}
@@ -537,10 +588,14 @@ func dispatchSchedule(db *gorm.DB, sched Schedule) (int, []string, error) {
 			NotifyReceiverID: sched.NotifyReceiverID,
 			NotifyOn:         sched.NotifyOn,
 			ScheduleID:       sched.ID,
+			Priority:         sched.Priority,
 		}
 		err := db.Transaction(func(tx *gorm.DB) error {
-			if err := reserveRun(tx, &run); err != nil {
+			if err := enqueueRun(tx, &run, sched.ConflictPolicy == "queue"); err != nil {
 				return err
+			}
+			if run.Status == "waiting" {
+				return nil
 			}
 			return tx.Create(&Command{
 				ID:       randomID(),
@@ -588,7 +643,7 @@ func (s *server) startBackgroundLoops(ctx context.Context) {
 				return
 			case now := <-ticker.C:
 				var due []Schedule
-				if err := s.db.Where("enabled = true AND next_run_at IS NOT NULL AND next_run_at <= ?", now).Find(&due).Error; err != nil {
+				if err := s.db.Where("enabled = true AND next_run_at IS NOT NULL AND next_run_at <= ?", now).Order("priority DESC,next_run_at,id").Find(&due).Error; err != nil {
 					continue
 				}
 				for _, sched := range due {
@@ -628,38 +683,7 @@ func (s *server) startBackgroundLoops(ctx context.Context) {
 }
 
 func (s *server) pruneOldRuns() {
-	cutoff := time.Now().AddDate(0, 0, -30)
-	_ = s.db.Transaction(func(tx *gorm.DB) error {
-		var oldIDs []string
-		if err := tx.Model(&Run{}).
-			Where("status IN ? AND updated_at < ?", []string{"done", "failed", "stopped"}, cutoff).
-			Pluck("id", &oldIDs).Error; err != nil {
-			return err
-		}
-		var excessIDs []string
-		if err := tx.Model(&Run{}).
-			Where("status IN ?", []string{"done", "failed", "stopped"}).
-			Order("created_at DESC").Offset(500).Pluck("id", &excessIDs).Error; err != nil {
-			return err
-		}
-		seen := map[string]bool{}
-		var ids []string
-		for _, id := range append(oldIDs, excessIDs...) {
-			if !seen[id] {
-				seen[id] = true
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-		if err := tx.Where("run_id IN ?", ids).Delete(&RunEvent{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("id IN ?", ids).Delete(&Run{}).Error; err != nil {
-			return err
-		}
-		log.Printf("pruned %d historical runs", len(ids))
-		return nil
-	})
+	if err := s.db.Transaction(func(tx *gorm.DB) error { return pruneBatch(tx, time.Now()) }); err != nil {
+		log.Printf("history cleanup failed: %v", err)
+	}
 }

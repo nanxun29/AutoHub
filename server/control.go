@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -433,16 +434,16 @@ func (s *server) startRun(c *gin.Context) {
 
 func (s *server) stopRun(c *gin.Context) {
 	force := c.Query("force") == "1"
-	err := s.requestStop(c, c.Param("id"), force)
+	err := s.requestStop(c.Request.Context(), c.Param("id"), force)
 	if !report(c, err) {
 		c.Status(202)
 	}
 }
 
-func (s *server) requestStop(c *gin.Context, id string, force bool) error {
+func (s *server) requestStop(ctx context.Context, id string, force bool) error {
 	// Serialize the stop commit with interactive action claims.
 	s.interactive.Lock()
-	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var run Run
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", id).Error; err != nil {
 			return err

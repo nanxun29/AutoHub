@@ -60,9 +60,31 @@ func promoteWaiting(db *gorm.DB, device string) error {
 			return err
 		}
 		var run Run
-		res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_id=? AND status='waiting'", device).Order("created_at,id").Limit(1).Find(&run)
+		res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_id=? AND status='waiting'", device).Order("priority DESC,created_at,id").Limit(1).Find(&run)
 		if res.Error != nil || res.RowsAffected == 0 {
 			return res.Error
+		}
+		if run.ScheduleID != "" {
+			var sc Schedule
+			if err := tx.First(&sc, "id=?", run.ScheduleID).Error; err != nil {
+				return err
+			}
+			reason, err := sc.blocked(tx, device, time.Now())
+			if err != nil {
+				return err
+			}
+			if !sc.Enabled {
+				reason = "计划已停用"
+			}
+			if reason != "" {
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
+					return err
+				}
+				if err := tx.Create(&RunEvent{ServerEvent: true, RunID: run.ID, DeviceID: device, Status: "stopped", Sequence: 1, Message: "排队任务已跳过：" + reason, CreatedAt: time.Now()}).Error; err != nil {
+					return err
+				}
+				return tx.Model(&run).Update("status", "stopped").Error
+			}
 		}
 		run.Status = "queued"
 		run.UpdatedAt = time.Now()
