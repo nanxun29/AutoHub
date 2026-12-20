@@ -5,7 +5,7 @@ import DebugControls from './DebugControls';
 import { Alert, App, Badge, Button, Card, Checkbox, Col, ConfigProvider, Descriptions, Drawer, Dropdown, Empty, Flex, Form, Image, Input, Modal, Popconfirm, Progress, Row, Select, Space, Statistic, Tag, Timeline, Tooltip, Typography, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { BellOutlined, SearchOutlined, MobileOutlined, SettingOutlined, AppstoreOutlined, ClockCircleOutlined, DashboardOutlined, FileTextOutlined, MoonOutlined, RobotOutlined, SunOutlined, UnorderedListOutlined } from '@ant-design/icons';
-import { PageContainer, ProForm, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
+import { PageContainer, ProForm, ProFormDependency, ProFormDigit, ProFormList, ProFormSelect, ProFormText, ProFormTextArea, ProLayout, ProTable } from '@ant-design/pro-components';
 import { history, Link, useLocation } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import defaultSettings from '../../config/defaultSettings';
@@ -206,6 +206,27 @@ function TaskEditor({ data, device, task, save }: { data: WorkspaceData; device:
       extra="每行填写一个 JSON 对象，值用双引号包裹。按行依次执行，覆盖同名初始变量。最多 50 行，调试限一行。"
       rules={[{validator:async(_:unknown,text?:string)=>{parseTaskRows(text);}}]}/>
     <ProFormTextArea name="varsText" label="初始流程变量（可选，每行 key=value）" placeholder={'account=13800001111\nkeyword=每日签到'} />
+    <ProFormDependency name={['rowsText','varsText','count']}>
+      {({rowsText,varsText,count})=>{
+        let rows;
+        try{rows=parseTaskRows(rowsText)??[{}];}catch{return null;}
+        const base=parseVars(varsText);
+        const total=rows.length*(count??1);
+        return <details>
+          <summary>参数预览 · {rows.length} 组，共执行 {total} 次</summary>
+          <div style={{maxHeight:240,overflow:'auto'}}>
+            {rows.map((row,i)=><div key={i} style={{marginBlock:8}}>
+              <Typography.Text strong>第 {i+1} 组</Typography.Text>
+              {Object.keys({...base,...row}).length===0&&<Typography.Text type="secondary"> 无变量</Typography.Text>}
+              {Object.entries({...base,...row}).map(([name,value])=><Flex key={name} align="center" gap={8}>
+                <Typography.Text style={{overflowWrap:'anywhere'}}>{name}{Object.hasOwn(row,name)&&base&&Object.hasOwn(base,name)?'（覆盖）':''}</Typography.Text>
+                <Input.Password aria-label={'第 '+(i+1)+' 组 '+name} readOnly value={value} style={{maxWidth:220}}/>
+              </Flex>)}
+            </div>)}
+          </div>
+        </details>;
+      }}
+    </ProFormDependency>
   </ProForm>;
 }
 
@@ -246,7 +267,7 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
     <Descriptions size="small" column={1} items={[
       { label: '状态', children: <span role="status">{statusLabel[run.status]}</span> },
       { label: '当前任务', children: run.currentItem ? `${run.currentItem}/${run.items.length} · ${run.items[run.currentItem-1]?.name ?? ''}` : '—' },
-      { label: '最后记录', children: latest?.message ?? '等待设备回报' },
+      { label: '最后记录', children: latest?.message ? <Typography.Text copyable>{latest.message}</Typography.Text> : '等待设备回报' },
       { label: '更新时间', children: displayTime(latest?.createdAt ?? run.createdAt) },
       { label: '已完成任务', children: `${completed}/${run.items.length}` },
     ]} />
@@ -286,7 +307,7 @@ function RunPanel({ run, events, device, stop, showPreview, onRerun }: { run: Ru
         </Popconfirm>
         : <Button danger onClick={() => stop(false)}>停止执行</Button>)}
     </Space>
-    {diagnosisError && <Alert showIcon type="error" message={diagnosisError} />}
+    {diagnosisError && <Alert showIcon type="error" title={<Typography.Text copyable>{diagnosisError}</Typography.Text>} />}
     {diagnosis && (
       <Card size="small" title={<Space size={6}><RobotOutlined /><span>AI 诊断结论</span><Tag>{diagnosis.model}</Tag>{diagnosis.usedImage && <Tag color="green">已结合截图</Tag>}</Space>}>
         <Flex vertical gap={8}>
@@ -506,6 +527,12 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
   </Flex>;
 
   const device = data.devices.find(({ id }) => id === selectedDevice) ?? data.devices[0];
+  const settingsGroups=[
+    '界面偏好 主题 配色 浅色 深色 紧凑布局 命令面板 快捷键',
+    '自动清理 保留时间 日志 截图 运行记录 天数 存储',
+    '项目备份与恢复 插件 草稿 版本 资源 图片 ZIP 历史 下载 导入 导出',
+    '配置备份与恢复 通知渠道 定时计划 AI 模型 敏感数据 下载 导入 导出',
+  ].map(group=>filter.trim().toLowerCase().split(/\s+/).every(word=>group.toLowerCase().includes(word)));
   const matches = (...values: string[]) => values.join(' ').toLowerCase().includes(filter.trim().toLowerCase());
   const visibleRuns = logResult?.key===logKey ? logResult.rows : [];
   const finishedIDs = visibleRuns.filter(r => ['done','failed','stopped'].includes(r.status)).map(r => r.id);
@@ -692,7 +719,7 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
       <Button key="create" type="primary" onClick={() => history.push(editorPath())}>新建插件</Button>,
     ] : undefined}>
       <Flex vertical gap="middle">
-        {page.path !== '/' && page.path !== '/notifications' && page.path !== '/schedules' && page.path !== '/ai' && page.path !== '/settings' && <Flex wrap align="center" justify="space-between" gap={10}>
+        {page.path !== '/' && page.path !== '/notifications' && page.path !== '/schedules' && page.path !== '/ai' && <Flex wrap align="center" justify="space-between" gap={10}>
           <Input.Search allowClear placeholder={'搜索' + page.name} aria-label={'搜索' + page.name} style={{ width: 245, maxWidth: '100%' }}
             value={filter} onChange={e => setFilter(e.target.value)} />
           {page.path === '/tasks' && taskButtons}
@@ -716,7 +743,13 @@ function Manager({ dark, changeTheme, compact, setCompact }: { dark: boolean; ch
         {page.path === '/devices' && <><Checkbox checked={onlineOnly} onChange={e=>setOnlineOnly(e.target.checked)}>仅在线设备</Checkbox>{devices()}</>}
         {page.path === '/notifications' && <NotificationSettings />}
         {page.path === '/schedules' && <ScheduleSettings devices={data.devices} versions={data.versions} />}
-        {page.path === '/settings' && <><Card title="界面偏好"><Space wrap><Checkbox checked={compact} onChange={e=>setCompact(e.target.checked)}>紧凑布局</Checkbox><Button onClick={changeTheme}>{dark?'切换到浅色':'切换到深色'}</Button><Button onClick={()=>setCommands(true)}>命令面板</Button></Space></Card><RetentionSettings /><ProjectBackup /><BackupSettings /></>}
+        {page.path === '/settings' && <>
+          {!settingsGroups.some(Boolean)&&<Empty description="没有匹配的设置"><Button onClick={()=>setFilter('')}>清除搜索</Button></Empty>}
+          <div hidden={!settingsGroups[0]}><Card title="界面偏好"><Space wrap><Checkbox checked={compact} onChange={e=>setCompact(e.target.checked)}>紧凑布局</Checkbox><Button onClick={changeTheme}>{dark?'切换到浅色':'切换到深色'}</Button><Button onClick={()=>setCommands(true)}>命令面板</Button></Space></Card></div>
+          <div hidden={!settingsGroups[1]}><RetentionSettings /></div>
+          <div hidden={!settingsGroups[2]}><ProjectBackup /></div>
+          <div hidden={!settingsGroups[3]}><BackupSettings /></div>
+        </>}
         {page.path === '/ai' && <AISettings />}
         {page.path === '/plugins' && <><ProTable<WorkspaceData['plugins'][number]> rowKey="id" search={false} options={false} pagination={false} dataSource={data.plugins.filter(p => matches(p.id, p.draft.name))} scroll={{ x: 620 }} columns={[
           { title: '插件', dataIndex: ['draft', 'name'] }, { title: '草稿', dataIndex: ['draft', 'version'] },

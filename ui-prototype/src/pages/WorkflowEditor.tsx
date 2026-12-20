@@ -14,6 +14,7 @@ import {
   type Connection, type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import {canvasKey,readMemory,saveMemory} from './canvasMemory';
 import OCRPreviewPanel from "./OCRPreviewPanel";
 import { Alert, App, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
@@ -841,6 +842,27 @@ const sideTools = [
   { key: 'resources', name: '资源', icon: <PictureOutlined /> },
 ] as const;
 
+function PanelHandle({side,width,change}:{side:'left'|'right';width:number;change:(next:number)=>void}){
+  const start=useRef({x:0,width});
+  const left=side==='left';
+  const reset=()=>change(left?300:320);
+  return <div role="separator" aria-label={left?'调整工具面板宽度':'调整属性面板宽度'} aria-orientation="vertical"
+    aria-valuemin={280} aria-valuemax={540} aria-valuenow={width} tabIndex={0}
+    title="拖动或按左右键调整宽度，双击恢复默认" className="workflow-resizer"
+    onDoubleClick={reset}
+    onPointerDown={e=>{start.current={x:e.clientX,width};e.currentTarget.setPointerCapture(e.pointerId);}}
+    onPointerMove={e=>{
+      if(e.currentTarget.hasPointerCapture(e.pointerId))change(clampWidth(start.current.width+(left?1:-1)*(e.clientX-start.current.x)));
+    }}
+    onKeyDown={e=>{
+      if(!['ArrowLeft','ArrowRight','Home','End','Enter'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();
+      if(e.key==='Enter')reset();
+      else if(e.key==='Home'||e.key==='End')change(e.key==='Home'?280:540);
+      else change(clampWidth(width+(e.key==='ArrowRight'?1:-1)*(left?16:-16)));
+    }}/>;
+}
+
 function clampWidth(width: number) {
   return Math.max(280, Math.min(540, width));
 }
@@ -898,13 +920,19 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [group, setGroup] = useState<string[]>([]);
   const [snap, setSnap] = useState(false);
   const [focus, setFocus] = useState(false);
+  const [toolWidth,setToolWidth]=useState(()=>{
+    try{return clampWidth(Number(localStorage.getItem('autohub.workflow.tools'))||300);}catch{return 300;}
+  });
   const [panelWidth, setPanelWidth] = useState(() => {
     try { return clampWidth(Number(localStorage.getItem('autohub.workflow.width')) || 320); }
     catch { return 320; }
   });
   useEffect(() => {
-    try { localStorage.setItem('autohub.workflow.width', String(panelWidth)); } catch {}
-  }, [panelWidth]);
+    const timer=window.setTimeout(()=>{
+      try { localStorage.setItem('autohub.workflow.width', String(panelWidth)); localStorage.setItem('autohub.workflow.tools',String(toolWidth)); } catch {}
+    },150);
+    return ()=>window.clearTimeout(timer);
+  }, [panelWidth,toolWidth]);
   const [sizes, setSizes] = useState(() => new Map<string, CanvasNode['measured']>());
   const undo = useRef<HistoryEntry[]>([]);
   const redo = useRef<HistoryEntry[]>([]);
@@ -937,6 +965,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     () => (activeSubflowId ? subflows.find((sf) => sf.id === activeSubflowId) : undefined),
     [subflows, activeSubflowId],
   );
+  const storedView=useMemo(()=>id && draft ? readMemory(canvasKey(id,activeSubflowId)).view : undefined,[id,activeSubflowId,!!draft]);
+  const initialView=storedView??(activeSubflow?activeSubflow.viewport:draft?.viewport);
+  useEffect(()=>{
+    if(!id||!draft||draft.manifest.id!==id)return;
+    saveMemory(canvasKey(id),{scope:activeSubflowId??undefined});
+    saveMemory(canvasKey(id,activeSubflowId),{selected});
+  },[id,activeSubflowId,selected,draft?.manifest.id]);
   const activeNodes = useMemo(
     () => (activeSubflow ? activeSubflow.nodes : (draft?.nodes ?? [])),
     [activeSubflow, draft?.nodes],
@@ -986,9 +1021,12 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     setSelectedEdge(undefined);
     setDragPositions(new Map());
     setActiveSubflowId(nextSubflowId);
-    const targetVp = nextSubflowId
+    const memory=id?readMemory(canvasKey(id,nextSubflowId)):{};
+    const targetNodes=nextSubflowId?subflows.find(sf=>sf.id===nextSubflowId)?.nodes:draft?.nodes;
+    if(targetNodes?.some(n=>n.id===memory.selected))setSelected(memory.selected);
+    const targetVp = memory.view??(nextSubflowId
       ? (draft?.subflows ?? []).find((sf) => sf.id === nextSubflowId)?.viewport
-      : draft?.viewport;
+      : draft?.viewport);
     requestAnimationFrame(() => {
       if (targetVp) void flow.current?.setViewport(targetVp);
       else void flow.current?.fitView({ maxZoom: 1, padding: 0.2 });
@@ -1246,21 +1284,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     setMode('canvas');
     setFocus(false);
     setTab(next);
-    if (next && window.innerWidth < 900) setSelected(undefined);
+    if (next && (canvas.current?.clientWidth??window.innerWidth) < Math.max(900,toolWidth+panelWidth+150)) setSelected(undefined);
   }
 
   function selectNode(nodeId: string) {
     setGroup([]);
     setSelected(nodeId);
     setSelectedEdge(undefined);
-    if (window.innerWidth < 900) setTab(undefined);
+    if ((canvas.current?.clientWidth??window.innerWidth) < Math.max(900,toolWidth+panelWidth+150)) setTab(undefined);
   }
 
   useEffect(() => {
     if (!id) return;
     let active = true;
     api<Draft>(workflowPath(id)).then((value) => {
-      if (active) setDraft(value);
+      if (active) {
+        const remembered=readMemory(canvasKey(id));
+        const scope=value.subflows?.find(sf=>sf.id===remembered.scope);
+        const node=readMemory(canvasKey(id,scope?.id)).selected;
+        setActiveSubflowId(scope?.id??null);
+        setSelected((scope?.nodes??value.nodes).some(n=>n.id===node)?node:undefined);
+        setDraft(value);
+      }
     }).catch((err: Error) => { if (active) setError(err.message); });
     return () => { active = false; };
   }, [id]);
@@ -1620,14 +1665,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const node = canvasNodes.find(item => item.id === selected);
     if (!node) return;
     const viewport = instance.getViewport();
-    const left = tab ? 388 : 76;
+    const left = tab ? toolWidth+88 : 76;
     const right = canvas.current.clientWidth - panelWidth - 32;
     const width = (node.measured?.width ?? 242) * viewport.zoom;
     if (right - left < width) return;
     const x = node.position.x * viewport.zoom + viewport.x;
     const offset = Math.max(left, Math.min(right - width, x)) - x;
     if (Math.abs(offset) > 1) void instance.setViewport({ ...viewport, x: viewport.x + offset });
-  }, [selected, tab, mode, focus, panelWidth, dragPositions.size]);
+  }, [selected, tab, mode, focus, panelWidth, toolWidth, dragPositions.size]);
 
   function positionNodes(positions: Map<string, Point>, includeView = false) {
     edit(current => patchActiveNodes(current, (nodes) => nodes.map(n => positions.has(n.id) ? { ...n, ...positions.get(n.id) } : n)), includeView);
@@ -1918,13 +1963,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   return <Flex vertical className="workflow-editor"
     data-theme={token.colorBgBase === '#000' ? 'dark' : 'light'}
     style={{
-      '--workflow-width': `${panelWidth}px`, '--workflow-text': token.colorText,
+      '--workflow-tool-width': `${toolWidth}px`, '--workflow-width': `${panelWidth}px`, '--workflow-text': token.colorText,
       '--workflow-base': token.colorBgLayout,
       '--workflow-border': token.colorBorder, '--workflow-surface': token.colorBgContainer,
       '--workflow-primary': token.colorPrimary, '--workflow-error': token.colorError,
       '--workflow-muted': token.colorTextSecondary,
     } as React.CSSProperties}>
-    {saveError && unsaved && <Alert type="error" showIcon title={'自动保存失败，最新修改尚未保存。' + saveError}
+    {saveError && unsaved && <Alert type="error" showIcon title={<Typography.Text copyable>{'自动保存失败，最新修改尚未保存。' + saveError}</Typography.Text>}
       action={<Button size="small" disabled={locked} onClick={() => void run(async () => { await save(); })}>重新保存</Button>} />}
     <header className="workflow-header">
       <Button type="text" title="返回插件中心" aria-label="返回插件中心" icon={<ArrowLeftOutlined />} onClick={() => {
@@ -2110,7 +2155,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           ))}
         </Flex>
       ) : undefined}
-      action={validationIssues.length <= 1 && errorNodeId ? <Button size="small" onClick={() => focusNode(errorNodeId)}>定位节点</Button> : undefined} />}
+      action={<Space wrap>
+        <Typography.Text copyable={{text:validationIssues.length>1?validationIssues.map(issue=>(issue.nodeId?'['+issue.nodeId+'] ':'')+issue.message).join('\n'):error}}>复制错误</Typography.Text>
+        {validationIssues.length <= 1 && errorNodeId && <Button size="small" onClick={() => focusNode(errorNodeId)}>定位节点</Button>}
+      </Space>} />}
     {jsonDirty && <Alert type="info" showIcon title="应用或放弃 JSON 改动后，可继续编辑画布、保存和发布。" />}
     <div className="workflow-stage" aria-busy={busy}>
       {showTools && <nav className="workflow-floating workflow-rail" aria-label="画布工具">
@@ -2157,6 +2205,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       {showTools && tab && <Card size="small" id="workflow-plugin-panel" className="workflow-sidebar"
         title={sideTools.find(tool => tool.key === tab)?.name}
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起插件信息" onClick={() => setTab(undefined)} />}>
+        <PanelHandle side="left" width={toolWidth} change={setToolWidth}/>
         {({ settings, tasks, resources })[tab]}
       </Card>}
       {showTools && group.length > 1 && <Space className="workflow-floating workflow-edge-actions" size={2}>
@@ -2214,18 +2263,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             }}
             onConnect={(connection) => updateLink(connection)} isValidConnection={validConnection} connectionRadius={26}
             onMoveEnd={(event, viewport) => {
-              if (!event || busy) return;
-              setDraft((current) => {
-                if (!current) return current;
-                if (!activeSubflowId) return { ...current, viewport };
-                return {
-                  ...current,
-                  subflows: (current.subflows ?? []).map((sf) => (sf.id === activeSubflowId ? { ...sf, viewport } : sf)),
-                };
-              });
-              setDirty(true);
+              if (event && id) saveMemory(canvasKey(id,activeSubflowId),{view:viewport});
             }}
-            fitView={fitInitially.current && !draft.viewport} defaultViewport={draft.viewport} minZoom={0.1} maxZoom={2}
+            fitView={fitInitially.current && !initialView} defaultViewport={initialView} minZoom={0.1} maxZoom={2}
             fitViewOptions={{ maxZoom: 1, padding: 0.18 }} nodesDraggable={!locked} nodesConnectable={!locked}
             selectionMode={SelectionMode.Partial} multiSelectionKeyCode="Shift"
             zoomOnDoubleClick={false} panActivationKeyCode="Space" deleteKeyCode={null} edgesReconnectable={false} proOptions={{ hideAttribution: true }}>
@@ -2243,18 +2283,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       {showNode && step && <Card key={step.id} size="small" id="workflow-node-panel" title={step.loop ? '循环属性' : '节点属性'}
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => setSelected(undefined)} />}
         className="workflow-sidebar workflow-node-sidebar">
-        <div role="separator" aria-label="调整属性面板宽度" aria-orientation="vertical" aria-valuemin={280} aria-valuemax={540}
-          aria-valuenow={panelWidth} tabIndex={0} className="workflow-resizer"
-          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-          onPointerMove={e => {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) setPanelWidth(clampWidth(window.innerWidth - e.clientX - 16));
-          }}
-          onKeyDown={e => {
-            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-              e.preventDefault();
-              setPanelWidth(clampWidth(panelWidth + (e.key === 'ArrowLeft' ? 16 : -16)));
-            }
-          }} />
+        <PanelHandle side="right" width={panelWidth} change={setPanelWidth}/>
         <fieldset disabled={locked} className="workflow-fields">
           <details className="node-debug">
             <summary>调试与断点 · {breakpoints[step.id]?.length ?? 0}</summary>

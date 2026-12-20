@@ -135,7 +135,8 @@
   width: min(300px, calc(100% - 84px));
   max-height: calc(100% - 32px);
 }
-#workflow-plugin-panel { left: 72px; }
+#workflow-plugin-panel { left: 72px; width: min(var(--workflow-tool-width), calc(100% - 84px)); }
+#workflow-plugin-panel .workflow-resizer { left: auto; right: -5px; }
 #workflow-node-panel { right: 16px; width: min(var(--workflow-width), calc(100% - 88px)); }
 .workflow-sidebar > .ant-card-head { flex: none; }
 .workflow-sidebar > .ant-card-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
