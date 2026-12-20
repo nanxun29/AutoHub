@@ -353,6 +353,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/runs/:id/debug", s.debugRun)
 	admin.GET("/runs/:id/events", s.runEvents)
 	admin.GET("/events", s.stream)
+	s.registerDashboardRoutes(admin)
+	s.registerDiagnosticsRoutes(admin)
 	if web != "" {
 		r.NoRoute(func(c *gin.Context) {
 			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
