@@ -2645,6 +2645,9 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		if err != nil {
 			return aiToolOutput{OK: false, Summary: "草稿打包失败", TextForLLM: "当前草稿编译打包失败，请先修复校验错误：" + err.Error()}
 		}
+		if err := s.checkArchiveCapabilities(deviceID, archive); err != nil {
+			return aiToolOutput{OK: false, Summary: "设备能力不匹配", TextForLLM: err.Error()}
+		}
 		entry = strings.TrimSpace(entry)
 		taskName := graph.Manifest.Name
 		if entry == "" {

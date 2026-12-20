@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type draftDebugPackage struct {
@@ -74,6 +75,7 @@ func (s *server) startDraftDebugRun(c *gin.Context) {
 	noStore(c)
 	pluginID := c.Param("id")
 	var input struct {
+		Revision    *int64              `json:"revision"`
 		DeviceID    string              `json:"deviceId"`
 		Entry       string              `json:"entry"`
 		Node        string              `json:"node"`
@@ -94,12 +96,16 @@ func (s *server) startDraftDebugRun(c *gin.Context) {
 	if report(c, s.db.First(&device, "id = ? AND revoked = false", input.DeviceID).Error) {
 		return
 	}
-	if !s.debug.ready(device.ID) {
+	if !available(device) || !s.debug.ready(device.ID) {
 		fail(c, 409, "设备未连接或版本不支持调试")
 		return
 	}
 	var wf WorkflowDraft
 	if report(c, s.db.First(&wf, "plugin_id = ?", pluginID).Error) {
+		return
+	}
+	if input.Revision != nil && *input.Revision != wf.Revision {
+		fail(c, 409, "草稿版本已变化，请刷新并核对后重新调试")
 		return
 	}
 	var graph Workflow
@@ -119,6 +125,9 @@ func (s *server) startDraftDebugRun(c *gin.Context) {
 	if report(c, err) {
 		return
 	}
+	if report(c, s.checkArchiveCapabilities(device.ID, archive)) {
+		return
+	}
 	entry := input.Entry
 	taskName := graph.Manifest.Name
 	if entry == "" {
@@ -129,6 +138,14 @@ func (s *server) startDraftDebugRun(c *gin.Context) {
 		entry = graph.Manifest.Tasks[0].Entry
 		if graph.Manifest.Tasks[0].Name != "" {
 			taskName = graph.Manifest.Tasks[0].Name
+		}
+	}
+	if input.Entry != "" {
+		for _, task := range graph.Manifest.Tasks {
+			if task.Entry == entry && task.Name != "" {
+				taskName = task.Name
+				break
+			}
 		}
 	}
 	if taskName == "" {
@@ -164,6 +181,13 @@ func (s *server) startDraftDebugRun(c *gin.Context) {
 		payload["breakpoints"] = input.Breakpoints
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		var latest WorkflowDraft
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("revision").First(&latest, "plugin_id = ?", pluginID).Error; err != nil {
+			return err
+		}
+		if latest.Revision != wf.Revision {
+			return workflowConflict("打包期间草稿已更新，请刷新并核对后重新调试")
+		}
 		if err := reserveRun(tx, &run); err != nil {
 			return workflowConflict("设备已有运行中的任务批次")
 		}

@@ -181,6 +181,55 @@ func (s *server) install(c *gin.Context) {
 	}
 }
 
+func (s *server) checkArchiveCapabilities(deviceID string, archive []byte) error {
+	if archiveNeedsCoordinates(archive) && !s.screens.supports(deviceID) {
+		return badRequest("该插件使用百分比坐标，请升级 Android AutoHub 并重新连接")
+	}
+	if archiveHasMarker(archive, restoreAppMarker) {
+		peer, ok := s.launchers.Load(deviceID)
+		if !ok || !peer.(*launcherPeer).restoreApp {
+			return badRequest("恢复应用需要新版 Android AutoHub，请升级后重新连接")
+		}
+	}
+	if archiveHasMarker(archive, budgetMarker) && !s.screens.supportsBudget(deviceID) {
+		return badRequest("该插件设置了任务总时限，请升级 Android AutoHub 并重新连接")
+	}
+	if archiveHasMarker(archive, nestedLoopMarker) && !s.screens.supportsNested(deviceID) {
+		return badRequest("该插件使用嵌套循环，请升级 Android AutoHub 并重新连接")
+	}
+	if archiveHasMarker(archive, loopScreenMarker) && !s.screens.supportsLoopScreen(deviceID) {
+		return badRequest("该插件使用循环画面判定，请升级 Android AutoHub 并重新连接")
+	}
+	if archiveHasMarker(archive, policyMarker) {
+		peer, online := s.launchers.Load(deviceID)
+		if !online || !peer.(*launcherPeer).policies {
+			return badRequest("该插件使用识别策略，请升级 Android AutoHub 并重新连接")
+		}
+	}
+	if archiveHasMarker(archive, installMarker) {
+		peer, online := s.launchers.Load(deviceID)
+		if !online || !peer.(*launcherPeer).installV2 {
+			return badRequest("请升级支持远程及插件 APK 安装的 Android 客户端并重新连接")
+		}
+	}
+	if archiveHasMarker(archive, appTestMarker) {
+		peer, online := s.launchers.Load(deviceID)
+		if !online || !peer.(*launcherPeer).appTests {
+			return badRequest("该插件使用应用测试，请升级 Android AutoHub 并重新连接")
+		}
+	}
+	if archiveHasMarker(archive, interactiveMarker) && !s.interactive.supports(deviceID) {
+		return badRequest("该插件使用人工处理或二维码通知，请升级 Android AutoHub 并重新连接")
+	}
+	if archiveHasMarker(archive, widgetV2Marker) && !s.widgets.advanced(deviceID) {
+		return badRequest("请升级到支持控件 V2 的 Android 客户端")
+	}
+	if archiveHasMarker(archive, widgetMarker) && !s.widgets.supports(deviceID) {
+		return badRequest(widgetUpgradeMessage)
+	}
+	return nil
+}
+
 func (s *server) queueInstall(c *gin.Context, deviceID, commandID string, input installInput) error {
 	return s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var device Device
@@ -205,50 +254,8 @@ func (s *server) queueInstall(c *gin.Context, deviceID, commandID string, input 
 		if err := tx.Select("plugin_id", "version", "archive").First(&version, "plugin_id = ? AND version = ?", input.ID, input.Version).Error; err != nil {
 			return err
 		}
-		if archiveNeedsCoordinates(version.Archive) && !s.screens.supports(device.ID) {
-			return badRequest("该插件使用百分比坐标，请升级 Android AutoHub 并重新连接")
-		}
-		if archiveHasMarker(version.Archive, restoreAppMarker) {
-			peer, ok := s.launchers.Load(device.ID)
-			if !ok || !peer.(*launcherPeer).restoreApp {
-				return badRequest("恢复应用需要新版 Android AutoHub，请升级后重新连接")
-			}
-		}
-		if archiveHasMarker(version.Archive, budgetMarker) && !s.screens.supportsBudget(device.ID) {
-			return badRequest("该插件设置了任务总时限，请升级 Android AutoHub 并重新连接")
-		}
-		if archiveHasMarker(version.Archive, nestedLoopMarker) && !s.screens.supportsNested(device.ID) {
-			return badRequest("该插件使用嵌套循环，请升级 Android AutoHub 并重新连接")
-		}
-		if archiveHasMarker(version.Archive, loopScreenMarker) && !s.screens.supportsLoopScreen(device.ID) {
-			return badRequest("该插件使用循环画面判定，请升级 Android AutoHub 并重新连接")
-		}
-		if archiveHasMarker(version.Archive, policyMarker) {
-			peer, online := s.launchers.Load(device.ID)
-			if !online || !peer.(*launcherPeer).policies {
-				return badRequest("该插件使用识别策略，请升级 Android AutoHub 并重新连接")
-			}
-		}
-		if archiveHasMarker(version.Archive, installMarker) {
-			peer, online := s.launchers.Load(device.ID)
-			if !online || !peer.(*launcherPeer).installV2 {
-				return badRequest("请升级支持远程及插件 APK 安装的 Android 客户端并重新连接")
-			}
-		}
-		if archiveHasMarker(version.Archive, appTestMarker) {
-			peer, online := s.launchers.Load(device.ID)
-			if !online || !peer.(*launcherPeer).appTests {
-				return badRequest("该插件使用应用测试，请升级 Android AutoHub 并重新连接")
-			}
-		}
-		if archiveHasMarker(version.Archive, interactiveMarker) && !s.interactive.supports(device.ID) {
-			return badRequest("该插件使用人工处理或二维码通知，请升级 Android AutoHub 并重新连接")
-		}
-		if archiveHasMarker(version.Archive, widgetV2Marker) && !s.widgets.advanced(device.ID) {
-			return badRequest("请升级到支持控件 V2 的 Android 客户端")
-		}
-		if archiveHasMarker(version.Archive, widgetMarker) && !s.widgets.supports(device.ID) {
-			return badRequest(widgetUpgradeMessage)
+		if err := s.checkArchiveCapabilities(device.ID, version.Archive); err != nil {
+			return err
 		}
 		return tx.Create(&Command{ID: commandID, DeviceID: device.ID, Kind: "install", Payload: encoded(input)}).Error
 	})

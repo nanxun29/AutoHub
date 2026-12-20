@@ -21,7 +21,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
 import DevicePreview from './DevicePreview';
 import { compactRunEvents } from './runLogs';
-import { APIError, api, downloadFile, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
+import { APIError, api, online, downloadFile, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
 import {traceForCanvas,type TracePoint} from './flowAnalysis';
@@ -999,6 +999,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [ended, setEnded] = useState('');
   const [logs, setLogs] = useState<RunEvent[]>([]);
   const [debugTask, setDebugTask] = useState<string>();
+  const [debugEntry,setDebugEntry] = useState<string>();
   const [draftDebugDevice, setDraftDebugDevice] = useState<string>();
   const [debugRun, setDebugRun] = useState<Run>();
   const [rawDebugLogs, setRawDebugLogs] = useState(false);
@@ -2636,15 +2637,30 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               <Select mode="multiple" placeholder="选择断点阶段" aria-label="断点阶段" value={breakpoints[step.id] ?? []}
                 options={['识别前', '动作前', '动作后'].map(value => ({ value, label: value }))}
                 onChange={values => setBreakpoints(prev => ({ ...prev, [step.id]: values }))} />
+              <Select aria-label="草稿调试入口" placeholder="选择草稿任务入口"
+                value={debugEntry ?? manifest.tasks[0]?.id}
+                options={manifest.tasks.map(task=>({value:task.id,label:task.name+' · '+task.entry}))}
+                onChange={setDebugEntry}/>
               <Select placeholder="选择在线设备直接热调试当前草稿" aria-label="草稿热调试设备" value={draftDebugDevice}
-                onChange={setDraftDebugDevice} options={devices.map(d => ({ value: d.id, label: d.name }))} />
+                onChange={setDraftDebugDevice} options={devices.filter(online).map(d => ({ value: d.id, label: d.name }))} />
               <Space wrap>
                 {['热调试此节点', '热调试草稿'].map((text, index) => <Button key={text} type={index === 0 ? 'primary' : 'default'}
                   disabled={!!(debugRun && !ended) || !draftDebugDevice || (index === 0 && !!step.loop)}
                   onClick={() => draftDebugDevice && void run(async () => {
-                    const current = dirty ? await save() : draft!;
+                    const task=debugEntry===undefined?manifest.tasks[0]:manifest.tasks.find(t=>t.id===debugEntry);
+                    if (!task?.entry || !draft.nodes.some(n=>n.id===task.entry)) {
+                      openPanel('tasks');
+                      void message.warning('请先选择有效的任务入口');
+                      return;
+                    }
+                    if(!devices.some(device=>device.id===draftDebugDevice && online(device))) {
+                      setDraftDebugDevice(undefined);
+                      void message.warning('调试设备已离线，请重新选择');
+                      return;
+                    }
+                    const current = dirty || !draft.revision ? await save() : draft;
                     const started = await api<Run>(`/plugins/${encodeURIComponent(current.manifest.id)}/debug-run`, json('POST', {
-                      deviceId: draftDebugDevice,
+                      deviceId: draftDebugDevice, revision:current.revision, entry:task.entry,
                       node: index === 0 ? step.id : undefined,
                       breakpoints: Object.fromEntries(Object.entries(breakpoints).filter(([, phases]) => phases.length)),
                     }));

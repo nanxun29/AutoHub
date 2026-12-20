@@ -502,6 +502,34 @@ const { chromium } = require("playwright-core"),
     if ((await entries.count()) !== 12) throw Error("tool reset");
     await toggle.click();
     console.log("240 tools, paging and failure filter");
+    data.devices[0].lastSeen = new Date().toISOString();
+    draft.manifest.tasks.push({ id: "alt", name: "备用入口", entry: "End" });
+    await p.reload();
+    await start.click();
+    await p.locator(".node-debug > summary").click();
+    await p.getByRole("combobox", { name: "草稿调试入口" }).click();
+    await p
+      .locator(".ant-select-item-option-content")
+      .filter({ hasText: "备用入口" })
+      .click();
+    await p.getByRole("combobox", { name: "草稿热调试设备" }).click();
+    await p
+      .locator(".ant-select-item-option-content")
+      .filter({ hasText: "测试手机" })
+      .click();
+    await p.route("**/debug-run", (r) =>
+      r.fulfill({ status: 409, json: { error: "草稿版本已变化" } }),
+    );
+    const debugRequest = p.waitForRequest("**/debug-run");
+    await p.getByText("热调试草稿", { exact: true }).click();
+    const debugPayload = (await debugRequest).postDataJSON();
+    if (
+      debugPayload.entry !== "End" ||
+      debugPayload.revision !== 1 ||
+      debugPayload.deviceId !== "a1"
+    )
+      throw Error("debug request");
+    console.log("debug task and revision");
     if (errors.length) throw errors[0];
   } finally {
     await b.close();
