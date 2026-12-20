@@ -51,6 +51,24 @@
   margin: 0 6px 2px;
   background: #eaa12c;
 }
+.workflow-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 12px;
+  border-top: 1px solid var(--workflow-border);
+  background: var(--workflow-surface);
+  color: var(--workflow-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.workflow-status nav { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow: hidden; }
+.workflow-status nav > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-status nav button { background: none; border: 0; padding: 2px; color: var(--workflow-primary); cursor: pointer; font: inherit; }
+.workflow-status nav button:disabled { color: inherit; cursor: default; }
+.workflow-status nav button:hover:not(:disabled) { text-decoration: underline; }
 .workflow-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .workflow-subflow-bar {
   display: flex;

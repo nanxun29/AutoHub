@@ -1103,9 +1103,18 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const initialView=storedView??(activeSubflow?activeSubflow.viewport:draft?.viewport);
   useEffect(()=>{
     if(!id||!draft||draft.manifest.id!==id)return;
-    saveMemory(canvasKey(id),{scope:activeSubflowId??undefined});
+    saveMemory(canvasKey(id),{scope:activeSubflowId??undefined,panel:tab});
     saveMemory(canvasKey(id,activeSubflowId),{selected});
-  },[id,activeSubflowId,selected,draft?.manifest.id]);
+  },[id,activeSubflowId,selected,tab,draft?.manifest.id]);
+  useEffect(()=>{
+    if (!tab || !selected) return;
+    const reconcile = () => {
+      if (window.innerWidth < Math.max(900,toolWidth+panelWidth+150)) setTab(undefined);
+    };
+    reconcile();
+    window.addEventListener('resize',reconcile);
+    return () => window.removeEventListener('resize',reconcile);
+  },[tab,selected,toolWidth,panelWidth]);
   const activeNodes = useMemo(
     () => (activeSubflow ? activeSubflow.nodes : (draft?.nodes ?? [])),
     [activeSubflow, draft?.nodes],
@@ -1434,6 +1443,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     api<Draft>(workflowPath(id)).then((value) => {
       if (active) {
         const remembered=readMemory(canvasKey(id));
+        setTab(remembered.panel);
         const scope=value.subflows?.find(sf=>sf.id===remembered.scope);
         const node=readMemory(canvasKey(id,scope?.id)).selected;
         setActiveSubflowId(scope?.id??null);
@@ -2674,6 +2684,23 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       </Card>}
     </div>
     {viewDevice && <DevicePreview device={viewDevice.id} name={viewDevice.name} close={() => setViewDevice(undefined)} />}
+    {showTools && <footer className="workflow-status" aria-label="画布状态">
+      <nav aria-label="当前位置">
+        <button type="button" disabled={!activeSubflow} onClick={()=>switchCanvas(null)}>主流程</button>
+        {activeSubflow && <><span>/</span><span title={activeSubflow.name}>{activeSubflow.name}</span></>}
+        {step && <><span>/</span><button type="button" title={nodeName(step)} onClick={()=>focusNode(step.id,activeSubflowId)}>{nodeName(step)}</button></>}
+      </nav>
+      <span>{activeNodes.length} 节点 · {edges.length} 连线</span>
+      {group.length>1 && <span>选中 {group.length}</span>}
+      <Dropdown trigger={['click']} menu={{items:[
+        {key:'panels',label:'收起所有面板',onClick:()=>{setTab(undefined);setSelected(undefined);}},
+        {key:'reset',label:'恢复默认布局',onClick:()=>{
+          setTab(undefined);setSelected(undefined);setPanelWidth(320);setToolWidth(300);
+          if(!mapVisible)toggleMap();
+          void flow.current?.fitView({maxZoom:1,padding:0.18});
+        }},
+      ]}}><Button size="small" type="text" aria-label="面板布局" icon={<SettingOutlined />}/></Dropdown>
+    </footer>}
     <AIAssistModal
       open={aiAssistOpen}
       pluginId={manifest.id}

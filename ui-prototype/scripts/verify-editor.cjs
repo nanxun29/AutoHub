@@ -298,8 +298,21 @@ const { chromium } = require("playwright-core"),
         throw Error(label + " " + (await name.inputValue()));
       console.log(label, expected);
     }
+    const status = p.getByLabel("画布状态");
+    await status.getByText("3 节点 · 3 连线").waitFor();
+    await status.getByRole("button", { name: "结束" }).click();
+    await p.getByRole("button", { name: "资源", exact: true }).click();
+    await p.locator("#workflow-plugin-panel").waitFor();
+    await p.reload();
+    await p.locator("#workflow-plugin-panel").waitFor();
+    await p.locator("#workflow-node-panel").waitFor();
+    console.log("panel restored");
     for (const width of [390, 768, 1024, 1280]) {
       await p.setViewportSize({ width, height: 844 });
+      await p.locator("#workflow-plugin-panel").waitFor({ state: "hidden" });
+      await p.locator("#workflow-node-panel").waitFor();
+      if (await status.evaluate((e) => e.scrollWidth > e.clientWidth + 1))
+        throw Error("status overflow");
       await p.waitForTimeout(250);
       const overflow = await p
         .locator(".workflow-header")
@@ -308,6 +321,10 @@ const { chromium } = require("playwright-core"),
       if (overflow > 1) throw Error("overflow");
     }
 
+    await p.getByRole("button", { name: "面板布局" }).click();
+    await p.getByText("恢复默认布局", { exact: true }).click();
+    await p.locator("#workflow-node-panel").waitFor({ state: "hidden" });
+    console.log("panel reset");
     if (errors.length) throw errors[0];
   } finally {
     await b.close();
