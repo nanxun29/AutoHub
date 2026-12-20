@@ -43,7 +43,7 @@
 
 .ai-chat-starter-list {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

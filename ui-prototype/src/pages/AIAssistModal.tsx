@@ -223,10 +223,10 @@ const STAGE_LABEL: Record<string, string> = {
 };
 
 const STARTER_PROMPTS = [
-  '帮我梳理一下当前流程的执行逻辑，有没有容易卡住的地方？',
-  '/explore 抓取当前真机画面，边探索边帮我把下一步节点建到画布上',
-  '/fix 检查当前流程的识别条件、等待时间和异常兜底分支',
-  '/plan 我想给这个流程加一个自动处理广告弹窗的分支，先聊聊方案',
+  {label:'梳理流程',text:'梳理当前流程，指出可能卡住的步骤和原因。'},
+  {label:'检查分支',text:'/fix 检查识别条件、等待时间和异常处理分支。'},
+  {label:'规划下一步',text:'/plan 根据当前画布，给出下一步的实现方案。'},
+  {label:'从真机建节点',text:'/explore 查看当前真机画面，帮我建立下一步节点。'},
 ];
 
 type PermissionMode = 'edit' | 'readonly';
@@ -627,6 +627,9 @@ export default function AIAssistModal({
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(pluginId, saved));
   const [input, setInput] = useState('');
+  const attachmentVersion = useRef(0);
+  const [readingImage,setReadingImage] = useState(false);
+  const [expandedInput,setExpandedInput] = useState(false);
   const [attachedImage, setAttachedImage] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [globalSearch, setGlobalSearch] = useState(false);
@@ -668,7 +671,7 @@ export default function AIAssistModal({
     setSnapshot(undefined); setReviews([]); setTasks([]); setTaskRows([]); setSelectedTask('');
     setGlobalSearch(false); setProgress(undefined); setRetries(0); setTaskNotice('');
     setEventLog([]); setExtraInput(''); setVisibleCount(30);
-    original.current = undefined;
+    removeAttachment();
     activeTask.current = '';
   }, [taskKey]);
 
@@ -1415,18 +1418,32 @@ export default function AIAssistModal({
     }
   };
 
+  function removeAttachment() {
+    attachmentVersion.current++;
+    setReadingImage(false);
+    setAttachedImage(undefined);
+    original.current=undefined;
+  }
+
   const handleAttachFile = async (file: File) => {
     if (!file.type.startsWith('image/')) {
       message.warning('仅支持上传图片文件');
       return;
     }
+    if (loading) return;
+    const version = ++attachmentVersion.current;
+    setReadingImage(true);
     try {
       const png = await originalPng(file);
+      if (version !== attachmentVersion.current) return;
       const dataUrl = await compressImageFileToDataURL(file);
+      if (version !== attachmentVersion.current) return;
       original.current = { preview: dataUrl, png };
       setAttachedImage(dataUrl);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '读取图片失败');
+      if (version === attachmentVersion.current) message.error(err instanceof Error ? err.message : '读取图片失败');
+    } finally {
+      if (version === attachmentVersion.current) setReadingImage(false);
     }
   };
 
@@ -1453,11 +1470,12 @@ export default function AIAssistModal({
     }
   };
 
-  const handleSend = async (overrideText?: string) => {
-    const rawText = (overrideText ?? input).trim();
+  const handleSend = async () => {
+    if (readingImage) return;
+    const rawText = input.trim();
     const local = /^\/(compact|context)(?:\s+(.*))?$/s.exec(rawText);
     if (local) {setContextFocus(local[2] ?? '');setInput('');return;}
-    const imgToSend = overrideText === undefined ? attachedImage : undefined;
+    const imgToSend = attachedImage;
     if (busyTask) return;
     if ((!rawText && !selectedAction && !imgToSend) || loading) return;
 
@@ -1477,10 +1495,9 @@ export default function AIAssistModal({
     };
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
-    if (overrideText === undefined) {
-      setInput('');
-      setAttachedImage(undefined);
-    }
+    setInput('');
+    setExpandedInput(false);
+    setAttachedImage(undefined);
     setSelectedAction(undefined);
     setSlashMenuForceOpen(false);
     await sendHistory(nextMessages, effectiveAction, imgToSend);
@@ -1509,7 +1526,7 @@ export default function AIAssistModal({
 
   const handleClear = () => {
     if (loading || busyTask) return;
-    forgetTask(); setTasks([]); original.current = undefined;
+    forgetTask(); setTasks([]); removeAttachment();
     abortRef.current?.abort();
     setCompact(undefined);
     setMessages([]);
@@ -1906,17 +1923,21 @@ export default function AIAssistModal({
           {messages.length === 0 ? (
             <div className="ai-chat-empty">
               <Typography.Text type="secondary">
-                可以直接提问讨论，或在输入框敲 <code>/</code> 选择快捷指令（如 <code>/explore</code> 边操作真机边实时建节点）。
+                选择示例填入输入框，编辑后发送。
               </Typography.Text>
               <div className="ai-chat-starter-list">
                 {STARTER_PROMPTS.map((prompt) => (
                   <Button
-                    key={prompt}
+                    key={prompt.label}
                     type="dashed"
                     className="ai-chat-starter-btn"
-                    onClick={() => void handleSend(prompt)}
+                    disabled={!!input.trim() || !!selectedAction || loading}
+                    onClick={() => {
+                      setInput(prompt.text);
+                      fileInputRef.current?.closest('.ai-chat-composer')?.querySelector('textarea')?.focus();
+                    }}
                   >
-                    {prompt}
+                    {prompt.label}
                   </Button>
                 ))}
               </div>
@@ -2216,7 +2237,7 @@ export default function AIAssistModal({
             </div>
           )}
 
-          {(activeActionMeta || attachedImage) && (
+          {(activeActionMeta || attachedImage || readingImage) && (
             <Flex align="center" gap={8} wrap>
               {activeActionMeta && (
                 <Tag
@@ -2229,17 +2250,17 @@ export default function AIAssistModal({
                   /{activeActionMeta.key} · {activeActionMeta.label}
                 </Tag>
               )}
-              {attachedImage && (
+              {(attachedImage || readingImage) && (
                 <div className="ai-chat-attach-preview">
-                  <img src={attachedImage} alt="待发送截图" />
-                  <span>已附带截图</span>
+                  {readingImage ? <Spin size="small"/> : <Image width={36} height={36} src={attachedImage} alt="待发送截图" />}
+                  <span>{readingImage?'处理截图中':original.current?.png?'已附带 PNG 原图':'已附带截图'}</span>
                   <Button
                     type="text"
                     size="small"
                     icon={<CloseOutlined style={{ fontSize: 11 }} />}
-                    onClick={() => setAttachedImage(undefined)}
+                    aria-label="移除截图" onClick={removeAttachment}
                     disabled={loading}
-                    style={{ width: 20, height: 20, minWidth: 20, padding: 0 }}
+                    style={{ width: 32, height: 32, minWidth: 32, padding: 0 }}
                   />
                 </div>
               )}
@@ -2254,7 +2275,7 @@ export default function AIAssistModal({
             onChange={handleFileChange}
           />
           <Input.TextArea
-            autoSize={{ minRows: 2, maxRows: 5 }}
+            autoSize={expandedInput ? {minRows:5,maxRows:9} : {minRows:2,maxRows:5}}
             aria-label="助手消息" placeholder="输入问题、粘贴截图或输入 / 选择指令"
             value={input}
             disabled={loading}
@@ -2279,6 +2300,9 @@ export default function AIAssistModal({
                   onClick={() => setSlashMenuForceOpen((prev) => !prev)}
                 />
               </Tooltip>
+              <Button size="small" type="text" aria-label="展开输入框" aria-pressed={expandedInput}
+                title={expandedInput?'收起输入框':'展开输入框'} onClick={()=>setExpandedInput(!expandedInput)}
+                icon={expandedInput?<DownOutlined/>:<ArrowDownOutlined rotate={180}/>}/>
               <Tooltip title="上传或直接 Ctrl+V 粘贴截图">
                 <Button
                   size="small"
@@ -2304,7 +2328,7 @@ export default function AIAssistModal({
                 type="primary"
                 size="small"
                 icon={<SendOutlined />}
-                disabled={busyTask || (!input.trim() && !selectedAction && !attachedImage)}
+                disabled={readingImage || busyTask || (!input.trim() && !selectedAction && !attachedImage)}
                 onClick={() => void handleSend()}
               >
                 发送

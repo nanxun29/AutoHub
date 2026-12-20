@@ -342,6 +342,34 @@ const { chromium } = require("playwright-core"),
     await pin.waitFor();
     await p.locator(".workflow-editor[data-docked=true]").waitFor();
     console.log("responsive dock");
+    const composer = p.getByLabel("助手消息");
+    await p.getByText("梳理流程", { exact: true }).click();
+    if (!(await composer.inputValue()).includes("梳理当前流程"))
+      throw Error("starter submitted");
+    const compactHeight = (await composer.boundingBox()).height;
+    const expand = p.getByLabel("展开输入框");
+    await expand.click();
+    await p.waitForFunction(
+      (height) =>
+        document
+          .querySelector(".ai-chat-composer textarea")
+          .getBoundingClientRect().height > height,
+      compactHeight,
+    );
+    await expand.click();
+    const png = await p.evaluate(
+      () => document.createElement("canvas").toDataURL().split(",")[1],
+    );
+    const attachment = p.locator(".ai-chat-composer input[type=file]");
+    await attachment.setInputFiles({
+      name: "fixture.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+    await p.getByText("已附带 PNG 原图").waitFor();
+    await p.getByLabel("移除截图").click();
+    await p.locator(".ai-chat-attach-preview").waitFor({ state: "hidden" });
+    console.log("starter, resize and remove PNG");
     const scopeButton = p.getByRole("button", { name: "助手权限与范围" });
     await scopeButton.click();
     const settings = p
@@ -387,6 +415,8 @@ const { chromium } = require("playwright-core"),
       await p.locator(".ai-chat-composer .ant-btn-primary").last().click();
       const payload = (await request).postDataJSON();
       if (
+        payload.originalPNG ||
+        payload.imageBase64 ||
         !payload.readOnly ||
         payload.allowDeviceControl ||
         !payload.globalSearch
