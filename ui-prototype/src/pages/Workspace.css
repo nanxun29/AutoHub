@@ -1,22 +1,12 @@
-.hub-workspace .ant-pro-page-container-children-container { padding-block: 16px 32px; }
-.hub-workspace .ant-pro-page-container .ant-card { box-shadow: none; }
-.hub-workspace .ant-statistic-content { font-variant-numeric: tabular-nums; font-weight: 600; }
-.hub-workspace .ant-table-cell { vertical-align: middle; }
-.hub-workspace .ant-table-wrapper .ant-btn-link { padding-inline: 6px; }
-.hub-workspace .ant-pro-page-container .ant-select { min-width: 150px; }
-.hub-run {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  color: inherit; font: inherit; background: none; width: 100%; cursor: pointer;
-  text-align: left; border: 0; padding: 12px 4px;
+@import './console/console.css';
+
+/* Workspace-specific layout overrides (all tokens defined in console/console.css) */
+.hub-workspace .ant-pro-page-container .ant-select {
+  min-width: 150px;
 }
-.hub-run + .hub-run { border-top: 1px solid #89959138; }
-.hub-run:hover { background: #29826910; }
-.hub-run span:first-child { min-width: 0; }
-.hub-run strong, .hub-run small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hub-run small { opacity: .68; margin-top: 4px; }
-@media (max-width: 700px) {
-  .hub-workspace .ant-pro-page-container-children-container { padding-inline: 12px; }
-  .hub-workspace .ant-card-body { padding: 14px; }
+
+@media (max-width: 767px) {
+  .hub-workspace .ant-pro-page-container .ant-select {
+    min-width: 0;
+  }
 }
-.hub-reauth { padding: 0; border: 0; border-radius: 10px; background: transparent; }
-.hub-reauth::backdrop { background: #101828; }
