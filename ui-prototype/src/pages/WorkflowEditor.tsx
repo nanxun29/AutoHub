@@ -554,6 +554,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     const captureMode = loopCapture;
     return <Form layout="vertical" component="div" disabled={disabled}>
       <Field label="节点名称"><Input value={step.label} onChange={(event) => update({ label: event.target.value })} /></Field>
+      <details open><summary>循环配置</summary>
       <Field label="循环方式"><Select<LoopSpec['mode']> value={loop.mode} options={[
         { value: 'count', label: '固定次数' }, { value: 'recognition', label: '满足识别条件时完成' }, { value: 'screen', label: '滑动后画面无变化时完成' },
       ]} onChange={(mode) => update({ loop: { body: loop.body, mode, ...(mode === 'count' ? { limit: 3 } :
@@ -580,9 +581,12 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         </Field>
         <Typography.Paragraph type="secondary">连续两轮画面无明显变化后完成。框选列表内容，避开状态栏和动态图标。</Typography.Paragraph>
       </>}
+      </details>
+      <details open><summary>连线配置</summary>
       <Field label="循环体"><Select aria-label="循环体" options={destinations} allowClear value={loop.body} onChange={(value) => updateLoop({ body: value })} /></Field>
       <Field label="完成"><Select aria-label="完成" options={destinations} allowClear value={step.next} onChange={(next) => update({ next })} /></Field>
       <Field label="异常"><Select aria-label="异常" options={destinations} allowClear value={step.onError} onChange={(onError) => update({ onError })} /></Field>
+      </details>
       {captureMode && <WorkflowCapture kind="roi" devices={devices} anchors={[]} fixedMode={captureMode === 'screen' ? 'screen' : 'pixel'}
         close={() => setLoopCapture(undefined)} apply={([region]) => {
           if (captureMode === 'screen' && region && !Array.isArray(region)) updateLoop({ region });
@@ -815,7 +819,19 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </>}
     <details><summary>高级设置</summary>
       <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
-      {!cases && !terminal && <Field label="后继识别超时（毫秒）"><InputNumber aria-label="后继识别超时" placeholder={inheritedDefaults?.timeout != null ? `继承默认 ${inheritedDefaults.timeout}ms` : '默认 20000'} min={0} max={120000} precision={0} value={step.timeout ?? null} onChange={(timeout) => update({ timeout: timeout ?? undefined })} /></Field>}
+      {!cases && !terminal && !listener(step) && <Field label="后继识别超时（毫秒）">
+        <Flex vertical gap={4}>
+          <InputNumber aria-label="后继识别超时" placeholder="继承默认值" min={0} max={120000} precision={0}
+            value={step.timeout ?? null} onChange={timeout => update({timeout: timeout ?? undefined})} />
+          <Flex align="center" wrap gap={4}>
+            <Typography.Text type="secondary">
+              {step.timeout == null ? '继承' : '已单独设置，可恢复为'}{currentSubflowId ? '调用任务的默认值' :
+                inheritedDefaults?.timeout != null ? ' ' + inheritedDefaults.timeout + ' 毫秒' : '引擎默认值'}
+            </Typography.Text>
+            {step.timeout != null && <Button size="small" type="link" onClick={()=>update({timeout:undefined})}>恢复继承</Button>}
+          </Flex>
+        </Flex>
+      </Field>}
     </details>
     <Popconfirm title="删除此节点？" description="相关连线和任务入口也会清除。" onConfirm={remove}>
       <Button danger icon={<DeleteOutlined />}>删除节点</Button>
@@ -824,6 +840,44 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       anchors={anchors.filter(({ value }) => capture.kind !== 'roi' || value !== step.id)}
       close={() => setCapture(undefined)} apply={applyCapture} />}
   </Form>;
+}
+
+function ParameterNavigator() {
+  const root = useRef<HTMLDivElement>(null);
+  const [items, setItems] = useState<{label:string; value:number; target:HTMLElement}[]>([]);
+  const fields = () => root.current?.parentElement?.querySelector('.workflow-fields');
+  function collect() {
+    const labels = fields()?.querySelectorAll<HTMLElement>('.ant-form-item-label > label, details > summary');
+    setItems(Array.from(labels ?? []).map((target,value) => {
+      const group = target.closest('details')?.querySelector(':scope > summary');
+      const prefix = group && target !== group ? group.textContent + ' · ' : '';
+      return {value, label:prefix + target.textContent?.trim(), target};
+    }));
+  }
+  function jump(value:number) {
+    const target=items[value]?.target;
+    if (!target || !fields()?.contains(target)) return;
+    for (let parent:HTMLElement|null=target.parentElement;parent;parent=parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement) parent.open=true;
+      if (parent.classList.contains('workflow-fields')) break;
+    }
+    const item=target.closest<HTMLElement>('.ant-form-item') ?? target;
+    requestAnimationFrame(()=>{
+      if (!item.isConnected) return;
+      item.scrollIntoView({block:'center',inline:'nearest'});
+      item.animate([{backgroundColor:'var(--workflow-border)'},{backgroundColor:'transparent'}],{duration:1200});
+    });
+  }
+  return <div ref={root} className="workflow-parameter-nav">
+    <Select<number> showSearch size="small" aria-label="搜索节点参数" placeholder="搜索参数或分组"
+      optionFilterProp="label" value={null} notFoundContent="当前节点无匹配参数"
+      onOpenChange={open=>{if(open) collect();}}
+      options={items.map(({label,value})=>({label,value}))} onChange={jump} />
+    <Dropdown trigger={['click']} menu={{items:[{key:'expand',label:'展开全部参数'},{key:'collapse',label:'折叠全部参数'}],
+      onClick:({key})=>fields()?.querySelectorAll<HTMLDetailsElement>('details').forEach(section=>{section.open=key==='expand';})}}>
+      <Button size="small">分组</Button>
+    </Dropdown>
+  </div>;
 }
 
 function ZoomBar({mapVisible, toggleMap}: {mapVisible:boolean; toggleMap:()=>void}) {
@@ -1678,6 +1732,17 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   type Visit = { scope: string | null; node: string };
   const [visits, setVisits] = useState({ entries: [] as Visit[], index: -1 });
   const currentNode = step?.id;
+  const nodeDefaults = useMemo(() => {
+    if (!draft || !currentNode || activeSubflowId || !draft.taskDefaults) return draft?.defaults;
+    const byId = new Map(activeNodes.map(node => [node.id, node]));
+    let owner: string | undefined;
+    for (const task of draft.manifest.tasks) {
+      if (!task.entry || !downstream(byId,task.entry).has(currentNode)) continue;
+      if (owner !== undefined) return draft.defaults;
+      owner = task.id;
+    }
+    return owner === undefined ? draft.defaults : {...draft.defaults, ...draft.taskDefaults[owner]};
+  }, [currentNode, activeSubflowId, activeNodes, draft?.manifest.tasks, draft?.defaults, draft?.taskDefaults]);
   useEffect(() => {
     setVisits({ entries: [], index: -1 });
   }, [id]);
@@ -1750,7 +1815,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   }
 
   function assignTimeout() {
-    const eligible=activeNodes.filter(n=>group.includes(n.id)&&!n.loop&&!n.policy?.cases&&n.action!=='StopTask'&&n.action!=='CallSubflow');
+    const eligible=activeNodes.filter(n=>group.includes(n.id)&&!n.loop&&!n.policy?.cases&&!listener(n)&&n.action!=='StopTask'&&n.action!=='CallSubflow');
     if (!eligible.length) { void message.warning('所选节点均不支持设置后继识别超时'); return; }
     let timeout:number|null=null;
     const ids=new Set(eligible.map(n=>n.id));
@@ -2412,6 +2477,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => setSelected(undefined)} />}
         className="workflow-sidebar workflow-node-sidebar">
         <PanelHandle side="right" width={panelWidth} change={setPanelWidth}/>
+        <ParameterNavigator />
         <fieldset disabled={locked} className="workflow-fields">
           <details className="node-debug">
             <summary>调试与断点 · {breakpoints[step.id]?.length ?? 0}</summary>
@@ -2460,28 +2526,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             onSetSubflowEntry={(nodeId) => edit((current) => patchActiveNodes(current, (nodes) => nodes, { entry: nodeId }))}
             onEnterSubflow={(sfId) => switchCanvas(sfId)}
             onCreateSubflow={() => createSubflow()}
-            inheritedDefaults={(() => {
-            const byId = new Map(activeNodes.map((n) => [n.id, n]));
-            const owners: string[] = [];
-            for (const t of draft.manifest.tasks) {
-              if (!t.entry) continue;
-              const seen = new Set<string>();
-              const q = [t.entry];
-              while (q.length) {
-                const cur = q.shift()!;
-                if (seen.has(cur)) continue;
-                seen.add(cur);
-                if (cur === step.id) { owners.push(t.id); break; }
-                const node = byId.get(cur);
-                if (!node) continue;
-                for (const nxt of [node.next, ...(node.nextBranches ?? []), node.onError, node.returnTo, node.loop?.body, node.policy?.onMiss]) {
-                  if (nxt && !seen.has(nxt)) q.push(nxt);
-                }
-              }
-            }
-            const td = owners.length === 1 ? draft.taskDefaults?.[owners[0]] : undefined;
-            return td ? { ...draft.defaults, ...td } : draft.defaults;
-          })()}
+            inheritedDefaults={nodeDefaults}
             update={(delta) => updateStep(step.id, delta)} remove={() => removeStep(step.id)} />
         </fieldset>
       </Card>}

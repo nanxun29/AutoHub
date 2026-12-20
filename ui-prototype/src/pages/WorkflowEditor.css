@@ -165,6 +165,8 @@
   margin: auto;
   background: var(--workflow-primary);
 }
+.workflow-parameter-nav { display: flex; gap: 6px; margin-bottom: 10px; }
+.workflow-parameter-nav .ant-select { flex: 1; min-width: 0; }
 .workflow-fields details { border-top: 1px solid var(--workflow-border); }
 .workflow-fields details:last-of-type { margin-bottom: 12px; }
 .workflow-fields summary { padding: 11px 0; font-weight: 600; cursor: pointer; }

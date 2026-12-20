@@ -1,0 +1,193 @@
+// From ui-prototype after npm run build:app, with playwright-core and Chrome installed:
+// node scripts/verify-editor.cjs (set CHROME_PATH for a custom Chromium binary).
+const { chromium } = require("playwright-core"),
+  fs = require("fs");
+(async () => {
+  let b = await chromium.launch({
+    ...(process.env.CHROME_PATH
+      ? { executablePath: process.env.CHROME_PATH }
+      : { channel: "chrome" }),
+    headless: true,
+  });
+  try {
+    let p = await b.newPage({ deviceScaleFactor: 0.65 });
+    let data = {
+      devices: [
+        {
+          id: "a1",
+          name: "测试手机 Pixel 8",
+          installed: {},
+          lastSeen: new Date().toISOString(),
+          online: true,
+        },
+      ],
+      plugins: [],
+      runs: [],
+      tasks: [],
+      versions: [],
+      workflowIds: [],
+    };
+    await p.route("**/*", (r) => {
+      let path = new URL(r.request().url()).pathname;
+      if (path.startsWith("/api/"))
+        return r.fulfill({
+          json: path.endsWith("/workflow")
+            ? draft
+            : path.endsWith("workspace")
+              ? data
+              : path.endsWith("configs")
+                ? { configs: [] }
+                : [],
+        });
+      let f = "dist-app/" + (path === "/" ? "index.html" : path.slice(1));
+      return fs.existsSync(f) ? r.fulfill({ path: f }) : r.abort();
+    });
+
+    const draft = {
+      manifest: {
+        id: "sample",
+        name: "流程",
+        version: "1.0.0",
+        description: "",
+        tasks: [{ id: "main", name: "测试", entry: "Route" }],
+      },
+      defaults: { timeout: 9000 },
+      taskDefaults: { main: { timeout: 4500 } },
+      revision: 1,
+      images: [],
+      models: [],
+      nodes: [
+        {
+          id: "Route",
+          label: "判断",
+          recognition: "OCR",
+          action: "DoNothing",
+          x: 0,
+          y: 450,
+          policy: {
+            mode: "result",
+            attempts: 2,
+            intervalMs: 200,
+            timeoutMs: 0,
+            maxHits: 0,
+            cooldownMs: 0,
+            miss: "branch",
+            onMiss: "End",
+            cases: [{ target: "Start", op: "ge", value: "100" }],
+          },
+        },
+        {
+          id: "Start",
+          group: "财务",
+          label: "检查余额",
+          recognition: "OCR",
+          action: "DoNothing",
+          x: 150,
+          y: 110,
+          next: "End",
+        },
+        {
+          id: "End",
+          group: "财务",
+          label: "结束",
+          recognition: "DirectHit",
+          action: "StopTask",
+          x: 620,
+          y: 110,
+        },
+      ],
+    };
+    let writes = 0;
+    p.on("request", (r) => {
+      if (r.method() === "PUT") writes++;
+    });
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e));
+    p.setDefaultTimeout(10000);
+    await p.goto("http://localhost/#/plugin-editor?id=sample");
+    const map = p.getByRole("button", { name: "小地图", exact: true });
+    await map.click();
+    await p.reload();
+    await map.waitFor();
+    if ((await map.getAttribute("aria-pressed")) !== "false")
+      throw Error("map");
+    console.log("map persisted");
+    await map.click();
+    const start = p.locator(".react-flow__node[data-id=Start]");
+    await start.click();
+    const fields = p.locator("#workflow-node-panel");
+    async function group(action) {
+      await fields.getByRole("button", { name: /分.*组/ }).click();
+      await p.getByText(action, { exact: true }).click();
+    }
+    async function findParam(term) {
+      const search = fields.getByRole("combobox", { name: "搜索节点参数" });
+      await search.click();
+      await search.fill(term);
+      await p
+        .locator(".ant-select-item-option-content")
+        .filter({ hasText: term })
+        .first()
+        .click();
+    }
+    await group("折叠全部参数");
+    await findParam("后继识别超时");
+    const timeout = fields.getByLabel("后继识别超时", { exact: true });
+    await timeout.fill("1001");
+    await timeout.blur();
+    await group("折叠全部参数");
+    await findParam("后继识别超时");
+    if ((await timeout.inputValue()) !== "1001") throw Error("lost timeout");
+    console.log("search preserved value");
+    await p.locator(".react-flow__node[data-id=End]").click();
+    await start.click();
+    await findParam("后继识别超时");
+    if ((await timeout.inputValue()) !== "1001") throw Error("change node");
+    console.log("switch preserved value");
+    await fields.getByText("恢复继承", { exact: true }).click();
+    await fields.getByText(/继承 4500 毫秒/).waitFor();
+    if ((await timeout.inputValue()) !== "") throw Error("reset");
+    console.log("conditional task defaults");
+    await p.getByText(/选中同组节点/).click();
+    await p.getByText("批量操作").click();
+    await p.getByText("设置后继识别超时", { exact: true }).click();
+    await p.getByText(/将更新 1 个节点，跳过 1/).waitFor();
+    await p.getByLabel("批量超时毫秒").fill("3210");
+    await p.getByText("应用超时").click();
+    await start.click();
+    const t = p.getByLabel("后继识别超时", { exact: true });
+    if ((await t.inputValue()) !== "3210") throw Error("apply");
+    await p.keyboard.press("Control+z");
+    await start.click();
+    console.log("undo", await t.inputValue());
+    if ((await t.inputValue()) !== "") throw Error("undo");
+    await p
+      .locator(".react-flow__node[data-id=End]")
+      .click({ button: "right" });
+    await p.getByText("禁用节点", { exact: true }).click();
+    console.log("context passed");
+    const name = p.getByLabel("节点名称", { exact: true });
+    for (const [label, expected] of [
+      ["后退到上一节点", "检查余额"],
+      ["前进到下一节点", "结束"],
+    ]) {
+      await p.getByRole("button", { name: label }).click();
+      if ((await name.inputValue()) !== expected)
+        throw Error(label + " " + (await name.inputValue()));
+      console.log(label, expected);
+    }
+    for (const width of [390, 768, 1024, 1280]) {
+      await p.setViewportSize({ width, height: 844 });
+      await p.waitForTimeout(250);
+      const overflow = await p
+        .locator(".workflow-header")
+        .evaluate((e) => e.scrollWidth - e.clientWidth);
+      console.log(width, overflow);
+      if (overflow > 1) throw Error("overflow");
+    }
+
+    if (errors.length) throw errors[0];
+  } finally {
+    await b.close();
+  }
+})();
