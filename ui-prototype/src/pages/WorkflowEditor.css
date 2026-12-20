@@ -135,7 +135,8 @@
   width: min(300px, calc(100% - 84px));
   max-height: calc(100% - 32px);
 }
-#workflow-plugin-panel { left: 72px; }
+#workflow-plugin-panel { left: 72px; width: min(var(--workflow-tool-width), calc(100% - 84px)); }
+#workflow-plugin-panel .workflow-resizer { left: auto; right: -5px; }
 #workflow-node-panel { right: 16px; width: min(var(--workflow-width), calc(100% - 88px)); }
 .workflow-sidebar > .ant-card-head { flex: none; }
 .workflow-sidebar > .ant-card-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -245,6 +246,11 @@
 .workflow-link-grip { fill: var(--workflow-surface); stroke: var(--workflow-edge); stroke-width: 2.5; }
 .workflow-link-hit { fill: transparent; pointer-events: all; cursor: grab; touch-action: none; }
 
+@media (max-width: 1120px) {
+  .workflow-header { flex-wrap: wrap; height: auto; padding-block: 6px; }
+  .workflow-header .workflow-name { min-width: 100px; }
+  .workflow-header > .ant-space { flex-wrap: wrap; margin-inline-start: auto; }
+}
 @media (max-width: 900px) {
   .workflow-header { gap: 2px; padding-inline: 6px; }
   .workflow-header .ant-segmented { margin-inline: 4px; }

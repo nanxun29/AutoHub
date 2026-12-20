@@ -6,7 +6,7 @@ type Intervention = { id: string; runId: string; mode: 'code' | 'manual' | 'noti
 type Interventions = { current: Intervention | null; qr: Intervention | null; recent: Intervention | null };
 type Frame = { id: string; src: string; rotation: string; geometry: string };
 type Point = { x: number; y: number };
-type Gesture = { point: Point; frame: Frame; at: number; snapshot?: HTMLCanvasElement };
+type Gesture = { request?:string; session:string; pointer:number; point: Point; frame: Frame; at: number; snapshot?: HTMLCanvasElement };
 const root = (device: string) => `/devices/${device}/previews`;
 
 function useInterventions(device: string) {
@@ -26,12 +26,19 @@ function useInterventions(device: string) {
   return data;
 }
 
-export function RunInterventionNotice({ device, runId }: { device: string; runId: string }) {
+function remaining(value: Intervention) {
+  const seconds=Math.ceil((Date.parse(value.expiresAt)-Date.now())/1000);
+  if(value.state!=='pending'||!Number.isFinite(seconds))return status(value.state);
+  return seconds>0?'等待人工处理，剩余 '+seconds+' 秒':'正在核实是否超时';
+}
+
+export function RunInterventionNotice({ device, runId, open }: { device: string; runId: string; open:()=>void }) {
   const data = useInterventions(device);
   const value = [data?.current, data?.qr, data?.recent].find((i) => i?.runId === runId);
   if (!value) return null;
   return <Alert showIcon type={value.delivery === 'failed' || value.state === 'failed' ? 'warning' : 'info'}
-    title={value.prompt || status(value.state)} description={value.delivery === 'failed' ? '通知未送达，仍可在实机画面中处理。' : status(value.state)} />;
+    action={value.state==='pending' && <Button type="primary" onClick={open}>{value.mode==='code'?'填写验证码':'接管设备'}</Button>}
+    title={value.prompt || status(value.state)} description={(value.delivery==='failed'?'通知未送达 · ':'')+remaining(value)} />;
 }
 
 const status = (value: string) => ({ pending: '等待人工处理', submitted: '已提交，等待设备确认', applied: '设备已确认处理', failed: '处理失败', expired: '人工请求已超时', cancelled: '人工请求已取消', notified: '二维码可用' }[value] ?? value);
@@ -57,7 +64,7 @@ export default function DevicePreview({ device, name, close }: { device: string;
   const renderFrame = useRef<Frame>(undefined);
   const lock = useRef(false);
   const currentID = current?.id;
-  useEffect(() => { setCode(''); setText(''); setError(''); }, [currentID]);
+  useEffect(() => { setCode(''); setText(''); setError(''); gesture.current=null; setCrop(undefined); }, [currentID,session]);
 
   useEffect(() => {
     let disposed = false;
@@ -165,19 +172,21 @@ export default function DevicePreview({ device, name, close }: { device: string;
     } catch (e) { setError((e as Error).message); }
   }
   function pointerDown(e: PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || !frame || (!selecting && !controllable)) return;
+    if (!e.isPrimary || e.button !== 0 || !frame || (!selecting && !controllable)) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const point = locate(e);
     if (selecting) {
       try {
-        gesture.current = { point, frame, at: performance.now(), snapshot: imageCanvas().canvas };
+        gesture.current = { request:currentID,session,pointer:e.pointerId,point, frame, at: performance.now(), snapshot: imageCanvas().canvas };
         setCrop({ from: point, to: point });
       } catch (e) { setError((e as Error).message); }
-    } else gesture.current = { point, frame, at: performance.now() };
+    } else gesture.current = { request:currentID,session,pointer:e.pointerId,point, frame, at: performance.now() };
   }
   function pointerUp(e: PointerEvent<HTMLDivElement>) {
-    const start = gesture.current; gesture.current = null; setCrop(undefined);
-    if (!start) return;
+    const start = gesture.current;
+    if (!start || start.pointer!==e.pointerId) return;
+    gesture.current = null; setCrop(undefined);
+    if(start.request!==currentID || start.session!==session || selecting!==!!start.snapshot)return;
     const end = locate(e);
     if (selecting) {
       setSelecting(false);
@@ -196,7 +205,7 @@ export default function DevicePreview({ device, name, close }: { device: string;
       {error && <Alert type="error" title={error} closable onClose={() => setError('')} />}
       {current && <Flex vertical gap="small">
         <Alert type={current.result || current.delivery === 'failed' ? 'warning' : 'info'} title={current.prompt || status(current.state)}
-          description={`${status(current.state)}${current.result ? ` · ${current.result}` : ''}${current.delivery === 'failed' ? ' · 通知未送达' : ''}`} />
+          description={`${remaining(current)}${current.result ? ` · ${current.result}` : ''}${current.delivery === 'failed' ? ' · 通知未送达' : ''}`} />
         {current.state === 'pending' && <Space wrap>
           {current.mode === 'code' && <Space.Compact>
             <Input.Password aria-label="验证码" placeholder="验证码" autoComplete="off" value={code} maxLength={32} onChange={(e) => setCode(e.target.value)} />

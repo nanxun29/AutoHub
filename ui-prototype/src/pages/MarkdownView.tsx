@@ -110,7 +110,7 @@ export default function MarkdownView({ content }: { content: string }) {
     }
 
     // Fenced code block (also gracefully handles unclosed block while streaming)
-    const fenceMatch = line.match(/^```([\w-]*)\s*$/);
+    const fenceMatch = line.match(/^```([\w-]*)/);
     if (fenceMatch) {
       const lang = fenceMatch[1] || '';
       const codeLines: string[] = [];
@@ -243,7 +243,7 @@ export default function MarkdownView({ content }: { content: string }) {
       i < lines.length &&
       lines[i].trim() &&
       !/^```/.test(lines[i]) &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
+      !/^#{1,4}\s+.+$/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
@@ -252,6 +252,8 @@ export default function MarkdownView({ content }: { content: string }) {
       paraLines.push(lines[i]);
       i++;
     }
+    // Incomplete streaming markers must never stall the outer loop.
+    if (i === start) paraLines.push(lines[i++]);
     blocks.push(
       <p key={`p-${start}`}>
         {paraLines.map((pl, idx) => (

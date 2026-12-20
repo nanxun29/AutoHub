@@ -10,6 +10,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
+internal const val NESTED_MARKER = "autohub-nested-loop-v1.json"
+private const val NESTED_ROUND = "AutoHubNestedRoundV1"
 internal const val LOOP_SCREEN_MARKER = "autohub-loop-screen-v1.json"
 private const val LOOP_SCREEN_RECOGNITION = "AutoHubLoopScreenV1"
 private const val LOOP_SCREEN_ACTION = "AutoHubLoopSwipeV1"
@@ -27,11 +29,23 @@ internal class LoopScreen(
     private val swipes = mutableMapOf<String, Comparison>()
     private val loops = mutableMapOf<String, Comparison>()
 
+    private val rounds = NestedRounds { loops[it]?.unchanged = 0 }
+
     fun prepare(): Boolean {
-        if (!File(work, LOOP_SCREEN_MARKER).isFile) return false
+        val screen = File(work, LOOP_SCREEN_MARKER).isFile
+        val nested = File(work, NESTED_MARKER).isFile
+        if (!screen && !nested) return false
         val file = File(work, "pipeline/workflow.json")
         val pipeline = JSONObject(file.readText())
         for (id in pipeline.keys()) {
+            val node = pipeline.getJSONObject(id)
+            if (node.optString("custom_recognition") == NESTED_ROUND) {
+                check(nested)
+                val params = node.getJSONObject("custom_recognition_param")
+                val owner = params.getString("loop")
+                val config = pipeline.getJSONObject(owner).getJSONObject("attach").getJSONObject("autohubLoop")
+                rounds.add(owner, params.getString("parent"), config.optInt("limit"))
+            }
             val loop = pipeline.optJSONObject(id)?.optJSONObject("attach")?.optJSONObject("autohubLoop") ?: continue
             if (loop.optString("mode") != "screen") continue
             val swipeId = loop.getString("swipe")
@@ -44,14 +58,24 @@ internal class LoopScreen(
             loops[id] = comparison
             swipe.put("action", "Custom").put("custom_action", LOOP_SCREEN_ACTION)
         }
-        check(swipes.isNotEmpty()) { "插件缺少画面判定配置" }
+        check(screen == swipes.isNotEmpty()) { "插件缺少画面判定配置" }
         file.writeText(pipeline.toString())
         return true
     }
 
     fun register(resource: Pointer) {
+        check(maa.MaaResourceRegisterCustomRecognition(resource, NESTED_ROUND, roundRecognition, null).toInt() != 0)
         check(maa.MaaResourceRegisterCustomRecognition(resource, LOOP_SCREEN_RECOGNITION, recognition, null).toInt() != 0 &&
             maa.MaaResourceRegisterCustomAction(resource, LOOP_SCREEN_ACTION, action, null).toInt() != 0) { "无法注册循环画面判定" }
+    }
+
+    private val roundRecognition = CustomRecognition { _, _, _, _, params, _, roi, _, box, detail ->
+        val id = JSONObject(params.getString(0, "UTF-8")).getString("loop")
+        if (stopped() || !rounds.enter(id)) 0 else {
+            maa.MaaStringBufferSet(detail, "{}")
+            maa.MaaRectSet(box, maa.MaaRectGetX(roi), maa.MaaRectGetY(roi),
+                maa.MaaRectGetW(roi).coerceAtLeast(1), maa.MaaRectGetH(roi).coerceAtLeast(1))
+        }
     }
 
     private val recognition = CustomRecognition { _, _, _, _, params, _, roi, _, box, detail ->

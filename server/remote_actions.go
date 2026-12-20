@@ -268,7 +268,7 @@ func (s *server) ensureDeviceIdle(ctx context.Context, deviceID string) error {
 	}
 	var active int64
 	if err := s.db.WithContext(ctx).Model(&Run{}).Where("device_id = ? AND status IN ?", deviceID,
-		[]string{"queued", "running", "stopping"}).Count(&active).Error; err != nil {
+		busyStatuses).Count(&active).Error; err != nil {
 		return err
 	}
 	if active > 0 {

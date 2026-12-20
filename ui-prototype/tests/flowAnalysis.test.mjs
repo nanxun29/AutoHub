@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {inspectFlow,simulateFlow} from '../src/pages/flowAnalysis.ts';
+test('breaking a child loop resumes the parent and resets child counts',()=>{
+ const nodes=[
+  {id:'outer',loop:{mode:'count',body:'inner',limit:2},next:'end'},
+  {id:'inner',loop:{mode:'count',body:'work',limit:3},next:'tail'},
+  {id:'work',returnTo:'inner',onError:'break'},
+  {id:'break',returnTo:'inner',breakLoop:true},
+  {id:'tail',returnTo:'outer'},
+  {id:'end',action:'StopTask'}
+ ];
+ const result=simulateFlow(nodes,'outer',{work:'hit,error,hit'});
+ assert.equal(result.complete,true);
+ assert.equal(result.trace.filter(x=>x.id==='work').length,5);
+ assert.equal(result.trace.filter(x=>x.id==='tail').length,2);
+});
+test('unhandled inner failure reaches outer handler',()=>{
+ const result=simulateFlow([
+  {id:'outer',loop:{mode:'count',body:'inner',limit:1},onError:'recover'},
+  {id:'inner',loop:{mode:'count',body:'work',limit:3}},
+  {id:'work',returnTo:'inner'},
+  {id:'recover',action:'StopTask'}
+ ],'outer',{work:'error'});
+ assert.equal(result.complete,true);
+ assert.equal(result.trace.at(-1).id,'recover');
+});
+const flow=[
+ {id:'loop',action:'DoNothing',loop:{mode:'count',body:'do',limit:2},next:'end'},
+ {id:'do',action:'Click',returnTo:'loop',onError:'recover'},
+ {id:'recover',action:'DoNothing',returnTo:'loop'},
+ {id:'end',action:'StopTask'}
+];
+test('trace loops, recovery and bounded simulation',()=>{
+ const result=simulateFlow(flow,'loop',{do:'error,hit'});
+ assert.equal(result.complete,true);
+ assert.deepEqual(result.trace.map(x=>x.id),['loop','do','recover','loop','do','loop','end']);
+ assert.equal(simulateFlow(flow,'loop',{},3).complete,false);
+ assert.deepEqual(inspectFlow(flow,['loop']),[]);
+});
+test('diagnostics report unreachable and dangling edges',()=>{
+ const findings=inspectFlow([...flow,{id:'orphan',action:'Click',next:'missing'}],['loop']);
+ assert.deepEqual(findings.map(x=>x.level),['warning','error']);
+});
+
+test('nested calls return naturally and inherit the nearest exception target',()=>{
+ const call=(id,subflowId,next,onError)=>({id,action:'CallSubflow',subflow:{subflowId},next,onError});
+ const main=[call('start','a','ok','failed'),{id:'ok',action:'StopTask'},{id:'failed',action:'StopTask'}];
+ const children=[{id:'a',name:'A',entry:'start',nodes:[call('start','b')]},{id:'b',name:'B',entry:'start',nodes:[{id:'start',action:'Click'}]}];
+ const run=decisions=>simulateFlow(main,'start',decisions,20,children);
+ assert.deepEqual(run({}).trace.map(t=>t.scope+'/'+t.id),['/start','a/start','b/start','/ok']);
+ assert.equal(run({'b/start':'error'}).trace.at(-1).id,'failed');
+ children[1].nodes=[call('start','a')];
+ assert.match(run({}).reason,/循环调用/);
+});

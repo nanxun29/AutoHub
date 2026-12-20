@@ -129,16 +129,29 @@ export function route(start: Point, end: Point, boxes: Box[], lane: number) {
         b.y + b.height + 10 > Math.min(row, y),
     );
   const sorted = [...rows].sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid));
-  const clear = sorted.filter(
-    (y) =>
-      !nearby.some(
-        (b) =>
-          b.x - 10 < Math.max(x1, x2) &&
-          b.x + b.width + 10 > Math.min(x1, x2) &&
-          b.y - 12 < y &&
-          b.y + b.height + 12 > y,
-      ),
-  );
-  const y = clear.find((row) => !obstructed(x1, start.y, row) && !obstructed(x2, end.y, row)) ?? clear[0] ?? mid;
+  // The horizontal part of a route must avoid every overlapping box.
+  // Merge vertical intervals once instead of rescanning all boxes per row.
+  const intervals: [number,number][] = [];
+  for (const b of nearby.filter(b => b.x - 10 < Math.max(x1,x2) && b.x + b.width + 10 > Math.min(x1,x2)).sort((a,b)=>a.y-b.y)) {
+    const top = b.y-12, bottom = b.y+b.height+12;
+    const prev = intervals[intervals.length-1];
+    if (prev && top < prev[1]) prev[1] = Math.max(prev[1],bottom);
+    else intervals.push([top,bottom]);
+  }
+  function clear(row:number) {
+    let lo = 0, hi = intervals.length;
+    while(lo<hi){
+      const i = (lo+hi)>>>1;
+      if (intervals[i][0] < row) lo=i+1;
+      else hi=i;
+    }
+    return lo===0 || intervals[lo-1][1]<=row;
+  }
+  let fallback: number | undefined;
+  const y = sorted.find(row => {
+    if (!clear(row)) return false;
+    fallback ??= row;
+    return !obstructed(x1,start.y,row) && !obstructed(x2,end.y,row);
+  }) ?? fallback ?? mid;
   return rounded([start, { x: x1, y: start.y }, { x: x1, y }, { x: x2, y }, { x: x2, y: end.y }, end]);
 }

@@ -285,7 +285,18 @@ func testWorkflowAPI(t *testing.T, request func(string, string, any, string, int
 	}
 	graph.Nodes[1].Template = ""
 	draft = submitted(draft.Revision)
-	request("DELETE", imageURL(), nil, "", 200)
+	previous := draft.Revision
+	draft = read(request("DELETE", imageURL(), nil, "", 200))
+	request("GET", endpoint+"/history", nil, "", 200)
+	request("POST", endpoint+"/restore", map[string]int64{"revision": previous, "target": previous}, "", 409)
+	draft = read(request("POST", endpoint+"/restore", map[string]int64{"revision": draft.Revision, "target": previous}, "", 200))
+	if len(draft.Images) != 1 || !bytes.Equal(request("GET", imageURL(), nil, "", 200), pngBytes) {
+		t.Fatal("restore lost PNG")
+	}
+	draft = read(request("POST", endpoint+"/restore", map[string]int64{"revision": draft.Revision, "target": previous + 1}, "", 200))
+	if len(draft.Images) != 0 {
+		t.Fatal("restore retained incorrect images")
+	}
 
 	fixture, err := os.ReadFile("../examples/fixture-a/plugin.json")
 	if err != nil {

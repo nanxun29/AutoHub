@@ -29,3 +29,5 @@ CREATE TABLE IF NOT EXISTS schedules (
   last_error text NOT NULL DEFAULT '',
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE schedules ADD COLUMN IF NOT EXISTS time_zone text NOT NULL DEFAULT '';

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"io"
@@ -15,9 +16,11 @@ import (
 	"math/big"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -25,12 +28,13 @@ import (
 )
 
 type RunFailureImage struct {
-	RunID     string    `gorm:"primaryKey"`
+	RunID     string `gorm:"primaryKey"`
 	Image     []byte
 	CreatedAt time.Time
 }
 
 type Schedule struct {
+	SchedulePolicy   `gorm:"embedded"`
 	ID               string     `gorm:"primaryKey" json:"id"`
 	Name             string     `json:"name"`
 	Enabled          bool       `json:"enabled"`
@@ -40,6 +44,7 @@ type Schedule struct {
 	TaskName         string     `json:"taskName"`
 	Count            int        `json:"count"`
 	TimeOfDay        string     `json:"timeOfDay"`
+	TimeZone         string     `json:"timeZone"`
 	Weekdays         JSON       `json:"weekdays"`
 	JitterMinutes    int        `json:"jitterMinutes"`
 	RetryLimit       int        `json:"retryLimit"`
@@ -54,6 +59,16 @@ type Schedule struct {
 }
 
 var scheduleTimePattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+
+func scheduleLocation(zone string) (*time.Location, error) {
+	if zone == "" {
+		return time.Local, nil
+	}
+	if len(zone) > 100 || zone == "Local" {
+		return nil, badRequest("无效的计划时区")
+	}
+	return time.LoadLocation(zone)
+}
 
 func computeNextScheduleRun(timeOfDay string, weekdays []int, jitterMinutes int, now time.Time) *time.Time {
 	matches := scheduleTimePattern.FindStringSubmatch(timeOfDay)
@@ -78,7 +93,7 @@ func computeNextScheduleRun(timeOfDay string, weekdays []int, jitterMinutes int,
 			continue
 		}
 		candidate := time.Date(day.Year(), day.Month(), day.Day(), hour, minute, 0, 0, loc)
-		if !candidate.After(now) {
+		if candidate.Hour() != hour || candidate.Minute() != minute || !candidate.After(now) {
 			continue
 		}
 		if jitterMinutes > 0 {
@@ -259,17 +274,19 @@ func (s *server) listSchedules(c *gin.Context) {
 func (s *server) saveSchedule(c *gin.Context) {
 	noStore(c)
 	var input struct {
-		Name             string   `json:"name"`
-		Enabled          *bool    `json:"enabled"`
-		DeviceIDs        []string `json:"deviceIds"`
-		PluginID         string   `json:"pluginId"`
-		ActionID         string   `json:"actionId"`
-		TaskName         string   `json:"taskName"`
-		Count            int      `json:"count"`
-		TimeOfDay        string   `json:"timeOfDay"`
-		Weekdays         []int    `json:"weekdays"`
-		JitterMinutes    int      `json:"jitterMinutes"`
-		RetryLimit       int      `json:"retryLimit"`
+		SchedulePolicy
+		Name             string            `json:"name"`
+		Enabled          *bool             `json:"enabled"`
+		DeviceIDs        []string          `json:"deviceIds"`
+		PluginID         string            `json:"pluginId"`
+		ActionID         string            `json:"actionId"`
+		TaskName         string            `json:"taskName"`
+		Count            int               `json:"count"`
+		TimeOfDay        string            `json:"timeOfDay"`
+		TimeZone         string            `json:"timeZone"`
+		Weekdays         []int             `json:"weekdays"`
+		JitterMinutes    int               `json:"jitterMinutes"`
+		RetryLimit       int               `json:"retryLimit"`
 		NotifyReceiverID string            `json:"notifyReceiverId"`
 		NotifyOn         string            `json:"notifyOn"`
 		Vars             map[string]string `json:"vars"`
@@ -294,8 +311,15 @@ func (s *server) saveSchedule(c *gin.Context) {
 		fail(c, 400, "请至少选择一个重复星期")
 		return
 	}
+	for _, day := range input.Weekdays {
+		if day < 0 || day > 6 {
+			fail(c, 400, "星期须为 0 至 6")
+			return
+		}
+	}
 	if input.Count < 1 || input.Count > 5 {
-		input.Count = 1
+		fail(c, 400, "执行次数须为 1 至 5 次")
+		return
 	}
 	if input.JitterMinutes < 0 || input.JitterMinutes > 60 {
 		fail(c, 400, "随机抖动须在 0 至 60 分钟")
@@ -316,12 +340,18 @@ func (s *server) saveSchedule(c *gin.Context) {
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
+	loc, zoneErr := scheduleLocation(input.TimeZone)
+	if zoneErr != nil {
+		fail(c, 400, "无效的计划时区")
+		return
+	}
 	var nextRun *time.Time
 	if enabled {
-		nextRun = computeNextScheduleRun(input.TimeOfDay, input.Weekdays, input.JitterMinutes, time.Now())
+		nextRun = computeNextScheduleRun(input.TimeOfDay, input.Weekdays, input.JitterMinutes, time.Now().In(loc))
 	}
 	id := c.Param("id")
 	sched := Schedule{
+		SchedulePolicy:   input.SchedulePolicy,
 		ID:               id,
 		Name:             input.Name,
 		Enabled:          enabled,
@@ -331,6 +361,7 @@ func (s *server) saveSchedule(c *gin.Context) {
 		TaskName:         strings.TrimSpace(input.TaskName),
 		Count:            input.Count,
 		TimeOfDay:        input.TimeOfDay,
+		TimeZone:         input.TimeZone,
 		Weekdays:         encoded(input.Weekdays),
 		JitterMinutes:    input.JitterMinutes,
 		RetryLimit:       input.RetryLimit,
@@ -340,13 +371,16 @@ func (s *server) saveSchedule(c *gin.Context) {
 		NextRunAt:        nextRun,
 		UpdatedAt:        time.Now(),
 	}
+	if err := sched.validate(); report(c, err) {
+		return
+	}
 	if sched.TaskName == "" {
 		sched.TaskName = sched.Name
 	}
 	var err error
 	if id == "" {
 		sched.ID = randomID()
-		err = s.db.Create(&sched).Error
+		err = s.persistSchedule(&sched, true)
 	} else {
 		var existing Schedule
 		if report(c, s.db.First(&existing, "id = ?", id).Error) {
@@ -355,18 +389,67 @@ func (s *server) saveSchedule(c *gin.Context) {
 		sched.LastRunAt = existing.LastRunAt
 		sched.LastStatus = existing.LastStatus
 		sched.LastError = existing.LastError
-		err = s.db.Save(&sched).Error
+		err = s.persistSchedule(&sched, false)
 	}
 	if err != nil {
-		fail(c, 409, "保存定时计划失败，请检查名称是否重复")
+		var invalid badRequest
+		if errors.As(err, &invalid) {
+			fail(c, 400, invalid.Error())
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			fail(c, 409, "插件或前置计划已不存在，请刷新后重试")
+		} else {
+			fail(c, 409, "保存定时计划失败，请检查名称是否重复")
+		}
 		return
 	}
 	c.JSON(200, sched)
 }
 
+func (s *server) persistSchedule(sched *Schedule, create bool) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(760322)").Error; err != nil {
+			return err
+		}
+		if err := sched.checkDependency(tx); err != nil {
+			return err
+		}
+		var plugin Plugin
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&plugin, "id = ?", sched.PluginID).Error; err != nil {
+			return err
+		}
+		if create {
+			return tx.Create(sched).Error
+		}
+		res := tx.Model(&Schedule{}).Where("id=?", sched.ID).Select("*").Omit("id", "last_run_at", "last_status", "last_error").Updates(sched)
+		if res.Error == nil && res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return res.Error
+	})
+}
+
 func (s *server) deleteSchedule(c *gin.Context) {
 	noStore(c)
-	if report(c, s.db.Delete(&Schedule{}, "id = ?", c.Param("id")).Error) {
+	if report(c, s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(760322)").Error; err != nil {
+			return err
+		}
+		id := c.Param("id")
+		var count int64
+		if err := tx.Model(&Schedule{}).Where("depends_on=?", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return workflowConflict("请先解除其他计划对此计划的依赖")
+		}
+		if err := tx.Model(&Run{}).Where("schedule_id=? AND status='waiting'", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return workflowConflict("请先取消排队中的计划任务")
+		}
+		return tx.Delete(&Schedule{}, "id=?", id).Error
+	})) {
 		return
 	}
 	c.Status(204)
@@ -378,22 +461,86 @@ func (s *server) triggerScheduleNow(c *gin.Context) {
 	if report(c, s.db.First(&sched, "id = ?", c.Param("id")).Error) {
 		return
 	}
-	started, skipped := s.executeSchedule(sched)
+	var started int
+	var skipped []string
+	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var err error
+		started, skipped, err = dispatchSchedule(tx, sched)
+		return err
+	})
+	if report(c, err) {
+		return
+	}
 	c.JSON(200, gin.H{"started": started, "skipped": skipped})
 }
 
-func (s *server) executeSchedule(sched Schedule) (int, []string) {
+// Commit the occurrence, its commands and the next deadline together. A crash
+// before commit leaves the old deadline due for the next poll.
+func (s *server) dispatchDue(ctx context.Context, sched Schedule, now time.Time) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current Schedule
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("id=? AND enabled AND next_run_at=? AND next_run_at<=?", sched.ID, sched.NextRunAt, now).First(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var weekdays []int
+		if err := json.Unmarshal(current.Weekdays, &weekdays); err != nil {
+			return err
+		}
+		loc, err := scheduleLocation(current.TimeZone)
+		if err != nil {
+			return err
+		}
+		next := computeNextScheduleRun(current.TimeOfDay, weekdays, current.JitterMinutes, now.In(loc))
+		if next == nil {
+			return badRequest("无法计算下次执行时间")
+		}
+		if current.missed(now) {
+			return tx.Model(&current).Updates(map[string]any{"last_run_at": now, "last_status": "skipped", "last_error": "已超过补偿窗口", "next_run_at": next}).Error
+		}
+		if _, _, err := dispatchSchedule(tx, current); err != nil {
+			return err
+		}
+		return tx.Model(&current).Update("next_run_at", next).Error
+	})
+}
+
+func dispatchSchedule(db *gorm.DB, sched Schedule) (int, []string, error) {
 	var deviceIDs []string
-	_ = json.Unmarshal(sched.DeviceIDs, &deviceIDs)
+	if err := json.Unmarshal(sched.DeviceIDs, &deviceIDs); err != nil {
+		return 0, nil, err
+	}
+	sort.Strings(deviceIDs)
 	var versions []Version
-	_ = s.db.Where("plugin_id = ?", sched.PluginID).Order("created_at DESC").Find(&versions).Error
+	if err := db.Select("version", "manifest").Where("plugin_id = ?", sched.PluginID).Order("created_at DESC").Find(&versions).Error; err != nil {
+		return 0, nil, err
+	}
 	started := 0
 	var skipped []string
 	now := time.Now()
-	for _, devID := range deviceIDs {
+	for i, devID := range deviceIDs {
+		if i > 0 && deviceIDs[i-1] == devID {
+			continue
+		}
 		var dev Device
-		if s.db.First(&dev, "id = ? AND revoked = false", devID).Error != nil {
+		if err := db.Clauses(clause.Locking{Strength: "SHARE"}).First(&dev, "id = ? AND revoked = false", devID).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return 0, nil, err
+			}
 			skipped = append(skipped, devID+":设备不存在")
+			continue
+		}
+		if !available(dev) {
+			skipped = append(skipped, dev.Name+":设备离线")
+			continue
+		}
+		if reason, err := sched.blocked(db, dev.ID, now); err != nil {
+			return 0, nil, err
+		} else if reason != "" {
+			skipped = append(skipped, dev.Name+"："+reason)
 			continue
 		}
 		installed := map[string]string{}
@@ -441,10 +588,14 @@ func (s *server) executeSchedule(sched Schedule) (int, []string) {
 			NotifyReceiverID: sched.NotifyReceiverID,
 			NotifyOn:         sched.NotifyOn,
 			ScheduleID:       sched.ID,
+			Priority:         sched.Priority,
 		}
-		err := s.db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(&run).Error; err != nil {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := enqueueRun(tx, &run, sched.ConflictPolicy == "queue"); err != nil {
 				return err
+			}
+			if run.Status == "waiting" {
+				return nil
 			}
 			return tx.Create(&Command{
 				ID:       randomID(),
@@ -454,7 +605,11 @@ func (s *server) executeSchedule(sched Schedule) (int, []string) {
 			}).Error
 		})
 		if err != nil {
-			skipped = append(skipped, dev.Name+":设备已有运行中任务")
+			var busy workflowConflict
+			if !errors.As(err, &busy) {
+				return 0, nil, err
+			}
+			skipped = append(skipped, dev.Name+"："+busy.Error())
 			continue
 		}
 		started++
@@ -469,13 +624,13 @@ func (s *server) executeSchedule(sched Schedule) (int, []string) {
 			status = "partial"
 		}
 	}
-	_ = s.db.Model(&Schedule{}).Where("id = ?", sched.ID).Updates(map[string]any{
+	err := db.Model(&Schedule{}).Where("id = ?", sched.ID).Updates(map[string]any{
 		"last_run_at": now,
 		"last_status": status,
 		"last_error":  lastErr,
 		"updated_at":  now,
 	}).Error
-	return started, skipped
+	return started, skipped, err
 }
 
 func (s *server) startBackgroundLoops(ctx context.Context) {
@@ -488,17 +643,12 @@ func (s *server) startBackgroundLoops(ctx context.Context) {
 				return
 			case now := <-ticker.C:
 				var due []Schedule
-				if err := s.db.Where("enabled = true AND next_run_at IS NOT NULL AND next_run_at <= ?", now).Find(&due).Error; err != nil {
+				if err := s.db.Where("enabled = true AND next_run_at IS NOT NULL AND next_run_at <= ?", now).Order("priority DESC,next_run_at,id").Find(&due).Error; err != nil {
 					continue
 				}
 				for _, sched := range due {
-					var weekdays []int
-					_ = json.Unmarshal(sched.Weekdays, &weekdays)
-					next := computeNextScheduleRun(sched.TimeOfDay, weekdays, sched.JitterMinutes, now.Add(time.Minute))
-					res := s.db.Model(&Schedule{}).Where("id = ? AND next_run_at = ?", sched.ID, sched.NextRunAt).
-						Updates(map[string]any{"next_run_at": next, "updated_at": now})
-					if res.Error == nil && res.RowsAffected == 1 {
-						go s.executeSchedule(sched)
+					if err := s.dispatchDue(ctx, sched, now); err != nil {
+						log.Printf("schedule dispatch %s rolled back: %v", sched.ID, err)
 					}
 				}
 				s.retryFailedScheduledRuns()
@@ -533,38 +683,7 @@ func (s *server) startBackgroundLoops(ctx context.Context) {
 }
 
 func (s *server) pruneOldRuns() {
-	cutoff := time.Now().AddDate(0, 0, -30)
-	_ = s.db.Transaction(func(tx *gorm.DB) error {
-		var oldIDs []string
-		if err := tx.Model(&Run{}).
-			Where("status IN ? AND updated_at < ?", []string{"done", "failed", "stopped"}, cutoff).
-			Pluck("id", &oldIDs).Error; err != nil {
-			return err
-		}
-		var excessIDs []string
-		if err := tx.Model(&Run{}).
-			Where("status IN ?", []string{"done", "failed", "stopped"}).
-			Order("created_at DESC").Offset(500).Pluck("id", &excessIDs).Error; err != nil {
-			return err
-		}
-		seen := map[string]bool{}
-		var ids []string
-		for _, id := range append(oldIDs, excessIDs...) {
-			if !seen[id] {
-				seen[id] = true
-				ids = append(ids, id)
-			}
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-		if err := tx.Where("run_id IN ?", ids).Delete(&RunEvent{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("id IN ?", ids).Delete(&Run{}).Error; err != nil {
-			return err
-		}
-		log.Printf("pruned %d historical runs", len(ids))
-		return nil
-	})
+	if err := s.db.Transaction(func(tx *gorm.DB) error { return pruneBatch(tx, time.Now()) }); err != nil {
+		log.Printf("history cleanup failed: %v", err)
+	}
 }

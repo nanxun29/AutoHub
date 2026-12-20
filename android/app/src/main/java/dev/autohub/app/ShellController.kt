@@ -143,6 +143,13 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         info = ShellControllerCallbacks.Write { _, buffer -> maa.MaaStringBufferSet(buffer, "{\"type\":\"autohub_shizuku\"}") }
     }
 
+    fun restoreApp(name: String, stopped: () -> Boolean): Boolean = perform("恢复应用") {
+        check(packageName.matches(name)) { "无效的 Android 包名" }
+        recoverForeground(name, {
+            focusedPackage(textCommand("/system/bin/dumpsys", "window", "windows", timeoutSeconds = 2))
+        }, { startApp(name) }, stopped, { SystemClock.sleep(300) })
+    }.toInt() == 1
+
     fun wakeUp(): Boolean = perform("点亮并解锁屏幕") {
         command(null, "/system/bin/input", "keyevent", "224")
         SystemClock.sleep(150)

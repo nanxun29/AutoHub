@@ -12,7 +12,7 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
-    <application android:name=".AutoHubApplication" android:allowBackup="false" android:label="AutoHub" android:supportsRtl="true" android:usesCleartextTraffic="true">
+    <application android:name=".AutoHubApplication" android:allowBackup="false" android:label="${appLabel}" android:supportsRtl="true" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>

@@ -7,7 +7,7 @@ import { Field } from './WorkflowRecognition';
 
 export type AIActSpec = { prompt: string; maxSteps?: number; configId?: string };
 export type VariableSpec = { name: string; value?: string; op?: 'set' | 'inc'; regex?: string };
-export type SubflowCallSpec = { subflowId: string; inputs?: Record<string, string> };
+export type SubflowCallSpec = { subflowId: string; inputs?: Record<string, string>; localInputs?: boolean; outputs?: Record<string,string> };
 export type SubflowSummary = { id: string; name: string; nodeCount: number };
 export type WebViewSpec = {
   op?: 'click' | 'input' | 'exists' | 'eval';
@@ -190,17 +190,25 @@ export function SubflowCallFields({
 }) {
   const cur: SubflowCallSpec = value ?? { subflowId: '' };
   const selectable = subflows.filter((sf) => sf.id !== currentSubflowId);
-  const inputsText = Object.entries(cur.inputs ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
-  const parseInputs = (raw: string) => {
-    const out: Record<string, string> = {};
-    for (const line of raw.split(/\r?\n/)) {
-      const idx = line.indexOf('=');
-      if (idx <= 0) continue;
-      const k = line.slice(0, idx).trim();
-      const v = line.slice(idx + 1).trim();
-      if (k) out[k] = v;
+  const serialized = Object.entries(cur.inputs ?? {}).map(([k,v]) => k+'='+v).join('\n');
+  const [draft,setDraft] = useState({text:serialized, canonical:serialized, error:''});
+  const current = draft.canonical === serialized ? draft : {text:serialized,error:''};
+  const changeInputs = (text:string) => {
+    const inputs: Record<string,string> = Object.create(null);
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const pos=line.indexOf('=');
+      const key=line.slice(0,pos).trim();
+      if(pos<1 || !/^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/.test(key) || key in inputs || Object.keys(inputs).length>=32) {
+        setDraft({text, canonical:serialized, error:'未保存本次输入。最多 32 行，每行填写不重复的变量名=值，名称以字母或下划线开头，最多 48 个字符。'});
+        return;
+      }
+      inputs[key]=line.slice(pos+1);
     }
-    return Object.keys(out).length ? out : undefined;
+    const canonical = Object.entries(inputs).map(([k,v]) => k+'='+v).join('\n');
+    setDraft({text,canonical,error:''});
+    const outputs = Object.fromEntries(Object.entries(cur.outputs??{}).filter(([key])=>key in inputs));
+    if(canonical!==serialized) update({...cur,inputs:Object.keys(inputs).length?inputs:undefined,outputs:Object.keys(outputs).length?outputs:undefined});
   };
   return <>
     <Field label="目标子流程">
@@ -235,10 +243,30 @@ export function SubflowCallFields({
         aria-label="子流程入参变量"
         rows={2}
         placeholder={'target_tab=我的\nphone={{user_phone}}'}
-        value={inputsText}
-        onChange={(e) => update({ ...cur, inputs: parseInputs(e.target.value) })}
+        value={current.text}
+        status={current.error?'error':undefined}
+        onChange={(e) => changeInputs(e.target.value)}
       />
+      {current.error && <div role="alert">{current.error}</div>}
     </Field>
+    <Field label="参数作用域">
+      <Select aria-label="参数作用域" value={cur.localInputs?'local':'shared'}
+        options={[{value:'shared',label:'共享，直接写入调用方变量'},{value:'local',label:'局部，仅隔离上面声明的变量'}]}
+        onChange={scope=>update({...cur,localInputs:scope==='local'||undefined,outputs:undefined})} />
+    </Field>
+    {cur.localInputs && Object.keys(cur.inputs??{}).map(key=>{
+      const value=cur.outputs?.[key]??'';
+      const invalid=value && (!/^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/.test(value) || Object.values(cur.outputs??{}).filter(v=>v===value).length>1);
+      return <Field key={key} label={'返回 '+key+' 到'}>
+        <Input aria-label={'返回 '+key+' 到'} value={value} placeholder="调用方变量名，留空不返回" status={invalid?'error':undefined}
+          onChange={e=>{
+            const outputs={...cur.outputs,[key]:e.target.value};
+            if(!e.target.value)delete outputs[key];
+            update({...cur,outputs:Object.keys(outputs).length?outputs:undefined});
+          }}/>
+        {invalid && <div role="alert">请填写有效且不重复的目标变量名</div>}
+      </Field>;
+    })}
   </>;
 }
 

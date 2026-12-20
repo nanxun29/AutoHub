@@ -43,14 +43,14 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
 		}
 		switch {
-		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
+		case file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == restoreAppMarker || file.Name == budgetMarker || file.Name == nestedLoopMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
 			continue
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
 			if err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
-			if err := workflowFields(fields, "id", "name", "version", "description", "tasks", "defaults", "taskDefaults", "subflowGraph"); err != nil {
+			if err := workflowFields(fields, "id", "name", "version", "description", "budgetSeconds", "tasks", "defaults", "taskDefaults", "subflowGraph"); err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
 			var tasks []json.RawMessage
@@ -133,7 +133,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 		if loop, exists := loops[id]; exists {
 			node.Loop = &loop
 		}
-		node.ReturnTo = returns[id]
+		node.ReturnTo, node.BreakLoop = returns[id].owner, returns[id].stop
 		graph.Nodes = append(graph.Nodes, node)
 	}
 	if len(incompatibilities) > 0 {
@@ -314,7 +314,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		}
 		if flag, ok := attach["autohubPolicy"]; ok {
 			fields, e := workflowObject(flag)
-			if e != nil || workflowFields(fields, "mode", "miss", "onMiss", "attempts", "intervalMs", "timeoutMs", "maxHits", "cooldownMs", "cases") != nil || json.Unmarshal(flag, &node.Policy) != nil || node.Policy == nil {
+			if e != nil || workflowFields(fields, "mode", "miss", "onMiss", "attempts", "backoffMaxMs", "intervalMs", "timeoutMs", "maxHits", "cooldownMs", "cases") != nil || json.Unmarshal(flag, &node.Policy) != nil || node.Policy == nil {
 				return node, fmt.Errorf("识别策略无效")
 			}
 			if cases, ok := fields["cases"]; ok {
@@ -364,10 +364,19 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != wakeUpAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != restoreAppAction && name != wakeUpAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
+		if name == restoreAppAction {
+			var arg map[string]string
+			if err := read("custom_action_param", &arg); err != nil || len(arg) != 1 || (!incomplete && !validAndroidPackage(arg["package"])) {
+				return node, fmt.Errorf("应用恢复参数无效")
+			}
+			node.Action = "RestoreApp"
+			node.Package = arg["package"]
+			break
+		}
 		if name == wakeUpAction {
 			node.Action = "WakeUp"
 			break

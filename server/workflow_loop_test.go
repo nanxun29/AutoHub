@@ -34,6 +34,87 @@ func exampleLoop(mode string) Workflow {
 		Nodes: []WorkflowNode{head, selection, swipe, alternative, done, recover}}
 }
 
+func TestWorkflowBudget(t *testing.T) {
+	g := exampleLoop("count")
+	for _, limit := range []int{-1, 86401} {
+		g.Manifest.BudgetSeconds = limit
+		if _, err := packageWorkflow(g, nil); err == nil {
+			t.Fatalf("accepted %d", limit)
+		}
+	}
+	g.Manifest.BudgetSeconds = 120
+	archive, err := packageWorkflow(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !archiveHasMarker(archive, budgetMarker) {
+		t.Fatal("no budget marker")
+	}
+	if _, err := validateArchive(archive); err != nil {
+		t.Fatal(err)
+	}
+	imported, _, err := importWorkflow(archive)
+	if err != nil || imported.Manifest.BudgetSeconds != 120 {
+		t.Fatalf("lost budget %v", err)
+	}
+}
+func TestLoopExitAfterCall(t *testing.T) {
+	g := exampleLoop("count")
+	g.Nodes[3] = WorkflowNode{ID: "Else", Recognition: "DirectHit", Action: "CallSubflow", Subflow: &WorkflowSubflowCall{SubflowID: "child"}, ReturnTo: "Loop", BreakLoop: true}
+	g.Subflows = []WorkflowSubflow{{ID: "child", Name: "Child", Entry: "Work", Nodes: []WorkflowNode{{ID: "Work", Action: "DoNothing", Recognition: "DirectHit"}}}}
+	p, err := compileWorkflow(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func(id string) string { return p[id]["next"].([]string)[0] }
+	if next(next(next("Else"))) != loopHelper("Loop", "complete") {
+		t.Fatal("child did not resume at loop exit")
+	}
+}
+func TestNestedLoopPackage(t *testing.T) {
+	g := exampleLoop("count")
+	inner := WorkflowNode{ID: "Inner", Recognition: "DirectHit", Action: "DoNothing", Next: "FinishInner", Loop: &WorkflowLoop{Mode: "count", Body: "Select", Limit: g.Nodes[0].Loop.Limit}}
+	g.Nodes[0].Loop.Body = inner.ID
+	g.Nodes[2].ReturnTo = inner.ID
+	g.Nodes[3].Next = ""
+	g.Nodes[3].ReturnTo = inner.ID
+	g.Nodes[3].BreakLoop = true
+	g.Nodes = append(g.Nodes, inner, WorkflowNode{ID: "FinishInner", Recognition: "DirectHit", Action: "DoNothing", ReturnTo: "Loop"})
+	archive, err := packageWorkflow(g, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !archiveHasMarker(archive, nestedLoopMarker) {
+		t.Fatal("missing capability")
+	}
+	restored, _, err := importWorkflow(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeline, err := compileWorkflow(restored, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"Inner", "Swipe", loopHelper("Inner", "round")} {
+		if !reflect.DeepEqual(pipeline[id]["on_error"], []string{"Recover"}) {
+			t.Fatalf("lost outer handler on %s", id)
+		}
+	}
+	if !reflect.DeepEqual(pipeline["Else"]["next"], []string{loopHelper("Inner", "complete")}) {
+		t.Fatal("break lost")
+	}
+	for id, parent := range map[string]string{"Loop": "", "Inner": "Loop"} {
+		gate := pipeline[loopHelper(id, "round")]
+		if gate["custom_recognition"] != nestedRecognition || gate["max_hit"] != nil || gate["custom_recognition_param"].(map[string]string)["parent"] != parent {
+			t.Fatalf("wrong gate %v", gate)
+		}
+	}
+	g.Nodes[2].ReturnTo = "Loop"
+	if _, err := packageWorkflow(g, nil); err == nil {
+		t.Fatal("cross-loop return accepted")
+	}
+}
+
 func TestWorkflowLoopRoundTrip(t *testing.T) {
 	for _, mode := range []string{"count", "recognition", "screen"} {
 		t.Run(mode, func(t *testing.T) {

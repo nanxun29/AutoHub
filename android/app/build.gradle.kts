@@ -18,7 +18,9 @@ android {
         }
     }
     defaultConfig {
-        applicationId = "dev.autohub.app"
+        val isolated = providers.gradleProperty("autohubIsolated").orNull == "true"
+        applicationId = if (isolated) "dev.autohub.app.verify" else "dev.autohub.app"
+        manifestPlaceholders["appLabel"] = if (isolated) "AutoHub Test" else "AutoHub"
         minSdk = 30
         targetSdk = 35
         versionCode = providers.gradleProperty("autohubVersionCode").orNull?.toInt() ?: 10

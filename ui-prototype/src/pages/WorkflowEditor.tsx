@@ -14,7 +14,9 @@ import {
   type Connection, type Edge, type Node, type NodeProps, type OnNodesChange, type ReactFlowInstance, type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Alert, App, Button, Card, Dropdown, Empty, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
+import {canvasKey,readMemory,saveMemory} from './canvasMemory';
+import OCRPreviewPanel from "./OCRPreviewPanel";
+import { Alert, App, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
 import DevicePreview from './DevicePreview';
@@ -22,6 +24,7 @@ import { compactRunEvents } from './runLogs';
 import { APIError, api, downloadFile, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
+import FlowAnalysisPanel from './FlowAnalysisPanel';
 import { workflowEdgeTypes, type CanvasLink } from './WorkflowLink';
 import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, templatesFor, usesRecognition,
   type ModelKind, type RecognitionSpec, type WorkflowModel } from './WorkflowRecognition';
@@ -30,7 +33,7 @@ import type { Receiver } from './NotificationSettings';
 import AIAssistModal from './AIAssistModal';
 import { AIActFields, DefaultsFields, HttpRequestFields, SetVariableFields, SubflowCallFields, WebViewFields, type AIActSpec, type HttpRequestSpec, type SubflowCallSpec, type SubflowSummary, type VariableSpec, type WebViewSpec, type WorkflowDefaults } from './WorkflowAuxPanels';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'CallSubflow';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'CallSubflow';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[]; saveAs?: string; autoInput?: boolean };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
@@ -38,7 +41,7 @@ const newCase = (result: boolean): SwitchCase => result ? {op:'eq',value:''} : {
 const caseLabel = (c: SwitchCase, i: number) => `Case ${i+1} · ${c.spec ? recognitionLabels[c.spec.recognition] : operators[c.op!] + ' ' + (c.value ?? '')}`;
 type LinkType = `case-${number}` | 'next' | 'onMiss' | 'onError' | 'body';
 type Policy = { mode: 'listener' | 'condition' | 'step' | 'conditions' | 'result'; cases?: SwitchCase[]; miss: 'skip' | 'branch' | 'stop'; onMiss?: string;
-  attempts: number; intervalMs: number; timeoutMs: number; maxHits: number; cooldownMs: number };
+  attempts: number; backoffMaxMs?: number; intervalMs: number; timeoutMs: number; maxHits: number; cooldownMs: number };
 const policyDefaults = (mode: Policy['mode']): Policy => ({
   mode, miss: mode === 'condition' ? 'branch' : 'skip', attempts: mode === 'listener' ? 0 : 1,
   intervalMs: mode === 'listener' ? 0 : 300, timeoutMs: 0, maxHits: 0, cooldownMs: 0,
@@ -75,6 +78,7 @@ type Step = RecognitionSpec & {
   nextBranches?: string[];
   onError?: string;
   returnTo?: string;
+  breakLoop?: boolean;
   loop?: LoopSpec;
   policy?: Policy;
   intervention?: InterventionSpec;
@@ -118,7 +122,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: 
 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
-  DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
+  DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', RestoreApp:'恢复应用到前台', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
   MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', WebView: 'WebView DOM', CallSubflow: '调用子流程', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
 };
 const keyPresets = [
@@ -130,7 +134,7 @@ const optionsFor = <T extends string>(labels: Record<T, string>) =>
   (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
 const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
-  DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
+  DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, RestoreApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
   InputText: FontSizeOutlined, TypeKeys: KeyOutlined, WebView: CodeOutlined, CallSubflow: ApartmentOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
 };
@@ -146,7 +150,7 @@ const appTestHints: Partial<Record<ActionType, string>> = {
   ClearAppData: '清除当前用户的应用数据，包括登录状态、设置和本地文件，无法恢复。',
   CheckAppInstalled: '检查当前用户是否已安装此测试应用。未安装时动作失败。',
 };
-const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'StopApp' || !!appTestHints[action];
+const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'RestoreApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
   return { action, install: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
@@ -201,7 +205,7 @@ function loopOwners(nodes: Step[]) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   for (const n of nodes) {
     if (!n.loop?.body) continue;
-    for (const id of downstream(byId, n.loop.body)) owners.set(id, n.id);
+    for (const id of downstream(byId, n.loop.body, false)) owners.set(id, n.id);
   }
   return owners;
 }
@@ -212,7 +216,7 @@ function detachReturns(previous: Step[], nodes: Step[]) {
   const before = loopOwners(previous);
   const after = loopOwners(nodes);
   return nodes.map(n => n.returnTo && before.get(n.id) === n.returnTo && !after.has(n.id)
-    ? { ...n, returnTo: undefined } : n);
+    ? { ...n, returnTo: undefined, breakLoop: undefined } : n);
 }
 
 // Incomplete loops are allowed in drafts. Reject connections that contradict known ownership.
@@ -221,15 +225,18 @@ function loopConflict(nodes: Step[]) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   for (const n of nodes) {
     if (!n.loop?.body) continue;
-    for (const id of downstream(byId, n.loop.body)) {
+    for (const id of downstream(byId, n.loop.body, false)) {
       const member = byId.get(id);
-      if (member?.loop) return '循环体不能嵌套循环';
       if (owners.has(id)) return '两个循环不能共用同一个节点';
       if (member?.action === 'StopTask') return '循环体内不能停止任务，请连接本轮结束';
       owners.set(id, n.id);
     }
   }
   for (const n of nodes) {
+    let owner = owners.get(n.id);
+    for (let depth = 1; owner; depth++, owner = owners.get(owner)) {
+      if (depth > 5) return '循环最多嵌套五层';
+    }
     if (n.returnTo && owners.get(n.id) !== n.returnTo) return '请先连接循环体，再返回所属循环';
     for (const target of [...nextNodes(n), n.onError, n.policy?.onMiss, ...(n.policy?.cases ?? []).map(c=>c.target)]) {
       if (target && owners.has(target) && owners.get(target) !== owners.get(n.id)) return '外部节点必须通过循环入口进入循环体';
@@ -253,7 +260,7 @@ function reaches(nodes: Step[], source: string, target: string) {
   return downstream(byId, source).has(target);
 }
 
-function downstream(byId: Map<string, Step>, source: string) {
+function downstream(byId: Map<string, Step>, source: string, includeChildren = true) {
   const visited = new Set<string>();
   const pending = [source];
   while (pending.length) {
@@ -265,7 +272,7 @@ function downstream(byId: Map<string, Step>, source: string) {
     for (const c of node?.policy?.cases ?? []) if (c.target) pending.push(c.target);
     if (node?.policy?.onMiss) pending.push(node.policy.onMiss);
     if (node?.onError) pending.push(node.onError);
-    if (node?.loop?.body) pending.push(node.loop.body);
+    if (includeChildren && node?.loop?.body) pending.push(node.loop.body);
   }
   return visited;
 }
@@ -540,7 +547,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
   }
   if (step.loop) {
     const loop = step.loop;
-    const body = downstream(new Map(nodes.map((node) => [node.id, node])), loop.body ?? '');
+    const body = downstream(new Map(nodes.map((node) => [node.id, node])), loop.body ?? '', false);
     const updateLoop = (value: Partial<LoopSpec>) => update({ loop: { ...loop, ...value } });
     const condition = loop.condition ?? { recognition: 'OCR' as const };
     const captureMode = loopCapture;
@@ -604,6 +611,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
           modal.confirm({okText:"确认切换",cancelText:"取消",title:'切换模式将重置识别条件，保留分支连线',onOk:change});
         }}/></Field>
       <Typography.Paragraph type="secondary">{resultMode ? '每轮只识别一次，读取最佳 OCR 文本。数值比较使用第一个数字。' : '从上到下检查，首个命中即停止。'}重试耗尽后进入默认分支。</Typography.Paragraph>
+      {resultMode && <OCRPreviewPanel key={step.id} rules={cases} fallback={step.policy?.onMiss}/>}
       {resultMode && <RecognitionFields switchMode="result" spec={step} update={update} devices={devices}
         images={[]} nodes={[]} models={models} captureRegion={<Button size="small" onClick={()=>setCapture({kind:'roi'})}>截图框选</Button>}
         relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)} clearRelativeRegion={()=>clearPosition('roi')}/>}
@@ -631,10 +639,10 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       {step.policy ? '恢复默认识别' : '自定义识别策略'}</Button>}
     {step.policy && <details open={!cases}><summary>识别策略</summary>
       <Typography.Text type="secondary">次数和超时填 0 表示不限。{listener(step) ? '尝试次数按任务累计。' : '每次进入重新计数。填 1 只识别一次，填 0 持续重试至命中或超时。'}</Typography.Text>
-      {(['attempts','intervalMs','timeoutMs','maxHits','cooldownMs'] as const).map(key => {
-        const label = {attempts:'尝试次数',intervalMs:'识别间隔 (ms)',timeoutMs:'识别超时 (ms)',maxHits:'每任务命中上限',cooldownMs:'命中冷却 (ms)'}[key];
+      {(['attempts','intervalMs','backoffMaxMs','timeoutMs','maxHits','cooldownMs'] as const).map(key => {
+        const label = {attempts:'尝试次数',intervalMs:'识别间隔 (ms)',backoffMaxMs:'指数退避上限 (ms，0 关闭)',timeoutMs:'识别超时 (ms)',maxHits:'每任务命中上限',cooldownMs:'命中冷却 (ms)'}[key];
         return <Flex key={key} justify="space-between" align="center" style={{marginBlock:6}}>{label}
-          <InputNumber aria-label={label} min={0} max={86400000} precision={0} value={step.policy![key]}
+          <InputNumber aria-label={label} min={0} max={86400000} precision={0} value={step.policy![key] ?? 0}
             onChange={v => update({policy:{...step.policy!,[key]:v ?? 0}})}/></Flex>;
       })}
       {!cases && !listener(step) && <Field label="未命中处理"><Select aria-label="未命中处理" value={step.policy.miss}
@@ -669,7 +677,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     <Field label="动作"><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
       onChange={(action) => update({ ...actionDefaults(action),
         ...(appTestHints[action] ? { package: undefined } : {}), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
-        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined } : {}) })} /></Field>
+        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined } : {}) })} /></Field>
     {step.action === 'Sleep' && <>
       <Field label="等待时长（毫秒）">
         <InputNumber aria-label="等待时长" min={100} max={300000} step={500} precision={0} style={{ width: '100%' }}
@@ -688,7 +696,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {step.action === 'HttpRequest' && <HttpRequestFields value={step.http} update={(http) => update({ http })} />}
     {step.action === 'WebView' && <WebViewFields value={step.webview} devices={devices} preferredDevice={appDevice} update={(webview) => update({ webview })} />}
     {step.action === 'CallSubflow' && (
-      <SubflowCallFields
+      <SubflowCallFields key={step.id}
         value={step.subflow}
         subflows={subflows}
         currentSubflowId={currentSubflowId}
@@ -699,6 +707,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     )}
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {step.action === 'InstallApp' && <InstallFields value={step.install} models={models} onChange={install=>update({install})}/>}
+    {step.action==='RestoreApp' && <Typography.Paragraph type="secondary">已在前台时直接继续，否则打开应用并检查前台包名。恢复失败时走异常出口。</Typography.Paragraph>}
     {usesPackage(step.action) && <Field label="Android 应用包名">
       <Input aria-label="Android 应用包名" placeholder="com.example.app" value={step.package ?? ''}
         onChange={(event) => update({ package: event.target.value.trim() })} />
@@ -794,6 +803,9 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
           disabled={!owner && !step.returnTo} options={related.filter(option => option.value === owner)}
           notFoundContent="请先连接循环体"
           onChange={(returnTo) => update({ returnTo })} />
+        {step.returnTo && <Select aria-label="循环控制" value={step.breakLoop ? 'break' : 'continue'}
+          options={[{value:'continue', label:'继续下一轮'}, {value:'break', label:'跳出当前循环'}]}
+          onChange={value => update({breakLoop: value === 'break' || undefined})} />}
       </Field>}
       <Field label="异常"><Select aria-label="异常" placeholder="选择节点" allowClear options={destinations} value={step.onError} onChange={(onError) => update({ onError })} /></Field>
     </>}
@@ -830,6 +842,27 @@ const sideTools = [
   { key: 'tasks', name: '任务', icon: <UnorderedListOutlined /> },
   { key: 'resources', name: '资源', icon: <PictureOutlined /> },
 ] as const;
+
+function PanelHandle({side,width,change}:{side:'left'|'right';width:number;change:(next:number)=>void}){
+  const start=useRef({x:0,width});
+  const left=side==='left';
+  const reset=()=>change(left?300:320);
+  return <div role="separator" aria-label={left?'调整工具面板宽度':'调整属性面板宽度'} aria-orientation="vertical"
+    aria-valuemin={280} aria-valuemax={540} aria-valuenow={width} tabIndex={0}
+    title="拖动或按左右键调整宽度，双击恢复默认" className="workflow-resizer"
+    onDoubleClick={reset}
+    onPointerDown={e=>{start.current={x:e.clientX,width};e.currentTarget.setPointerCapture(e.pointerId);}}
+    onPointerMove={e=>{
+      if(e.currentTarget.hasPointerCapture(e.pointerId))change(clampWidth(start.current.width+(left?1:-1)*(e.clientX-start.current.x)));
+    }}
+    onKeyDown={e=>{
+      if(!['ArrowLeft','ArrowRight','Home','End','Enter'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();
+      if(e.key==='Enter')reset();
+      else if(e.key==='Home'||e.key==='End')change(e.key==='Home'?280:540);
+      else change(clampWidth(width+(e.key==='ArrowRight'?1:-1)*(left?16:-16)));
+    }}/>;
+}
 
 function clampWidth(width: number) {
   return Math.max(280, Math.min(540, width));
@@ -872,6 +905,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [error, setError] = useState('');
   const [errorNodeId, setErrorNodeId] = useState<string>();
   const [validationIssues, setValidationIssues] = useState<{ nodeId?: string; message: string }[]>([]);
+  const [analysisOpen,setAnalysisOpen] = useState(false);
+  const [archive,setArchive] = useState<{revision:number;archivedAt:string;version:string;nodes:number;assets:number}[]>();
+  const [saveError, setSaveError] = useState('');
   const [autoSavedAt, setAutoSavedAt] = useState('');
   const editSeqRef = useRef(0);
   const [tab, setTab] = useState<typeof sideTools[number]['key']>();
@@ -885,13 +921,19 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const [group, setGroup] = useState<string[]>([]);
   const [snap, setSnap] = useState(false);
   const [focus, setFocus] = useState(false);
+  const [toolWidth,setToolWidth]=useState(()=>{
+    try{return clampWidth(Number(localStorage.getItem('autohub.workflow.tools'))||300);}catch{return 300;}
+  });
   const [panelWidth, setPanelWidth] = useState(() => {
     try { return clampWidth(Number(localStorage.getItem('autohub.workflow.width')) || 320); }
     catch { return 320; }
   });
   useEffect(() => {
-    try { localStorage.setItem('autohub.workflow.width', String(panelWidth)); } catch {}
-  }, [panelWidth]);
+    const timer=window.setTimeout(()=>{
+      try { localStorage.setItem('autohub.workflow.width', String(panelWidth)); localStorage.setItem('autohub.workflow.tools',String(toolWidth)); } catch {}
+    },150);
+    return ()=>window.clearTimeout(timer);
+  }, [panelWidth,toolWidth]);
   const [sizes, setSizes] = useState(() => new Map<string, CanvasNode['measured']>());
   const undo = useRef<HistoryEntry[]>([]);
   const redo = useRef<HistoryEntry[]>([]);
@@ -904,6 +946,18 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasLink> | null>(null);
   const fitInitially = useRef(true);
   const dragging = useRef(false);
+  const dragSubflow = useRef('');
+  function moveSubflow(from:string,to:string){
+    if(locked || !from || from===to)return;
+    edit(current=>{
+      const list=[...(current.subflows??[])];
+      const source=list.findIndex(sf=>sf.id===from);
+      const target=list.findIndex(sf=>sf.id===to);
+      if(source<0||target<0)return current;
+      list.splice(target,0,list.splice(source,1)[0]);
+      return {...current,subflows:list};
+    });
+  }
   const reconnect = useRef(updateLink);
   reconnect.current = updateLink;
 
@@ -912,6 +966,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     () => (activeSubflowId ? subflows.find((sf) => sf.id === activeSubflowId) : undefined),
     [subflows, activeSubflowId],
   );
+  const storedView=useMemo(()=>id && draft ? readMemory(canvasKey(id,activeSubflowId)).view : undefined,[id,activeSubflowId,!!draft]);
+  const initialView=storedView??(activeSubflow?activeSubflow.viewport:draft?.viewport);
+  useEffect(()=>{
+    if(!id||!draft||draft.manifest.id!==id)return;
+    saveMemory(canvasKey(id),{scope:activeSubflowId??undefined});
+    saveMemory(canvasKey(id,activeSubflowId),{selected});
+  },[id,activeSubflowId,selected,draft?.manifest.id]);
   const activeNodes = useMemo(
     () => (activeSubflow ? activeSubflow.nodes : (draft?.nodes ?? [])),
     [activeSubflow, draft?.nodes],
@@ -961,9 +1022,12 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     setSelectedEdge(undefined);
     setDragPositions(new Map());
     setActiveSubflowId(nextSubflowId);
-    const targetVp = nextSubflowId
+    const memory=id?readMemory(canvasKey(id,nextSubflowId)):{};
+    const targetNodes=nextSubflowId?subflows.find(sf=>sf.id===nextSubflowId)?.nodes:draft?.nodes;
+    if(targetNodes?.some(n=>n.id===memory.selected))setSelected(memory.selected);
+    const targetVp = memory.view??(nextSubflowId
       ? (draft?.subflows ?? []).find((sf) => sf.id === nextSubflowId)?.viewport
-      : draft?.viewport;
+      : draft?.viewport);
     requestAnimationFrame(() => {
       if (targetVp) void flow.current?.setViewport(targetVp);
       else void flow.current?.fitView({ maxZoom: 1, padding: 0.2 });
@@ -1221,21 +1285,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     setMode('canvas');
     setFocus(false);
     setTab(next);
-    if (next && window.innerWidth < 900) setSelected(undefined);
+    if (next && (canvas.current?.clientWidth??window.innerWidth) < Math.max(900,toolWidth+panelWidth+150)) setSelected(undefined);
   }
 
   function selectNode(nodeId: string) {
     setGroup([]);
     setSelected(nodeId);
     setSelectedEdge(undefined);
-    if (window.innerWidth < 900) setTab(undefined);
+    if ((canvas.current?.clientWidth??window.innerWidth) < Math.max(900,toolWidth+panelWidth+150)) setTab(undefined);
   }
 
   useEffect(() => {
     if (!id) return;
     let active = true;
     api<Draft>(workflowPath(id)).then((value) => {
-      if (active) setDraft(value);
+      if (active) {
+        const remembered=readMemory(canvasKey(id));
+        const scope=value.subflows?.find(sf=>sf.id===remembered.scope);
+        const node=readMemory(canvasKey(id,scope?.id)).selected;
+        setActiveSubflowId(scope?.id??null);
+        setSelected((scope?.nodes??value.nodes).some(n=>n.id===node)?node:undefined);
+        setDraft(value);
+      }
     }).catch((err: Error) => { if (active) setError(err.message); });
     return () => { active = false; };
   }, [id]);
@@ -1257,6 +1328,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   }
   const updateManifest = (delta: Partial<Manifest>) => edit((current) => ({ ...current, manifest: { ...current.manifest, ...delta } }));
   const updateStep = (stepId: string, delta: Partial<Step>) => {
+    if ("returnTo" in delta && !delta.returnTo) delta = { ...delta, breakLoop: undefined };
     if (!draft || locked) return false;
     const linksChanged = ['next','nextBranches','onError','policy','loop','returnTo','action'].some(key => key in delta);
     const change = (nodes: Step[]) => nodes.map(n => n.id === stepId ? { ...n, ...delta } : n);
@@ -1308,25 +1380,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     subflows: (jsonGraph.subflows ?? []).map((sf) => ({ ...sf, viewport: undefined, nodes: sf.nodes.map(({ x, y, label, ...n }) => n) })),
   }), [jsonGraph]);
   const boxes = useMemo(() => canvasNodes.map(n => box({ ...n.data.step, ...n.position }, sizes)), [canvasNodes, sizes]);
+  // Keep obstacle references stable throughout a drag. React Flow updates
+  // endpoints on its own. Rebuild obstacle routes once positions commit.
+  const routeBoxes = useMemo(() => activeNodes.map(n=>box(n,sizes)),[activeNodes,sizes]);
   const edges = useMemo<CanvasLink[]>(() => activeNodes.flatMap((step, index) => {
     const branches = nextNodes(step);
     const make = (port: LinkType, target: string, label: string, targetHandle?: string, order?: number): CanvasLink => {
       const id = linkId(step.id, port, target, targetHandle);
       return { id, type: 'workflowLink', source: step.id, sourceHandle: port, target, targetHandle,
         selected: selectedEdge === id, markerEnd: { type: MarkerType.ArrowClosed, color: port === 'onError' ? token.colorError : token.colorPrimary, width: 15, height: 15, markerUnits: 'userSpaceOnUse' },
-        data: { editable: !locked, boxes, lane: ((order ?? 1)-1 + index + (port === 'onError' ? 1 : 0)) % 4, order, reconnect: (connection) => reconnect.current(connection, target, targetHandle) },
+        data: { editable: !locked, boxes: routeBoxes, lane: ((order ?? 1)-1 + index + (port === 'onError' ? 1 : 0)) % 4, order, reconnect: (connection) => reconnect.current(connection, target, targetHandle) },
         interactionWidth: 24, ariaLabel: `${nodeName(step)} · ${label}`,
         className: port === 'onError' ? 'workflow-edge-error' : 'workflow-edge-next' };
     };
     return [
       ...branches.map((target, index) => make('next', target, nextLabel(step), undefined, branches.length > 1 ? index + 1 : undefined)),
       ...(step.loop?.body ? [make('body', step.loop.body, '循环体')] : []),
-      ...(step.returnTo ? [make('next', step.returnTo, '本轮结束', 'return')] : []),
+      ...(step.returnTo ? [make('next', step.returnTo, step.breakLoop ? '跳出循环' : '本轮结束', 'return')] : []),
       ...(step.policy?.cases ?? []).flatMap((c,i)=>c.target ? [make(`case-${i}`,c.target,`Case ${i+1}`)] : []),
       ...(step.policy?.onMiss ? [make('onMiss', step.policy.onMiss, step.policy.cases ? 'Default' : '未命中')] : []),
       ...(step.onError ? [make('onError', step.onError, '异常')] : []),
     ];
-  }), [activeNodes, locked, selectedEdge, boxes, token.colorError, token.colorPrimary]);
+  }), [activeNodes, locked, selectedEdge, routeBoxes, token.colorError, token.colorPrimary]);
   const moveNodes: OnNodesChange<CanvasNode> = (changes) => {
     // React Flow hides controlled nodes until they have measured dimensions.
     const dimensions = changes.flatMap(c => c.type === 'dimensions' && c.dimensions ? [[c.id, c.dimensions] as const] : []);
@@ -1406,7 +1481,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     if (locked || !isLinkType(edge.sourceHandle)) return;
     const step = activeNodes.find((item) => item.id === edge.source);
     if (!step) return;
-    if (edge.targetHandle === 'return') updateStep(edge.source, { returnTo: undefined });
+    if (edge.targetHandle === 'return') updateStep(edge.source, { returnTo: undefined, breakLoop: undefined });
     else if (edge.sourceHandle === 'next') updateStep(edge.source, assignNext(nextNodes(step).filter((target) => target !== edge.target)));
     else if (edge.sourceHandle === 'body' && step.loop) updateStep(edge.source, { loop: { ...step.loop, body: undefined } });
     else if (edge.sourceHandle.startsWith('case-') && step.policy?.cases) updateStep(edge.source,{policy:{...step.policy,cases:step.policy.cases.map((c,i)=>edge.sourceHandle===`case-${i}` ? {...c,target:undefined} : c)}});
@@ -1423,6 +1498,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           ...step, ...assignNext(nextNodes(step).filter((id) => id !== stepId)),
           onError: step.onError === stepId ? undefined : step.onError,
           policy: step.policy && {...step.policy,onMiss:step.policy.onMiss===stepId ? undefined : step.policy.onMiss,cases:step.policy.cases?.map(c=>c.target===stepId ? {...c,target:undefined} : c)},
+          breakLoop: step.returnTo === stepId ? undefined : step.breakLoop,
           returnTo: step.returnTo === stepId ? undefined : step.returnTo,
           loop: step.loop && { ...step.loop, body: step.loop.body === stepId ? undefined : step.loop.body,
             swipe: step.loop.swipe === stepId ? undefined : step.loop.swipe },
@@ -1459,7 +1535,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const belowCanvas = !at && position.y * viewport.zoom + viewport.y + height * viewport.zoom > (canvas.current?.clientHeight ?? 440);
     const nextViewport = belowCanvas ? { ...viewport, y: 72 - position.y * viewport.zoom } : (activeSubflow?.viewport ?? draft.viewport);
     const created: Step = copy ? { ...structuredClone(copy), id: stepId, label, ...position,
-      next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined,
+      next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined,
       policy: copy.policy && {...copy.policy, onMiss: undefined,cases:copy.policy.cases?.map(c=>({...structuredClone(c),target:undefined}))},
       loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
     { id: stepId, recognition: 'DirectHit', action: 'DoNothing', ...preset, label,
@@ -1505,6 +1581,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     }));
     if (!draft.revision) { undo.current = []; redo.current = []; }
     setDraft(saved);
+    setSaveError('');
+    setAutoSavedAt('');
     setDirty(false);
     // Keep the current canvas on the first save while making browser refresh reopen this draft.
     if (!id) window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#${editorPath(saved.manifest.id)}`);
@@ -1588,14 +1666,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     const node = canvasNodes.find(item => item.id === selected);
     if (!node) return;
     const viewport = instance.getViewport();
-    const left = tab ? 388 : 76;
+    const left = tab ? toolWidth+88 : 76;
     const right = canvas.current.clientWidth - panelWidth - 32;
     const width = (node.measured?.width ?? 242) * viewport.zoom;
     if (right - left < width) return;
     const x = node.position.x * viewport.zoom + viewport.x;
     const offset = Math.max(left, Math.min(right - width, x)) - x;
     if (Math.abs(offset) > 1) void instance.setViewport({ ...viewport, x: viewport.x + offset });
-  }, [selected, tab, mode, focus, panelWidth, dragPositions.size]);
+  }, [selected, tab, mode, focus, panelWidth, toolWidth, dragPositions.size]);
 
   function positionNodes(positions: Map<string, Point>, includeView = false) {
     edit(current => patchActiveNodes(current, (nodes) => nodes.map(n => positions.has(n.id) ? { ...n, ...positions.get(n.id) } : n)), includeView);
@@ -1674,6 +1752,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
                 ...n, ...assignNext(nextNodes(n).filter((id) => !targets.has(id))),
                 onError: n.onError && targets.has(n.onError) ? undefined : n.onError,
                 policy: n.policy && { ...n.policy, onMiss: n.policy.onMiss && targets.has(n.policy.onMiss) ? undefined : n.policy.onMiss, cases: n.policy.cases?.map((c) => c.target && targets.has(c.target) ? { ...c, target: undefined } : c) },
+                breakLoop: n.returnTo && targets.has(n.returnTo) ? undefined : n.breakLoop,
                 returnTo: n.returnTo && targets.has(n.returnTo) ? undefined : n.returnTo,
                 loop: n.loop && { ...n.loop, body: n.loop.body && targets.has(n.loop.body) ? undefined : n.loop.body, swipe: n.loop.swipe && targets.has(n.loop.swipe) ? undefined : n.loop.swipe },
               }))),
@@ -1702,7 +1781,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       const key = event.key.toLowerCase();
       const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],.ant-select,.cm-editor');
       if (editing && !(mod && key === 's')) return;
-      if (key === 'tab' && !event.shiftKey && !mod && event.target instanceof Element &&
+      if (event.target instanceof Element && event.target.closest('.ant-drawer, .ant-dropdown, .ant-modal, [role="dialog"]')) return;
+      if (!mod && event.target instanceof Element && event.target !== document.body && !event.target.closest('.workflow-canvas')) return;
+      if (key === 'f' && event.shiftKey && !mod && event.target instanceof Element &&
           (event.target === document.body || event.target.closest('.workflow-canvas'))) {
         event.preventDefault();
         if (!event.repeat) setFocus(value => !value);
@@ -1751,6 +1832,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         defaults: snapDraft.defaults,
         taskDefaults: snapDraft.taskDefaults,
       })).then((saved) => {
+        setSaveError('');
         setAutoSavedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
         if (editSeqRef.current === snapSeq) {
           setDraft(saved);
@@ -1758,7 +1840,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
         } else {
           setDraft((cur) => cur && ({ ...cur, revision: saved.revision }));
         }
-      }).catch(() => {});
+      }).catch((error) => {
+        setAutoSavedAt('');
+        setSaveError(error instanceof Error ? error.message : '请检查网络连接');
+      });
     }, 3000);
     return () => window.clearTimeout(timer);
   }, [draft, dirty, jsonDirty, busy]);
@@ -1794,6 +1879,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     </details>
   </Form>;
   const tasks = <Flex vertical gap="small">
+    <Field label="单次任务总时限（秒，0 不限）">
+      <InputNumber aria-label="单次任务总时限" min={0} max={86400} precision={0}
+        value={manifest.budgetSeconds??0} onChange={value=>updateManifest({budgetSeconds:value||undefined})}/>
+      <Typography.Text type="secondary">适用于所有入口，从开始执行算起，包含循环、重试和等待人工操作的时间。</Typography.Text>
+    </Field>
     {manifest.tasks.map((task, index) => <Card size="small" key={index} title={task.name || '未命名任务'} extra={
       <Button type="text" size="small" aria-label={`删除任务 ${index + 1}`} icon={<DeleteOutlined />} disabled={locked}
         onClick={() => updateManifest({ tasks: manifest.tasks.filter((_, i) => i !== index) })} />
@@ -1874,12 +1964,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   return <Flex vertical className="workflow-editor"
     data-theme={token.colorBgBase === '#000' ? 'dark' : 'light'}
     style={{
-      '--workflow-width': `${panelWidth}px`, '--workflow-text': token.colorText,
+      '--workflow-tool-width': `${toolWidth}px`, '--workflow-width': `${panelWidth}px`, '--workflow-text': token.colorText,
       '--workflow-base': token.colorBgLayout,
       '--workflow-border': token.colorBorder, '--workflow-surface': token.colorBgContainer,
       '--workflow-primary': token.colorPrimary, '--workflow-error': token.colorError,
       '--workflow-muted': token.colorTextSecondary,
     } as React.CSSProperties}>
+    {saveError && unsaved && <Alert type="error" showIcon title={<Typography.Text copyable>{'自动保存失败，最新修改尚未保存。' + saveError}</Typography.Text>}
+      action={<Button size="small" disabled={locked} onClick={() => void run(async () => { await save(); })}>重新保存</Button>} />}
     <header className="workflow-header">
       <Button type="text" title="返回插件中心" aria-label="返回插件中心" icon={<ArrowLeftOutlined />} onClick={() => {
         if (!unsaved || window.confirm('离开编辑器？尚有未保存的更改。')) history.push('/plugins');
@@ -1929,7 +2021,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           onClick={() => positionNodes(arrange(boxes, activeSubflow ? (activeSubflow.entry ? [activeSubflow.entry] : []) : draft.manifest.tasks.map(t => t.entry), edges), true)} />
         <Button type="text" aria-label="撤销" title="撤销 (Ctrl+Z)" icon={<UndoOutlined />} disabled={locked || !undo.current.length} onClick={() => command('undo')} />
         <Button type="text" aria-label="重做" title="重做 (Ctrl+Shift+Z)" icon={<RedoOutlined />} disabled={locked || !redo.current.length} onClick={() => command('redo')} />
-        <Button type="text" aria-label={focus ? '退出专注模式' : '专注模式'} title="专注模式 (Tab)"
+        <Button type="text" aria-label={focus ? '退出专注模式' : '专注模式'} title="专注模式 (Shift+F)"
           icon={focus ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={() => {
             setFocus(!focus); canvas.current?.focus();
           }} />
@@ -1940,21 +2032,54 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           if (value === 'json') setJSONOpened(true);
         }} />
       <Space size="small">
+        {analysisOpen && <FlowAnalysisPanel nodes={activeNodes}
+          entries={activeSubflow?[activeSubflow.entry]:manifest.tasks.map(t=>t.entry)}
+          subflows={subflows} root={activeSubflowId??''} close={()=>setAnalysisOpen(false)} locate={(id,scope)=>focusNode(id,scope||null)} />}
+        <Modal title="草稿历史" open={!!archive} footer={null} onCancel={()=>setArchive(undefined)}>
+          <Flex vertical gap={12} style={{maxHeight:'65vh',overflow:'auto'}}>
+            {unsaved && <Alert type="warning" title="请先保存当前修改，再恢复历史草稿。" />}
+            {archive?.length===0 && <Empty description="下次保存时会保留当前版本" />}
+            {archive?.map(entry=><Flex key={entry.revision} align="center" justify="space-between">
+              <div><strong>修订 {entry.revision} · {entry.version}</strong>　{entry.nodes} 个主流程节点 · {entry.assets} 个资源<br />
+                <Typography.Text type="secondary">{new Date(entry.archivedAt).toLocaleString()}</Typography.Text></div>
+              <Popconfirm title={'恢复修订 '+entry.revision+' 的流程和资源？'} description="当前内容将归档。不会修改已发布的插件或撤销设备操作。" okText="恢复"
+                onConfirm={()=>run(async()=>{
+                  const restored=await api<Draft>(workflowPath(manifest.id)+'/restore',json('POST',{revision:draft.revision,target:entry.revision}));
+                  undo.current=[];redo.current=[];setGroup([]);setSelected(undefined);setSelectedEdge(undefined);setActiveSubflowId(null);
+                  setDraft(restored);setDirty(false);setSaveError('');setAutoSavedAt('');setArchive(undefined);
+                  void message.success('已创建修订 '+restored.revision);
+                })}>
+                <Button disabled={unsaved||locked}>恢复</Button>
+              </Popconfirm>
+            </Flex>)}
+            {!!archive?.length && archive.length%50===0 && <Button onClick={()=>void run(async()=>{
+              const more=await api<typeof archive>(workflowPath(manifest.id)+'/history?before='+archive[archive.length-1].revision);
+              if (!more?.length) {void message.info('已到最早的版本');return;}
+              setArchive([...archive,...more]);
+            })}>加载更早版本</Button>}
+          </Flex>
+        </Modal>
         <Button icon={<RobotOutlined />} onClick={() => setAiAssistOpen(true)}>AI 助手</Button>
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
-        <Button disabled={locked} onClick={() => void run(async () => {
+        <Dropdown trigger={['click']} menu={{ items: [
+          { key: 'simulate', label: '模拟执行', onClick: () => setAnalysisOpen(true) },
+          { key: 'history', label: '草稿历史', disabled: !draft.revision, onClick: ()=>void run(async()=>{
+          setArchive(await api(workflowPath(manifest.id)+'/history'));
+        }) },
+          { key: 'validate', label: '保存并校验', onClick: () => void run(async () => {
           const current = await save();
           await api(`${workflowPath(current.manifest.id)}/validate`, json('POST', { revision: current.revision }));
           void message.success('校验通过');
-        })}>校验</Button>
-        <Tooltip title="保存并导出当前草稿为插件 ZIP（含图片、模型与子流程）">
-          <Button icon={<DownloadOutlined />} disabled={locked} onClick={() => void run(async () => {
+        }) },
+          { key: 'export', label: '保存并导出 ZIP', icon: <DownloadOutlined />, onClick: () => void run(async () => {
             const current = await save();
             await downloadFile(`${workflowPath(current.manifest.id)}/export`, `${current.manifest.id}-${current.manifest.version || 'draft'}-draft.zip`);
             void message.success('已导出插件 ZIP');
-          })}>导出</Button>
-        </Tooltip>
-        <Popconfirm title={`发布版本 ${manifest.version}？`} okText="确认发布" onConfirm={() => run(async () => {
+          }) },
+        ] }}>
+          <Button disabled={locked} aria-label="更多草稿操作">更多</Button>
+        </Dropdown>
+        <Popconfirm title={`保存并发布「${manifest.name}」版本 ${manifest.version}？`} okText="确认发布" onConfirm={() => run(async () => {
           const current = await save();
           await api(`${workflowPath(current.manifest.id)}/publish`, json('POST', { revision: current.revision }));
           void message.success(`版本 ${current.manifest.version} 已发布`);
@@ -1973,33 +2098,28 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           <span>主流程</span>
           <span className="workflow-subflow-count">({draft.nodes.length})</span>
         </button>
-        {subflows.map((sf) => (
-          <Dropdown
-            key={sf.id}
-            trigger={['contextMenu']}
-            disabled={locked}
-            menu={{
-              items: [
-                { key: 'rename', label: '重命名子流程', onClick: () => renameSubflow(sf.id) },
-                { key: 'delete', label: '删除子流程', danger: true, onClick: () => deleteSubflow(sf.id) },
-              ],
-            }}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeSubflowId === sf.id}
-              className={`workflow-subflow-tab${activeSubflowId === sf.id ? ' workflow-subflow-tab-active' : ''}`}
-              onClick={() => switchCanvas(sf.id)}
-              onDoubleClick={() => renameSubflow(sf.id)}
-              title="单击切换子画布 · 双击或右键重命名/删除"
-            >
-              <ApartmentOutlined style={{ fontSize: 12 }} />
-              <span>{sf.name}</span>
-              <span className="workflow-subflow-count">({sf.nodes.length})</span>
-            </button>
-          </Dropdown>
-        ))}
+        {subflows.map((sf,i) => {
+          const menu = {items:[
+            {key:'rename',label:'重命名',onClick:()=>renameSubflow(sf.id)},
+            {key:'left',label:'向左移动',disabled:i===0,onClick:()=>moveSubflow(sf.id,subflows[i-1].id)},
+            {key:'right',label:'向右移动',disabled:i===subflows.length-1,onClick:()=>moveSubflow(sf.id,subflows[i+1].id)},
+            {key:'delete',label:'删除子流程',danger:true,onClick:()=>deleteSubflow(sf.id)},
+          ]};
+          return <Dropdown key={sf.id} menu={menu} trigger={['contextMenu']} disabled={locked}>
+            <span style={{display:'inline-flex',alignItems:'center',flexShrink:0}} draggable={!locked}
+              onDragStart={e=>{dragSubflow.current=sf.id;e.dataTransfer.setData('text/plain',sf.id);}}
+              onDragEnd={()=>{dragSubflow.current='';}}
+              onDragOver={e=>{if(dragSubflow.current)e.preventDefault();}}
+              onDrop={e=>{if(dragSubflow.current){e.preventDefault();moveSubflow(dragSubflow.current,sf.id);}}}>
+              <button type="button" role="tab" aria-selected={activeSubflowId===sf.id}
+                className={'workflow-subflow-tab'+(activeSubflowId===sf.id?' workflow-subflow-tab-active':'')}
+                onClick={()=>switchCanvas(sf.id)} onDoubleClick={()=>{if(!locked)renameSubflow(sf.id);}}>
+                <ApartmentOutlined style={{fontSize:12}} /> {sf.name} <span className="workflow-subflow-count">({sf.nodes.length})</span>
+              </button>
+              <Dropdown menu={menu} trigger={['click']} disabled={locked}><Button type="text" size="small" disabled={locked} aria-label={sf.name+'更多操作'}>⋯</Button></Dropdown>
+            </span>
+          </Dropdown>;
+        })}
         <Button
           size="small"
           type="dashed"
@@ -2036,7 +2156,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           ))}
         </Flex>
       ) : undefined}
-      action={validationIssues.length <= 1 && errorNodeId ? <Button size="small" onClick={() => focusNode(errorNodeId)}>定位节点</Button> : undefined} />}
+      action={<Space wrap>
+        <Typography.Text copyable={{text:validationIssues.length>1?validationIssues.map(issue=>(issue.nodeId?'['+issue.nodeId+'] ':'')+issue.message).join('\n'):error}}>复制错误</Typography.Text>
+        {validationIssues.length <= 1 && errorNodeId && <Button size="small" onClick={() => focusNode(errorNodeId)}>定位节点</Button>}
+      </Space>} />}
     {jsonDirty && <Alert type="info" showIcon title="应用或放弃 JSON 改动后，可继续编辑画布、保存和发布。" />}
     <div className="workflow-stage" aria-busy={busy}>
       {showTools && <nav className="workflow-floating workflow-rail" aria-label="画布工具">
@@ -2074,7 +2197,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           <span>双击空白添加节点，拖动圆点连线</span>
           <span>Shift + 拖动空白框选，拖动选区批量移动</span>
           <span>右键打开菜单，空格 + 拖动平移</span>
-          <span>Tab 专注模式 · F 适应画布 · Esc 取消选择</span>
+          <span>Shift+F 专注模式 · F 适应画布 · Esc 取消选择</span>
           <span>Ctrl + C / V 复制粘贴 · Ctrl + D 创建副本</span>
           <span>Ctrl + Z 撤销 · Ctrl + Shift + Z 重做</span>
           <span>Delete 删除 · Ctrl + S 保存</span>
@@ -2083,6 +2206,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       {showTools && tab && <Card size="small" id="workflow-plugin-panel" className="workflow-sidebar"
         title={sideTools.find(tool => tool.key === tab)?.name}
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起插件信息" onClick={() => setTab(undefined)} />}>
+        <PanelHandle side="left" width={toolWidth} change={setToolWidth}/>
         {({ settings, tasks, resources })[tab]}
       </Card>}
       {showTools && group.length > 1 && <Space className="workflow-floating workflow-edge-actions" size={2}>
@@ -2140,18 +2264,9 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             }}
             onConnect={(connection) => updateLink(connection)} isValidConnection={validConnection} connectionRadius={26}
             onMoveEnd={(event, viewport) => {
-              if (!event || busy) return;
-              setDraft((current) => {
-                if (!current) return current;
-                if (!activeSubflowId) return { ...current, viewport };
-                return {
-                  ...current,
-                  subflows: (current.subflows ?? []).map((sf) => (sf.id === activeSubflowId ? { ...sf, viewport } : sf)),
-                };
-              });
-              setDirty(true);
+              if (event && id) saveMemory(canvasKey(id,activeSubflowId),{view:viewport});
             }}
-            fitView={fitInitially.current && !draft.viewport} defaultViewport={draft.viewport} minZoom={0.1} maxZoom={2}
+            fitView={fitInitially.current && !initialView} defaultViewport={initialView} minZoom={0.1} maxZoom={2}
             fitViewOptions={{ maxZoom: 1, padding: 0.18 }} nodesDraggable={!locked} nodesConnectable={!locked}
             selectionMode={SelectionMode.Partial} multiSelectionKeyCode="Shift"
             zoomOnDoubleClick={false} panActivationKeyCode="Space" deleteKeyCode={null} edgesReconnectable={false} proOptions={{ hideAttribution: true }}>
@@ -2169,18 +2284,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       {showNode && step && <Card key={step.id} size="small" id="workflow-node-panel" title={step.loop ? '循环属性' : '节点属性'}
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起节点属性" onClick={() => setSelected(undefined)} />}
         className="workflow-sidebar workflow-node-sidebar">
-        <div role="separator" aria-label="调整属性面板宽度" aria-orientation="vertical" aria-valuemin={280} aria-valuemax={540}
-          aria-valuenow={panelWidth} tabIndex={0} className="workflow-resizer"
-          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-          onPointerMove={e => {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) setPanelWidth(clampWidth(window.innerWidth - e.clientX - 16));
-          }}
-          onKeyDown={e => {
-            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-              e.preventDefault();
-              setPanelWidth(clampWidth(panelWidth + (e.key === 'ArrowLeft' ? 16 : -16)));
-            }
-          }} />
+        <PanelHandle side="right" width={panelWidth} change={setPanelWidth}/>
         <fieldset disabled={locked} className="workflow-fields">
           <details className="node-debug">
             <summary>调试与断点 · {breakpoints[step.id]?.length ?? 0}</summary>
@@ -2271,6 +2375,10 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       open={aiAssistOpen}
       pluginId={manifest.id}
       saved={draft.revision > 0}
+      revision={draft.revision}
+      onResources={(revision, images) => setDraft(current =>
+        current && current.manifest.id === manifest.id && current.revision + 1 === revision
+          ? { ...current, images, revision } : current)}
       graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows }}
       selectedNodeId={selected}
       devices={devices}

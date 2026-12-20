@@ -6,15 +6,16 @@ const policyMarker = "autohub-policy-v1.json"
 const policyHeader = "X-AutoHub-Policy"
 
 type RecognitionPolicy struct {
-	Cases    []SwitchCase `json:"cases,omitempty"`
-	Mode     string       `json:"mode"`
-	Miss     string       `json:"miss"`
-	OnMiss   string       `json:"onMiss,omitempty"`
-	Attempts int          `json:"attempts"`
-	Interval int          `json:"intervalMs"`
-	Timeout  int          `json:"timeoutMs"`
-	MaxHits  int          `json:"maxHits"`
-	Cooldown int          `json:"cooldownMs"`
+	Cases      []SwitchCase `json:"cases,omitempty"`
+	Mode       string       `json:"mode"`
+	Miss       string       `json:"miss"`
+	OnMiss     string       `json:"onMiss,omitempty"`
+	Attempts   int          `json:"attempts"`
+	BackoffMax int          `json:"backoffMaxMs,omitempty"`
+	Interval   int          `json:"intervalMs"`
+	Timeout    int          `json:"timeoutMs"`
+	MaxHits    int          `json:"maxHits"`
+	Cooldown   int          `json:"cooldownMs"`
 }
 
 func (n WorkflowNode) listener() bool { return n.Policy != nil && n.Policy.Mode == "listener" }
@@ -27,10 +28,13 @@ func validatePolicy(n WorkflowNode, incomplete bool) error {
 	if n.Loop != nil || (!n.listener() && p.Mode != "condition" && p.Mode != "step" && !p.isSwitch()) {
 		return fmt.Errorf("识别策略类型无效")
 	}
-	for _, v := range []int{p.Attempts, p.Interval, p.Timeout, p.MaxHits, p.Cooldown} {
+	for _, v := range []int{p.Attempts, p.BackoffMax, p.Interval, p.Timeout, p.MaxHits, p.Cooldown} {
 		if v < 0 || v > 86400000 {
 			return fmt.Errorf("识别策略参数超出范围")
 		}
+	}
+	if p.BackoffMax > 0 && (p.Interval <= 0 || p.BackoffMax < p.Interval) {
+		return fmt.Errorf("启用退避时识别间隔须大于零且不超过退避上限")
 	}
 	if n.listener() && (p.Miss != "skip" || n.ReturnTo != "" || n.Inverse || n.ROIReference != "" || n.Recognition == "DirectHit" || n.Recognition == "Custom" || (!incomplete && n.Recognition == "OCR" && len(n.Expected) == 0)) {
 		return fmt.Errorf("全局监听需要独立的正向识别条件，未命中时跳过")

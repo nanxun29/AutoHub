@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,9 +24,19 @@ import (
 
 func (s *server) rerunRun(c *gin.Context) {
 	noStore(c)
+	var input struct {
+		Confirmed map[string]string `json:"confirmedVersions"`
+	}
+	if c.Request.ContentLength != 0 && !bind(c, &input) {
+		return
+	}
 	oldID := strings.TrimSpace(c.Param("id"))
 	var prev Run
 	if report(c, s.db.WithContext(c.Request.Context()).First(&prev, "id = ?", oldID).Error) {
+		return
+	}
+	if !terminal(prev.Status) {
+		fail(c, 409, "请等待原任务结束后再重跑")
 		return
 	}
 	if strings.Contains(string(prev.Items), `"draftPackageId"`) {
@@ -52,6 +65,26 @@ func (s *server) rerunRun(c *gin.Context) {
 		if !available(device) {
 			return badRequest("设备离线")
 		}
+		if !installedForRun(device, items) || len(input.Confirmed) > 0 {
+			var installed map[string]string
+			if err := json.Unmarshal(device.Installed, &installed); err != nil {
+				return err
+			}
+			for i, item := range items {
+				if installed[item.PluginID] == "" || input.Confirmed[item.PluginID] != installed[item.PluginID] {
+					return workflowConflict("设备安装版本已变化，请刷新后核对版本")
+				}
+				if item.Version == installed[item.PluginID] {
+					continue
+				}
+				updated, err := deviceItem(tx, device, Task{ID: item.TaskID, Name: item.Name, PluginID: item.PluginID, ActionID: item.ActionID, Configuration: encoded(item.Configuration)})
+				if err != nil {
+					return err
+				}
+				items[i] = updated
+			}
+			run.Items = encoded(items)
+		}
 		var activeCount int64
 		if err := tx.Model(&Run{}).Where("device_id = ? AND status IN ?", prev.DeviceID, []string{"queued", "running", "stopping"}).Count(&activeCount).Error; err != nil {
 			return err
@@ -59,7 +92,7 @@ func (s *server) rerunRun(c *gin.Context) {
 		if activeCount > 0 {
 			return badRequest("设备已有正在执行的任务")
 		}
-		if err := tx.Create(&run).Error; err != nil {
+		if err := reserveRun(tx, &run); err != nil {
 			return err
 		}
 		return tx.Create(&Command{
@@ -79,46 +112,17 @@ func (s *server) stopAllRuns(c *gin.Context) {
 	noStore(c)
 	force := c.Query("force") == "1" || c.Query("force") == "true"
 	var activeRuns []Run
-	if err := s.db.WithContext(c.Request.Context()).Where("status IN ?", []string{"queued", "running", "stopping"}).Find(&activeRuns).Error; err != nil {
+	if err := s.db.WithContext(c.Request.Context()).Where("status IN ?", []string{"waiting", "queued", "running", "stopping"}).Order("CASE WHEN status='waiting' THEN 0 ELSE 1 END").Find(&activeRuns).Error; err != nil {
 		internal(c, err)
 		return
 	}
-	stopped := 0
-	now := time.Now()
+	failed := []string{}
 	for _, run := range activeRuns {
-		err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-			if force {
-				if err := tx.Model(&Run{}).Where("id = ?", run.ID).Updates(map[string]any{"status": "stopped", "updated_at": now}).Error; err != nil {
-					return err
-				}
-				var lastSeq int
-				_ = tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&lastSeq).Error
-				return tx.Create(&RunEvent{
-					DeviceID:    run.DeviceID,
-					RunID:       run.ID,
-					Sequence:    lastSeq + 1,
-					Status:      "stopped",
-					CurrentItem: run.CurrentItem,
-					Progress:    run.Progress,
-					Message:     "管理员批量强制停止任务",
-					CreatedAt:   now,
-				}).Error
-			}
-			if err := tx.Model(&Run{}).Where("id = ?", run.ID).Updates(map[string]any{"status": "stopping", "updated_at": now}).Error; err != nil {
-				return err
-			}
-			return tx.Create(&Command{
-				ID:       randomID(),
-				DeviceID: run.DeviceID,
-				Kind:     "stop",
-				Payload:  encoded(gin.H{"runId": run.ID}),
-			}).Error
-		})
-		if err == nil {
-			stopped++
+		if err := s.requestStop(c.Request.Context(), run.ID, force); err != nil {
+			failed = append(failed, run.ID)
 		}
 	}
-	c.JSON(200, gin.H{"stopped": stopped, "total": len(activeRuns)})
+	c.JSON(200, gin.H{"stopped": len(activeRuns) - len(failed), "total": len(activeRuns), "failed": failed})
 }
 
 func (s *server) batchInstallPlugin(c *gin.Context) {
@@ -136,7 +140,7 @@ func (s *server) batchInstallPlugin(c *gin.Context) {
 		return
 	}
 	var version Version
-	if report(c, s.db.WithContext(c.Request.Context()).First(&version, "plugin_id = ? AND version = ?", input.PluginID, input.Version).Error) {
+	if report(c, s.db.WithContext(c.Request.Context()).Select("plugin_id").First(&version, "plugin_id = ? AND version = ?", input.PluginID, input.Version).Error) {
 		return
 	}
 	var devices []Device
@@ -144,37 +148,22 @@ func (s *server) batchInstallPlugin(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	needsWidgetV2 := archiveHasMarker(version.Archive, widgetV2Marker)
-	needsWidget := archiveHasMarker(version.Archive, widgetMarker)
-	needsInteractive := archiveHasMarker(version.Archive, interactiveMarker)
-	queued := 0
-	var skipped []string
+	commands := map[string]string{}
+	skipped := []string{}
 	for _, dev := range devices {
-		if !available(dev) {
-			skipped = append(skipped, dev.Name+":离线")
+		id := randomID()
+		if err := s.queueInstall(c, dev.ID, id, installInput{ID: input.PluginID, Version: input.Version}); err != nil {
+			reason := "下发失败"
+			switch err.(type) {
+			case workflowConflict, badRequest:
+				reason = err.Error()
+			}
+			skipped = append(skipped, dev.Name+" · "+reason)
 			continue
 		}
-		if (needsWidgetV2 && !s.widgets.advanced(dev.ID)) || (needsWidget && !s.widgets.supports(dev.ID)) {
-			skipped = append(skipped, dev.Name+":客户端版本不支持控件识别")
-			continue
-		}
-		if needsInteractive && !s.interactive.supports(dev.ID) {
-			skipped = append(skipped, dev.Name+":客户端版本不支持人工处理")
-			continue
-		}
-		err := s.db.WithContext(c.Request.Context()).Create(&Command{
-			ID:       randomID(),
-			DeviceID: dev.ID,
-			Kind:     "install",
-			Payload:  encoded(gin.H{"pluginId": version.PluginID, "version": version.Version, "signature": version.Signature}),
-		}).Error
-		if err != nil {
-			skipped = append(skipped, dev.Name+":下发失败")
-			continue
-		}
-		queued++
+		commands[dev.ID] = id
 	}
-	c.JSON(200, gin.H{"queued": queued, "skipped": skipped})
+	c.JSON(200, gin.H{"queued": len(commands), "skipped": skipped, "commandIds": commands})
 }
 
 func (s *server) downloadPluginVersion(c *gin.Context) {
@@ -209,13 +198,15 @@ func (s *server) exportConfigBackup(c *gin.Context) {
 		return
 	}
 	type backupAI struct {
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		BaseURL   string `json:"baseUrl"`
-		APIKey    string `json:"apiKey,omitempty"`
-		Model     string `json:"model"`
-		Vision    bool   `json:"vision"`
-		IsDefault bool   `json:"isDefault"`
+		MaxTokens     int    `json:"maxTokens"`
+		ContextWindow int    `json:"contextWindow"`
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		BaseURL       string `json:"baseUrl"`
+		APIKey        string `json:"apiKey,omitempty"`
+		Model         string `json:"model"`
+		Vision        bool   `json:"vision"`
+		IsDefault     bool   `json:"isDefault"`
 	}
 	type backupReceiver struct {
 		ID        string `json:"id"`
@@ -231,7 +222,7 @@ func (s *server) exportConfigBackup(c *gin.Context) {
 		if includeSecrets {
 			key = a.APIKey
 		}
-		aiOut = append(aiOut, backupAI{ID: a.ID, Name: a.Name, BaseURL: a.BaseURL, APIKey: key, Model: a.Model, Vision: a.Vision, IsDefault: a.IsDefault})
+		aiOut = append(aiOut, backupAI{MaxTokens: a.MaxTokens, ContextWindow: a.ContextWindow, ID: a.ID, Name: a.Name, BaseURL: a.BaseURL, APIKey: key, Model: a.Model, Vision: a.Vision, IsDefault: a.IsDefault})
 	}
 	recOut := make([]backupReceiver, 0, len(receivers))
 	for _, r := range receivers {
@@ -264,13 +255,15 @@ func (s *server) importConfigBackup(c *gin.Context) {
 			Secret    string `json:"secret"`
 		} `json:"receivers"`
 		AIConfigs []struct {
-			ID        string `json:"id"`
-			Name      string `json:"name"`
-			BaseURL   string `json:"baseUrl"`
-			APIKey    string `json:"apiKey"`
-			Model     string `json:"model"`
-			Vision    bool   `json:"vision"`
-			IsDefault bool   `json:"isDefault"`
+			MaxTokens     *int   `json:"maxTokens"`
+			ContextWindow *int   `json:"contextWindow"`
+			ID            string `json:"id"`
+			Name          string `json:"name"`
+			BaseURL       string `json:"baseUrl"`
+			APIKey        string `json:"apiKey"`
+			Model         string `json:"model"`
+			Vision        bool   `json:"vision"`
+			IsDefault     bool   `json:"isDefault"`
 		} `json:"aiConfigs"`
 		Schedules []Schedule `json:"schedules"`
 	}
@@ -278,6 +271,7 @@ func (s *server) importConfigBackup(c *gin.Context) {
 		fail(c, 400, "备份 JSON 格式无效")
 		return
 	}
+	skipped := []string{}
 	importedReceivers := 0
 	importedAI := 0
 	importedSchedules := 0
@@ -287,6 +281,7 @@ func (s *server) importConfigBackup(c *gin.Context) {
 			name := strings.TrimSpace(r.Name)
 			transport := strings.TrimSpace(r.Transport)
 			if name == "" || (transport != "webhook" && transport != "websocket" && transport != "clawbot") {
+				skipped = append(skipped, "通知渠道名称或协议无效")
 				continue
 			}
 			id := strings.TrimSpace(r.ID)
@@ -314,6 +309,7 @@ func (s *server) importConfigBackup(c *gin.Context) {
 		}
 		for _, a := range input.AIConfigs {
 			if strings.TrimSpace(a.Name) == "" || !validAIBaseURL(a.BaseURL) || strings.TrimSpace(a.Model) == "" {
+				skipped = append(skipped, "模型名称或服务地址无效")
 				continue
 			}
 			id := strings.TrimSpace(a.ID)
@@ -326,7 +322,16 @@ func (s *server) importConfigBackup(c *gin.Context) {
 			if key == "" && found {
 				key = existing.APIKey
 			}
-			rec := AIConfig{
+			if a.MaxTokens != nil {
+				existing.MaxTokens = *a.MaxTokens
+			}
+			if a.ContextWindow != nil {
+				existing.ContextWindow = *a.ContextWindow
+			}
+			if (existing.MaxTokens != 0 && (existing.MaxTokens < 256 || existing.MaxTokens > 262144)) || (existing.ContextWindow != 0 && (existing.ContextWindow < 4096 || existing.ContextWindow > 4000000)) {
+				return badRequest("模型上下文或输出上限无效")
+			}
+			rec := AIConfig{MaxTokens: existing.MaxTokens, ContextWindow: existing.ContextWindow,
 				ID:        id,
 				Name:      strings.TrimSpace(a.Name),
 				BaseURL:   strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"),
@@ -343,6 +348,7 @@ func (s *server) importConfigBackup(c *gin.Context) {
 		}
 		for _, sc := range input.Schedules {
 			if strings.TrimSpace(sc.Name) == "" || sc.PluginID == "" || sc.ActionID == "" || !scheduleTimePattern.MatchString(sc.TimeOfDay) {
+				skipped = append(skipped, "定时计划信息不完整")
 				continue
 			}
 			if sc.ID == "" {
@@ -352,10 +358,18 @@ func (s *server) importConfigBackup(c *gin.Context) {
 				sc.Vars = JSON("{}")
 			}
 			var weekdays []int
-			_ = json.Unmarshal(sc.Weekdays, &weekdays)
+			loc, zoneErr := scheduleLocation(sc.TimeZone)
+			invalid := sc.validate() != nil || zoneErr != nil || json.Unmarshal(sc.Weekdays, &weekdays) != nil || len(weekdays) == 0 || sc.Count < 1 || sc.Count > 5 || sc.JitterMinutes < 0 || sc.JitterMinutes > 60 || sc.RetryLimit < 0 || sc.RetryLimit > 2
+			for _, day := range weekdays {
+				invalid = invalid || day < 0 || day > 6
+			}
+			if invalid {
+				skipped = append(skipped, sc.Name+" 的时区、星期、执行次数或重试设置无效")
+				continue
+			}
 			sc.NextRunAt = nil
 			if sc.Enabled {
-				sc.NextRunAt = computeNextScheduleRun(sc.TimeOfDay, weekdays, sc.JitterMinutes, now)
+				sc.NextRunAt = computeNextScheduleRun(sc.TimeOfDay, weekdays, sc.JitterMinutes, now.In(loc))
 			}
 			sc.UpdatedAt = now
 			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&sc).Error; err != nil {
@@ -363,12 +377,23 @@ func (s *server) importConfigBackup(c *gin.Context) {
 			}
 			importedSchedules++
 		}
+		if importedSchedules > 0 {
+			var deps []Schedule
+			if err := tx.Where("depends_on<>''").Find(&deps).Error; err != nil {
+				return err
+			}
+			for _, d := range deps {
+				if err := d.checkDependency(tx); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if report(c, err) {
 		return
 	}
-	c.JSON(200, gin.H{"importedReceivers": importedReceivers, "importedAiConfigs": importedAI, "importedSchedules": importedSchedules})
+	c.JSON(200, gin.H{"skipped": skipped, "importedReceivers": importedReceivers, "importedAiConfigs": importedAI, "importedSchedules": importedSchedules})
 }
 
 func (s *server) selfUpdateDevice(c *gin.Context) {
@@ -385,16 +410,30 @@ func (s *server) selfUpdateDevice(c *gin.Context) {
 		fail(c, 400, "请填写有效的 http/https APK 下载地址")
 		return
 	}
+	commandID := randomID()
 	err = s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var device Device
-		if err := tx.First(&device, "id = ? AND revoked = false", deviceID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&device, "id = ? AND revoked = false", deviceID).Error; err != nil {
 			return err
 		}
 		if !available(device) {
 			return badRequest("设备离线")
 		}
+		var count int64
+		if err := tx.Model(&Run{}).Where("device_id=? AND status IN ?", device.ID, busyStatuses).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return workflowConflict("设备有未结束的任务，请等待任务结束后升级")
+		}
+		if err := tx.Model(&Command{}).Where("device_id=? AND kind='selfUpdate' AND acknowledged_at IS NULL", device.ID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return workflowConflict("已存在等待确认的升级命令")
+		}
 		return tx.Create(&Command{
-			ID:       randomID(),
+			ID:       commandID,
 			DeviceID: device.ID,
 			Kind:     "selfUpdate",
 			Payload:  encoded(gin.H{"url": strings.TrimSpace(input.URL)}),
@@ -403,7 +442,36 @@ func (s *server) selfUpdateDevice(c *gin.Context) {
 	if report(c, err) {
 		return
 	}
-	c.JSON(200, gin.H{"status": "queued"})
+	c.JSON(200, gin.H{"status": "queued", "commandId": commandID})
+}
+
+func (s *server) updateStatus(c *gin.Context) {
+	noStore(c)
+	var d Device
+	db := s.db.WithContext(c.Request.Context())
+	if report(c, db.First(&d, "id=? AND revoked=false", c.Param("device")).Error) {
+		return
+	}
+	var cmd Command
+	if report(c, db.Select("id,created_at,acknowledged_at,result,result_message").Where("device_id=? AND kind='selfUpdate'", d.ID).Order("created_at DESC").Limit(1).Find(&cmd).Error) {
+		return
+	}
+	state := "idle"
+	if cmd.ID != "" {
+		state = "queued"
+		if cmd.Result == "failed" {
+			state = "failed"
+		} else if cmd.AcknowledgedAt != nil {
+			state = "accepted"
+			if d.ConnectedAt != nil && d.ConnectedAt.After(*cmd.AcknowledgedAt) {
+				state = "reconnected"
+			}
+		}
+		if (state == "queued" || state == "accepted") && time.Since(cmd.CreatedAt) > 5*time.Minute {
+			state = "unconfirmed"
+		}
+	}
+	c.JSON(200, gin.H{"version": d.ClientVersion, "state": state, "detail": cmd.ResultMessage, "commandId": cmd.ID})
 }
 
 var proxyHTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -491,31 +559,65 @@ func (s *server) timeoutStaleRuns() {
 	}
 	now := time.Now()
 	for _, run := range stale {
+		changed := false
 		err := s.db.Transaction(func(tx *gorm.DB) error {
-			res := tx.Model(&Run{}).Where("id = ? AND status IN ?", run.ID, []string{"queued", "running", "stopping"}).
-				Updates(map[string]any{"status": "failed", "updated_at": now})
+			res := tx.Model(&Run{}).Where("id = ? AND updated_at < ? AND status IN ?", run.ID, cutoff, []string{"queued", "running", "stopping"}).
+				Updates(map[string]any{"status": "unconfirmed", "updated_at": now})
 			if res.Error != nil || res.RowsAffected == 0 {
 				return res.Error
 			}
+			changed = true
 			var lastSeq int
-			_ = tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&lastSeq).Error
-			return tx.Create(&RunEvent{
+			if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&lastSeq).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error; err != nil {
+				return err
+			}
+			return tx.Create(&RunEvent{ServerEvent: true,
 				DeviceID:    run.DeviceID,
 				RunID:       run.ID,
 				Sequence:    lastSeq + 1,
-				Status:      "failed",
+				Status:      "unconfirmed",
 				CurrentItem: run.CurrentItem,
 				Progress:    run.Progress,
-				Message:     "设备长时间未回报执行状态，服务端已自动超时终止",
+				Message:     "设备响应超时，已发送停止请求，设备状态待核实",
 				CreatedAt:   now,
 			}).Error
 		})
-		if err == nil {
-			run.Status = "failed"
+		if err == nil && changed {
+			s.interactive.cancelRun(run.ID, true)
+			run.Status = "unconfirmed"
 			log.Printf("auto-timed out stale run %s on device %s", run.ID, run.DeviceID)
-			go s.notifyRunOutcome(run, "设备长时间未回报执行状态，服务端已自动超时终止")
+			go s.notifyRunOutcome(run, "设备响应超时，已发送停止请求，设备状态待核实")
 		}
 	}
+}
+
+func installedForRun(device Device, items []Item) bool {
+	var installed map[string]string
+	if json.Unmarshal(device.Installed, &installed) != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.Version == "" || installed[item.PluginID] != item.Version {
+			return false
+		}
+	}
+	return len(items) > 0
+}
+
+func sameScheduleInputs(sched Schedule, prev Run, items []Item) bool {
+	var vars map[string]string
+	var devices []string
+	if len(items) != 1 || json.Unmarshal(sched.DeviceIDs, &devices) != nil || !slices.Contains(devices, prev.DeviceID) {
+		return false
+	}
+	if len(sched.Vars) > 0 && json.Unmarshal(sched.Vars, &vars) != nil {
+		return false
+	}
+	item := items[0]
+	return sched.PluginID == item.PluginID && sched.ActionID == item.ActionID && sched.Count == item.Configuration.Count && maps.Equal(item.Configuration.Vars, vars)
 }
 
 func (s *server) retryFailedScheduledRuns() {
@@ -529,6 +631,9 @@ func (s *server) retryFailedScheduledRuns() {
 	for _, prev := range failed {
 		var sched Schedule
 		if err := s.db.First(&sched, "id = ? AND enabled = true", prev.ScheduleID).Error; err != nil {
+			continue
+		}
+		if reason, err := sched.blocked(s.db, prev.DeviceID, now); err != nil || reason != "" {
 			continue
 		}
 		if prev.RetryAttempt >= sched.RetryLimit {
@@ -561,6 +666,9 @@ func (s *server) retryFailedScheduledRuns() {
 			if !available(dev) {
 				return badRequest("设备离线")
 			}
+			if !installedForRun(dev, items) || !sameScheduleInputs(sched, prev, items) {
+				return workflowConflict("版本或计划参数已变化，已暂停重试，请核对后手动执行")
+			}
 			var busy int64
 			if err := tx.Model(&Run{}).Where("device_id = ? AND status IN ?", prev.DeviceID, []string{"queued", "running", "stopping"}).Count(&busy).Error; err != nil {
 				return err
@@ -568,7 +676,7 @@ func (s *server) retryFailedScheduledRuns() {
 			if busy > 0 {
 				return badRequest("设备忙")
 			}
-			if err := tx.Create(&retryRun).Error; err != nil {
+			if err := reserveRun(tx, &retryRun); err != nil {
 				return err
 			}
 			return tx.Create(&Command{
@@ -578,6 +686,10 @@ func (s *server) retryFailedScheduledRuns() {
 				Payload:  encoded(gin.H{"id": retryRun.ID, "items": items}),
 			}).Error
 		})
+		var changed workflowConflict
+		if errors.As(err, &changed) {
+			s.db.Model(&Schedule{}).Where("id=? AND last_error<>?", sched.ID, changed.Error()).Updates(map[string]any{"last_status": "skipped", "last_error": changed.Error()})
+		}
 		if err == nil {
 			log.Printf("scheduled retry #%d started for schedule %s on device %s (run %s)", retryRun.RetryAttempt, sched.ID, prev.DeviceID, retryRun.ID)
 		}

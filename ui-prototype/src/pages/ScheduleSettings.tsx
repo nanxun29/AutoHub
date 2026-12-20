@@ -3,7 +3,36 @@ import { useEffect, useState } from 'react';
 import { api, displayTime, json, type Device, type Workspace as WorkspaceData } from '../api';
 import type { Receiver } from './NotificationSettings';
 
-type Schedule = {
+type CalendarEntry = { id:string; name:string; deviceId:string; start:string; end:string; conflict:boolean; maintenance:boolean };
+type SchedulePolicy = {
+  minBattery?: number;
+  chargingOnly?: boolean;
+  conflictPolicy?: 'queue' | 'skip';
+  priority?: number;
+  catchUpMinutes?: number;
+  maintenanceStart?: string;
+  maintenanceEnd?: string;
+  failureLimit?: number;
+  dependsOn?: string;
+  groupName?: string;
+};
+
+function policyFields(value: SchedulePolicy) {
+  return {
+    minBattery: value.minBattery ?? 0,
+    chargingOnly: value.chargingOnly || false,
+    conflictPolicy: value.conflictPolicy || 'skip',
+    priority: value.priority ?? 0,
+    catchUpMinutes: value.catchUpMinutes ?? 0,
+    maintenanceStart: value.maintenanceStart || '',
+    maintenanceEnd: value.maintenanceEnd || '',
+    failureLimit: value.failureLimit ?? 0,
+    dependsOn: value.dependsOn || '',
+    groupName: value.groupName?.trim() || '',
+  } as const;
+}
+
+type Schedule = SchedulePolicy & {
   id: string;
   name: string;
   enabled: boolean;
@@ -13,6 +42,7 @@ type Schedule = {
   taskName: string;
   count: number;
   timeOfDay: string;
+  timeZone?: string;
   weekdays: number[];
   jitterMinutes: number;
   retryLimit: number;
@@ -25,13 +55,14 @@ type Schedule = {
   lastError: string;
 };
 
-type ScheduleForm = {
+type ScheduleForm = SchedulePolicy & {
   name: string;
   enabled: boolean;
   deviceIds: string[];
   pluginAction: string;
   count: number;
   timeOfDay: string;
+  timeZone?: string;
   weekdays: number[];
   jitterMinutes: number;
   retryLimit: number;
@@ -68,7 +99,12 @@ const weekdayOptions = [
 ];
 
 export default function ScheduleSettings({ devices, versions }: { devices: Device[]; versions: WorkspaceData['versions'] }) {
+  const zones = (Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') || ['Asia/Shanghai'];
+  const [calendar, setCalendar] = useState<CalendarEntry[]>();
+  const [conflictsOnly, filterConflicts] = useState(false);
+  const [group, setGroup] = useState<string>();
   const [rows, setRows] = useState<Schedule[]>([]);
+  const [receiverError, setReceiverError] = useState(false);
   const [receivers, setReceivers] = useState<Receiver[]>([]);
   const [editing, setEditing] = useState<Schedule | 'new'>();
   const [error, setError] = useState('');
@@ -88,14 +124,29 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
     })),
   );
 
+  const groups = Array.from(new Set(rows.map(row=>row.groupName).filter((v):v is string => !!v)));
+  const members = rows.filter(row => group && row.groupName === group);
+  async function changeGroup(enabled:boolean) {
+    try {
+      await api('/schedules/group', json('POST', {name:group, enabled, ids:members.map(row=>row.id)}));
+      await refresh();
+    } catch (e) { setError((e as Error).message); }
+  }
+  async function showCalendar() {
+    try {
+      setCalendar(await api<CalendarEntry[]>('/schedules/calendar' + (group ? '?group='+encodeURIComponent(group) : '')));
+      filterConflicts(false);
+    } catch (e) { setError((e as Error).message); }
+  }
   async function refresh() {
     try {
       const [s, r] = await Promise.all([
         api<Schedule[]>('/schedules'),
-        api<Receiver[]>('/notifications').catch(() => [] as Receiver[]),
+        api<Receiver[]>('/notifications').catch(() => null),
       ]);
       setRows(s);
-      setReceivers(r);
+      setReceiverError(r === null);
+      if (r) setReceivers(r);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -113,9 +164,11 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
     form.resetFields();
     if (item === 'new') {
       form.setFieldsValue({
+        ...policyFields({ conflictPolicy:'queue', catchUpMinutes:30 }),
         enabled: true,
         count: 1,
         timeOfDay: '08:00',
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
         weekdays: [0, 1, 2, 3, 4, 5, 6],
         jitterMinutes: 5,
         retryLimit: 1,
@@ -123,12 +176,14 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
       });
     } else {
       form.setFieldsValue({
+        ...policyFields(item),
         name: item.name,
         enabled: item.enabled,
         deviceIds: item.deviceIds,
         pluginAction: `${item.pluginId}:${item.actionId}`,
         count: item.count,
         timeOfDay: item.timeOfDay,
+        timeZone: item.timeZone || '',
         weekdays: item.weekdays,
         jitterMinutes: item.jitterMinutes,
         retryLimit: item.retryLimit,
@@ -146,6 +201,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
       const [pluginId, actionId] = values.pluginAction.split(':');
       const matched = taskOptions.find((t) => t.value === values.pluginAction);
       const body = {
+        ...policyFields(values),
         name: values.name,
         enabled: values.enabled,
         deviceIds: values.deviceIds,
@@ -154,6 +210,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         taskName: matched?.taskName ?? values.name,
         count: values.count,
         timeOfDay: values.timeOfDay,
+        timeZone: values.timeZone || '',
         weekdays: values.weekdays,
         jitterMinutes: values.jitterMinutes,
         retryLimit: values.retryLimit,
@@ -174,22 +231,38 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
 
   return (
     <Flex vertical gap="middle">
-      <Alert
-        type="info"
-        showIcon
-        title="服务端统一管理所有云手机的定时计划"
-        description="支持多设备同时调度、随机抖动防风控，以及任务完成/失败后自动推送到微信 ClawBot 或 Webhook（失败时附带现场截图）。历史记录自动保留最近 30 天 / 500 条。"
-      />
+      {receiverError && <Alert type="warning" title="通知渠道加载失败，将自动重试" action={<Button onClick={() => void refresh()}>重试</Button>} />}
       {error && !editing && <Alert closable type="error" title={error} onClose={() => setError('')} />}
       {notice && <Alert closable type="success" title={notice} onClose={() => setNotice('')} />}
-      <div><Button type="primary" onClick={() => open('new')}>新增定时计划</Button></div>
+      <Flex gap={8} wrap>
+        <Button type="primary" onClick={() => open('new')}>新增定时计划</Button>
+        <Select allowClear placeholder="全部分组" style={{minWidth:150}} value={group} onChange={setGroup} options={groups.map(value=>({value,label:value}))} />
+        <Button onClick={showCalendar}>调度日历</Button>
+        {!!members.length && [true,false].map(enabled => <Popconfirm key={String(enabled)} title={(enabled?'启用':'停用')+'分组中的 '+members.length+' 条计划？'} onConfirm={()=>changeGroup(enabled)}>
+          <Button>{enabled?'启用分组':'停用分组'}</Button>
+        </Popconfirm>)}
+      </Flex>
+      <Modal width={880} title="未来 14 天的调度日历" open={!!calendar} footer={null} onCancel={()=>setCalendar(undefined)}>
+        <Flex vertical gap={12}>
+          <Typography.Text type="secondary">按本地时间显示计划触发窗口，含随机延迟。同台设备的窗口重叠标为冲突。实际运行时长可能产生其他冲突。</Typography.Text>
+          <Checkbox checked={conflictsOnly} onChange={e=>filterConflicts(e.target.checked)}>仅显示冲突或维护时段</Checkbox>
+          <Table<CalendarEntry> size="small" scroll={{x:650}} rowKey={r=>r.id+r.deviceId+r.start}
+            dataSource={calendar?.filter(r=>!conflictsOnly||r.conflict||r.maintenance)} columns={[
+              {title:'开始',render:(_,r)=>displayTime(r.start)},
+              {title:'最晚触发',render:(_,r)=>displayTime(r.end)},
+              {title:'计划',dataIndex:'name'},
+              {title:'设备',render:(_,r)=>devices.find(d=>d.id===r.deviceId)?.name||'设备已移除'},
+              {title:'提示',render:(_,r)=><>{r.conflict&&<Tag color="orange">冲突</Tag>}{r.maintenance&&<Tag>维护</Tag>}</>},
+            ]} />
+        </Flex>
+      </Modal>
       <Table<Schedule>
         rowKey="id"
         pagination={false}
-        dataSource={rows}
+        dataSource={group ? members : rows}
         scroll={{ x: 760 }}
         columns={[
-          { title: '名称', dataIndex: 'name' },
+          { title: '计划', dataIndex: 'name', render: (name, row) => <Flex vertical><strong>{name}</strong><Typography.Text type="secondary">{row.groupName || '未分组'} · 优先级 {row.priority || 0} · 忙时{row.conflictPolicy === 'queue' ? '排队' : '跳过'}</Typography.Text></Flex> },
           {
             title: '设备',
             render: (_, r) => (
@@ -200,8 +273,8 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
               </Space>
             ),
           },
-          { title: '时间', render: (_, r) => `${r.timeOfDay}${r.jitterMinutes ? ` (+0~${r.jitterMinutes}分)` : ''}` },
-          { title: '下次执行', render: (_, r) => (r.enabled && r.nextRunAt ? displayTime(r.nextRunAt) : '已停用') },
+          { title: '时间', render: (_, r) => `${r.timeOfDay} ${r.timeZone || '服务器本地时间'}${r.jitterMinutes ? ` (+0~${r.jitterMinutes}分)` : ''}` },
+          { title: '下次执行（本地时间）', render: (_, r) => (r.enabled && r.nextRunAt ? displayTime(r.nextRunAt) : '已停用') },
           {
             title: '最近状态',
             render: (_, r) => {
@@ -225,7 +298,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
                   setError(''); setNotice('');
                   try {
                     const res = await api<{ started: number; skipped?: string[] }>(`/schedules/${r.id}/run`, { method: 'POST' });
-                    setNotice(`「${r.name}」已触发 ${res.started} 台设备${res.skipped?.length ? `，跳过：${res.skipped.join('；')}` : ''}`);
+                    setNotice(`「${r.name}」已提交 ${res.started} 台设备${res.skipped?.length ? `，跳过：${res.skipped.join('；')}` : ''}`);
                     await refresh();
                   } catch (e) { setError((e as Error).message); }
                 }}>立即执行</Button>
@@ -258,12 +331,39 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
             <Select placeholder="选择已发布的插件任务" options={taskOptions} />
           </Form.Item>
           <Space wrap style={{ width: '100%' }}>
+            <Form.Item name="timeZone" label="计划时区">
+              <Select style={{ width: 192 }} showSearch={{ optionFilterProp: 'label' }} options={[{ value: '', label: '服务器本地时间' }, ...Array.from(new Set(['UTC', Intl.DateTimeFormat().resolvedOptions().timeZone, ...zones])).map(value => ({ value, label: value }))]} />
+            </Form.Item>
             <Form.Item name="timeOfDay" label="触发时间 (HH:MM)" rules={[{ required: true, pattern: /^([01]\d|2[0-3]):[0-5]\d$/, message: '格式如 08:30' }]}>
               <Input style={{ width: 120 }} placeholder="08:00" />
             </Form.Item>
             <Form.Item name="jitterMinutes" label="随机抖动（分钟）"><InputNumber min={0} max={60} precision={0} style={{ width: 110 }} /></Form.Item>
             <Form.Item name="count" label="执行次数"><InputNumber min={1} max={5} precision={0} style={{ width: 90 }} /></Form.Item>
             <Form.Item name="retryLimit" label="失败重试"><InputNumber min={0} max={2} precision={0} style={{ width: 90 }} /></Form.Item>
+          </Space>
+          <Space wrap align="start">
+            <Form.Item name="groupName" label="计划分组"><Input placeholder="可选" maxLength={40} /></Form.Item>
+            <Form.Item name="conflictPolicy" label="设备忙时"><Select style={{width:118}} options={[{label:'加入队列',value:'queue'},{label:'跳过',value:'skip'}]} /></Form.Item>
+            <Form.Item name="priority" label="优先级（9 最高）"><InputNumber min={0} max={9} precision={0} /></Form.Item>
+            <Form.Item name="catchUpMinutes" label="补偿窗口（分钟）" tooltip="错过执行时间后允许补发的最长期限。0 沿用原有无限制策略。"><InputNumber min={0} max={1440} precision={0} /></Form.Item>
+            <Form.Item name="failureLimit" label="连续失败暂停次数" tooltip="设为 0 关闭。达到上限后暂停此设备的计划，排查后调高阈值或关闭即可恢复。"><InputNumber min={0} max={10} precision={0} /></Form.Item>
+          </Space>
+          <Space wrap>
+            <Form.Item name="minBattery" label="最低电量" tooltip="0 表示不限。启用电量条件后，设备未上报近期状态将跳过本次执行。">
+              <InputNumber min={0} max={100} precision={0} suffix="%" />
+            </Form.Item>
+            <Form.Item name="chargingOnly" valuePropName="checked" label="仅充电时执行"><Switch /></Form.Item>
+          </Space>
+          <Form.Item name="dependsOn" label="前置计划" tooltip="仅当该设备上前置计划最近一次执行成功时才派发。">
+            <Select allowClear placeholder="无前置计划" options={rows.filter(row=>!editing || editing==='new'|| row.id!==editing.id).map(row=>({value:row.id,label:row.name}))} />
+          </Form.Item>
+          <Space wrap align="start">
+            <Form.Item name="maintenanceStart" label="维护开始" dependencies={['maintenanceEnd']} rules={[({getFieldValue})=>({validator(_,v){return !v && getFieldValue('maintenanceEnd') ? Promise.reject(new Error('请填写开始时间')) : Promise.resolve()}})]}>
+              <Input type="time" />
+            </Form.Item>
+            <Form.Item name="maintenanceEnd" label="维护结束" dependencies={['maintenanceStart']} rules={[({getFieldValue})=>({validator(_,v){return getFieldValue('maintenanceStart') && (!v || v===getFieldValue('maintenanceStart')) ? Promise.reject(new Error('请填写不同的结束时间')) : Promise.resolve()}})]}>
+              <Input type="time" />
+            </Form.Item>
           </Space>
           <Form.Item name="weekdays" label="重复星期" rules={[{ required: true }]}>
             <Checkbox.Group options={weekdayOptions} />

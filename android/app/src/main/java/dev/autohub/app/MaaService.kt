@@ -112,6 +112,7 @@ class MaaService : IMaaService.Stub() {
         labelComment: String, progress: IMaaProgress, intervention: IMaaIntervention): String {
         if (!running.compareAndSet(false, true)) { archive.close(); ocr.close(); return "执行引擎正忙" }
         val diagnostics = PipelineDiagnostics { message -> runCatching { progress.report(message) } }
+        val budget = ExecutionBudget { stop() }
         var work: File? = null
         try {
             synchronized(handles) { stopped = false }
@@ -173,6 +174,12 @@ class MaaService : IMaaService.Stub() {
                     android.os.SystemClock.sleep(minOf(left, 50L))
                 }
                 if (synchronized(handles) { stopped }) 0 else 1
+            }
+            val restoreAppAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val pkg = org.json.JSONObject(params.getString(0, "UTF-8")).getString("package")
+                    if (local.restoreApp(pkg) { synchronized(handles) { stopped } }) 1.toByte() else 0.toByte()
+                }.getOrDefault(0.toByte())
             }
             val wakeUpAction = CustomAction { _, _, _, _, _, _, _, _ ->
                 if (local.wakeUp()) 1.toByte() else 0.toByte()
@@ -274,15 +281,14 @@ class MaaService : IMaaService.Stub() {
                     val op = cfg.optString("op", "set").trim().lowercase()
                     val rawVal = cfg.optString("value")
                     val regex = cfg.optString("regex").trim()
-                    val resolved = if (op == "inc") {
+                    if (op == "inc") {
                         variables.increment(name, variables.resolve(rawVal))
                     } else {
                         val interpolated = variables.resolve(rawVal)
                         val finalVal = if (regex.isNotEmpty()) WorkflowVariables.extractText(interpolated, regex) else interpolated
                         variables.set(name, finalVal)
-                        finalVal
                     }
-                    diagnostics.stage("变量「$name」已设置为「${resolved.take(30)}」")
+                    diagnostics.stage("已设置变量「$name」")
                     1.toByte()
                 }.getOrDefault(0.toByte())
             }
@@ -317,7 +323,7 @@ class MaaService : IMaaService.Stub() {
                                         val extracted = WorkflowVariables.extractText(rawText, rule.second)
                                         variables.set(rule.first, extracted)
                                         variables.set("last_text", extracted)
-                                        diagnostics.stage("已提取变量「${rule.first}」= ${extracted.take(30)}")
+                                        diagnostics.stage("已提取变量「${rule.first}」")
                                     }
                                 } finally {
                                     if (box != null) maa.MaaRectDestroy(box)
@@ -381,6 +387,7 @@ class MaaService : IMaaService.Stub() {
                 check(maa.MaaResourceRegisterCustomAction(resource, SET_VAR_ACTION, setVarAction, null).toInt() != 0) {
                     "无法注册内置变量设置动作"
                 }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubRestoreAppV1", restoreAppAction, null).toInt() != 0)
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubWakeUp", wakeUpAction, null).toInt() != 0) {
                     "无法注册内置亮屏动作"
                 }
@@ -409,6 +416,11 @@ class MaaService : IMaaService.Stub() {
                 tasker = checkNotNull(maa.MaaTaskerCreate()) { "无法创建 Maa 执行器" }
                 check(maa.MaaTaskerBindResource(tasker, resource).toInt() != 0 && maa.MaaTaskerBindController(tasker, controller).toInt() != 0) { "无法绑定 Maa 资源或控制器" }
                 check(maa.MaaTaskerAddContextSink(tasker, contextSink, null) > 0L) { "无法订阅 Maa 执行事件" }
+                if (File(root, BUDGET_MARKER).isFile) {
+                    val seconds = org.json.JSONObject(File(root, "plugin.json").readText()).getInt("budgetSeconds")
+                    require(seconds in 1..86400) { "任务总时限无效" }
+                    budget.start(seconds * 1000L)
+                }
                 diagnostics.stage("正在启动 Pipeline")
                 for (startNode in startNodes) {
                     while (true) {
@@ -426,6 +438,7 @@ class MaaService : IMaaService.Stub() {
                     }
                 }
             } finally {
+                budget.close()
                 synchronized(handles) { active = null }
                 tasker?.let(maa::MaaTaskerDestroy)
                 controller?.let(maa::MaaControllerDestroy)
@@ -433,6 +446,7 @@ class MaaService : IMaaService.Stub() {
                 local.close()
                 maa.MaaResourceDestroy(resource)
                 maa.close()
+                java.lang.ref.Reference.reachabilityFence(restoreAppAction)
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(sleepAction)
                 java.lang.ref.Reference.reachabilityFence(contextSink)
@@ -443,9 +457,9 @@ class MaaService : IMaaService.Stub() {
                 java.lang.ref.Reference.reachabilityFence(interactive)
                 java.lang.ref.Reference.reachabilityFence(widget)
             }
-            return ""
+            return if (budget.expired) diagnostics.failure("任务超过总时限，已请求停止") else ""
         } catch (failure: Exception) {
-            return diagnostics.failure(failure.message ?: "Maa 执行失败")
+            return diagnostics.failure(if (budget.expired) "任务超过总时限，已请求停止" else failure.message ?: "Maa 执行失败")
         } catch (failure: LinkageError) {
             return diagnostics.failure(failure.message ?: failure.cause?.message ?: "无法加载 Maa 原生库")
         } finally {

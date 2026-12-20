@@ -145,7 +145,7 @@ func (s *server) startWidgetSnapshot(c *gin.Context) {
 	}
 	var active int64
 	if report(c, s.db.Model(&Run{}).Where("device_id = ? AND status IN ?", device.ID,
-		[]string{"queued", "running", "stopping"}).Count(&active).Error) {
+		busyStatuses).Count(&active).Error) {
 		return
 	}
 	if active > 0 {

@@ -77,7 +77,7 @@ func readWorkflowManifest(source string, previous Manifest, locked bool) (Manife
 	if err != nil {
 		return manifest, err
 	}
-	if err := workflowFields(fields, "id", "name", "version", "description", "tasks"); err != nil {
+	if err := workflowFields(fields, "id", "name", "version", "description", "budgetSeconds", "tasks"); err != nil {
 		return manifest, err
 	}
 	if err := json.Unmarshal([]byte(source), &manifest); err != nil {
@@ -190,7 +190,7 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 				}
 			}
 		}
-		node.Loop, node.ReturnTo = nil, returns[id]
+		node.Loop, node.ReturnTo, node.BreakLoop = nil, returns[id].owner, returns[id].stop
 		if loop, exists := loops[id]; exists {
 			node.Loop = &loop
 		}

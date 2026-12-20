@@ -46,21 +46,26 @@ type Action struct {
 }
 
 type Manifest struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description"`
-	Tasks       []Action `json:"tasks"`
+	BudgetSeconds int      `json:"budgetSeconds,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version"`
+	Description   string   `json:"description"`
+	Tasks         []Action `json:"tasks"`
 }
 
 type Device struct {
-	ID             string    `gorm:"primaryKey" json:"id"`
-	Name           string    `json:"name"`
-	TokenHash      string    `json:"-"`
-	LastSeen       time.Time `json:"lastSeen"`
-	Revoked        bool      `json:"revoked"`
-	Installed      JSON      `json:"installed"`
-	OfflineAlerted bool      `json:"-"`
+	Capabilities   *JSON      `json:"capabilities,omitempty"`
+	Health         *JSON      `json:"health,omitempty"`
+	ID             string     `gorm:"primaryKey" json:"id"`
+	Name           string     `json:"name"`
+	TokenHash      string     `json:"-"`
+	LastSeen       time.Time  `json:"lastSeen"`
+	Revoked        bool       `json:"revoked"`
+	Installed      JSON       `json:"installed"`
+	ClientVersion  string     `json:"clientVersion,omitempty"`
+	ConnectedAt    *time.Time `json:"connectedAt,omitempty"`
+	OfflineAlerted bool       `json:"-"`
 }
 
 type PairingCode struct {
@@ -84,8 +89,9 @@ type Version struct {
 }
 
 type Configuration struct {
-	Count int               `json:"count"`
-	Vars  map[string]string `json:"vars,omitempty"`
+	Rows  []map[string]string `json:"rows,omitempty"`
+	Count int                 `json:"count"`
+	Vars  map[string]string   `json:"vars,omitempty"`
 }
 
 type Task struct {
@@ -109,6 +115,7 @@ type Item struct {
 }
 
 type Run struct {
+	Priority         int       `json:"priority,omitempty"`
 	ID               string    `gorm:"primaryKey" json:"id"`
 	DeviceID         string    `json:"deviceId"`
 	Source           string    `json:"source"`
@@ -126,6 +133,7 @@ type Run struct {
 }
 
 type RunEvent struct {
+	ServerEvent bool      `json:"serverEvent,omitempty"`
 	StreamID    int64     `gorm:"autoIncrement" json:"streamId"`
 	DeviceID    string    `json:"-"`
 	RunID       string    `gorm:"primaryKey" json:"runId"`
@@ -138,6 +146,9 @@ type RunEvent struct {
 }
 
 type Command struct {
+	Result         string     `json:"-"`
+	ResultMessage  string     `json:"-"`
+	SentAt         time.Time  `gorm:"-" json:"sentAt"`
 	ID             string     `gorm:"primaryKey" json:"id"`
 	DeviceID       string     `json:"-"`
 	Kind           string     `json:"kind"`

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -90,7 +91,7 @@ func (s *server) workspace(c *gin.Context) {
 	}{
 		{&devices, s.db.Where("revoked = false").Order("name")}, {&plugins, s.db.Order("updated_at DESC")},
 		{&versions, s.db.Omit("archive").Order("created_at DESC")}, {&tasks, s.db.Where("device_id IN (?)", s.db.Model(&Device{}).Select("id").Where("revoked = false")).Order("position")},
-		{&runs, s.db.Order("created_at DESC").Limit(100)},
+		{&runs, s.db.Where("status IN ? OR id IN (?)", busyStatuses, s.db.Model(&Run{}).Select("id").Order("created_at DESC").Limit(100)).Order("created_at DESC")},
 	} {
 		if report(c, query.db.Find(query.into).Error) {
 			return
@@ -164,21 +165,37 @@ func available(device Device) bool {
 	return !device.Revoked && time.Since(device.LastSeen) < 18*time.Second
 }
 
+type installInput struct {
+	ID      string `json:"pluginId"`
+	Version string `json:"version"`
+}
+
 func (s *server) install(c *gin.Context) {
-	var input struct {
-		ID      string `json:"pluginId"`
-		Version string `json:"version"`
-	}
+	var input installInput
 	if !bind(c, &input) {
 		return
 	}
-	err := s.db.Transaction(func(tx *gorm.DB) error {
+	commandID := randomID()
+	if !report(c, s.queueInstall(c, c.Param("device"), commandID, input)) {
+		c.JSON(202, gin.H{"commandId": commandID})
+	}
+}
+
+func (s *server) queueInstall(c *gin.Context, deviceID, commandID string, input installInput) error {
+	return s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var device Device
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&device, "id = ? AND revoked = false", c.Param("device")).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&device, "id = ? AND revoked = false", deviceID).Error; err != nil {
 			return err
 		}
 		if !available(device) {
 			return badRequest("设备离线")
+		}
+		var busy int64
+		if err := tx.Model(&Run{}).Where("device_id=? AND status IN ?", device.ID, busyStatuses).Count(&busy).Error; err != nil {
+			return err
+		}
+		if busy > 0 {
+			return workflowConflict("请等待设备任务结束后再安装或更新插件")
 		}
 		var owner Plugin
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&owner, "id = ?", input.ID).Error; err != nil {
@@ -190,6 +207,18 @@ func (s *server) install(c *gin.Context) {
 		}
 		if archiveNeedsCoordinates(version.Archive) && !s.screens.supports(device.ID) {
 			return badRequest("该插件使用百分比坐标，请升级 Android AutoHub 并重新连接")
+		}
+		if archiveHasMarker(version.Archive, restoreAppMarker) {
+			peer, ok := s.launchers.Load(device.ID)
+			if !ok || !peer.(*launcherPeer).restoreApp {
+				return badRequest("恢复应用需要新版 Android AutoHub，请升级后重新连接")
+			}
+		}
+		if archiveHasMarker(version.Archive, budgetMarker) && !s.screens.supportsBudget(device.ID) {
+			return badRequest("该插件设置了任务总时限，请升级 Android AutoHub 并重新连接")
+		}
+		if archiveHasMarker(version.Archive, nestedLoopMarker) && !s.screens.supportsNested(device.ID) {
+			return badRequest("该插件使用嵌套循环，请升级 Android AutoHub 并重新连接")
 		}
 		if archiveHasMarker(version.Archive, loopScreenMarker) && !s.screens.supportsLoopScreen(device.ID) {
 			return badRequest("该插件使用循环画面判定，请升级 Android AutoHub 并重新连接")
@@ -221,11 +250,9 @@ func (s *server) install(c *gin.Context) {
 		if archiveHasMarker(version.Archive, widgetMarker) && !s.widgets.supports(device.ID) {
 			return badRequest(widgetUpgradeMessage)
 		}
-		return tx.Create(&Command{ID: randomID(), DeviceID: device.ID, Kind: "install", Payload: encoded(input)}).Error
+		return tx.Create(&Command{ID: commandID, DeviceID: device.ID, Kind: "install", Payload: encoded(input)}).Error
 	})
-	if !report(c, err) {
-		c.Status(202)
-	}
+
 }
 
 func deviceItem(tx *gorm.DB, device Device, task Task) (Item, error) {
@@ -247,6 +274,9 @@ func deviceItem(tx *gorm.DB, device Device, task Task) (Item, error) {
 	}
 	var configuration Configuration
 	if err := json.Unmarshal(task.Configuration, &configuration); err != nil {
+		return Item{}, err
+	}
+	if err := validateTaskRows(configuration); err != nil {
 		return Item{}, err
 	}
 	for _, action := range manifest.Tasks {
@@ -317,6 +347,7 @@ func (s *server) startRun(c *gin.Context) {
 	var request struct {
 		DeviceID    string              `json:"deviceId"`
 		TaskIDs     []string            `json:"taskIds"`
+		Enqueue     bool                `json:"enqueue"`
 		Debug       bool                `json:"debug"`
 		Node        string              `json:"node"`
 		Breakpoints map[string][]string `json:"breakpoints"`
@@ -387,14 +418,26 @@ func (s *server) startRun(c *gin.Context) {
 				}
 				checked[key] = true
 			}
-			items = append(items, item)
+			items, err = appendTaskRows(items, item, request.Debug)
+			if err != nil {
+				return err
+			}
+			if len(items) > 50 {
+				return badRequest("展开数据后一次最多运行 50 个任务")
+			}
 		}
 		if request.Node != "" {
 			items[0].Configuration.Count = 1
 		}
 		run.Items = encoded(items)
-		if err := tx.Create(&run).Error; err != nil {
+		if len(run.Items) > 1024*1024 {
+			return badRequest("运行参数展开后超过 1 MiB，请分批执行")
+		}
+		if err := enqueueRun(tx, &run, request.Enqueue && !request.Debug); err != nil {
 			return err
+		}
+		if run.Status == "waiting" {
+			return nil
 		}
 		kind := "run"
 		payload := encoded(run)
@@ -415,14 +458,24 @@ func (s *server) startRun(c *gin.Context) {
 
 func (s *server) stopRun(c *gin.Context) {
 	force := c.Query("force") == "1"
+	err := s.requestStop(c.Request.Context(), c.Param("id"), force)
+	if !report(c, err) {
+		c.Status(202)
+	}
+}
+
+func (s *server) requestStop(ctx context.Context, id string, force bool) error {
 	// Serialize the stop commit with interactive action claims.
 	s.interactive.Lock()
-	err := s.db.Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var run Run
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", c.Param("id")).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", id).Error; err != nil {
 			return err
 		}
-		if run.Status != "queued" && run.Status != "running" && run.Status != "stopping" {
+		if run.Status == "waiting" {
+			return tx.Model(&run).Update("status", "stopped").Error
+		}
+		if !(force && run.Status == "unconfirmed") && run.Status != "queued" && run.Status != "running" && run.Status != "stopping" {
 			return badRequest("任务已结束")
 		}
 		if !force {
@@ -434,23 +487,19 @@ func (s *server) stopRun(c *gin.Context) {
 			}
 			return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
 		}
-		wasStopping := run.Status == "stopping"
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(760319)").Error; err != nil {
-			return err
-		}
 		var last int
 		if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&last).Error; err != nil {
 			return err
 		}
 		now := time.Now()
-		entry := RunEvent{
+		entry := RunEvent{ServerEvent: true,
 			DeviceID:    run.DeviceID,
 			RunID:       run.ID,
 			Sequence:    last + 1,
 			Status:      "stopped",
 			CurrentItem: run.CurrentItem,
 			Progress:    run.Progress,
-			Message:     "已在管理台强制结束",
+			Message:     "管理员手动解除设备占用，已请求停止，设备实际状态需另行核实",
 			CreatedAt:   now,
 		}
 		if err := tx.Create(&entry).Error; err != nil {
@@ -459,18 +508,13 @@ func (s *server) stopRun(c *gin.Context) {
 		if err := tx.Model(&run).Updates(map[string]any{"status": "stopped", "updated_at": now}).Error; err != nil {
 			return err
 		}
-		if !wasStopping {
-			return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
-		}
-		return nil
+		return tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error
 	})
 	if err == nil {
-		s.interactive.cancelRunLocked(c.Param("id"), true)
+		s.interactive.cancelRunLocked(id, true)
 	}
 	s.interactive.Unlock()
-	if !report(c, err) {
-		c.Status(202)
-	}
+	return err
 }
 
 func (s *server) deleteRun(c *gin.Context) {
@@ -480,7 +524,7 @@ func (s *server) deleteRun(c *gin.Context) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "id = ?", id).Error; err != nil {
 			return err
 		}
-		if run.Status == "queued" || run.Status == "running" || run.Status == "stopping" {
+		if !terminal(run.Status) {
 			return workflowConflict("运行中的任务无法删除，请先停止")
 		}
 		if err := tx.Delete(&RunEvent{}, "run_id = ?", id).Error; err != nil {
@@ -494,27 +538,24 @@ func (s *server) deleteRun(c *gin.Context) {
 }
 
 func (s *server) deleteRuns(c *gin.Context) {
-	deviceID := strings.TrimSpace(c.Query("deviceId"))
-	status := strings.TrimSpace(c.Query("status"))
-	if status != "" && status != "done" && status != "failed" && status != "stopped" {
-		fail(c, 400, "只能清理已结束（已完成 / 失败 / 已停止）的执行记录")
+	var input struct{ IDs []string }
+	if !bind(c, &input) {
+		return
+	}
+	if len(input.IDs) == 0 || len(input.IDs) > 500 {
+		fail(c, 400, "请指定 1 至 500 条已结束的执行记录")
 		return
 	}
 	var deleted int64
-	err := s.db.Transaction(func(tx *gorm.DB) error {
-		q := tx.Model(&Run{}).Where("status IN ?", []string{"done", "failed", "stopped"})
-		if deviceID != "" {
-			q = q.Where("device_id = ?", deviceID)
-		}
-		if status != "" {
-			q = q.Where("status = ?", status)
-		}
+	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var ids []string
-		if err := q.Pluck("id", &ids).Error; err != nil {
+		if err := tx.Model(&Run{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id IN ? AND status IN ?", input.IDs, []string{"done", "failed", "stopped"}).
+			Order("id").Pluck("id", &ids).Error; err != nil {
 			return err
 		}
-		if len(ids) == 0 {
-			return nil
+		if len(ids) != len(input.IDs) {
+			return workflowConflict("记录已变化，请刷新后重新确认")
 		}
 		if err := tx.Where("run_id IN ?", ids).Delete(&RunEvent{}).Error; err != nil {
 			return err

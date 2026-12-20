@@ -39,6 +39,7 @@ type WorkflowNode struct {
 	Next         string                      `json:"next,omitempty"`
 	NextBranches []string                    `json:"nextBranches,omitempty"`
 	OnError      string                      `json:"onError,omitempty"`
+	BreakLoop    bool                        `json:"breakLoop,omitempty"`
 	ReturnTo     string                      `json:"returnTo,omitempty"`
 	Loop         *WorkflowLoop               `json:"loop,omitempty"`
 	Lower        []int                       `json:"lower,omitempty"`
@@ -341,6 +342,13 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			fields["custom_action"] = installAction
 		}
 		fields["custom_action_param"] = params
+	case "RestoreApp":
+		if !incomplete && !validAndroidPackage(n.Package) {
+			return invalid("请填写要恢复的 Android 应用包名")
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = restoreAppAction
+		fields["custom_action_param"] = map[string]string{"package": n.Package}
 	case "StartApp", "StopApp":
 		if !incomplete && !validAndroidPackage(n.Package) {
 			return invalid("请填写 Android 应用包名，例如 com.example.app")
@@ -666,6 +674,19 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			Subflows: graph.Subflows,
 		}
 	}
+	for _, node := range expanded.Nodes {
+		if node.Action == "RestoreApp" {
+			if err := write(restoreAppMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	if graph.Manifest.BudgetSeconds > 0 {
+		if err := write(budgetMarker, []byte(`{"version":1}`)); err != nil {
+			return nil, err
+		}
+	}
 	if err := write("plugin.json", encoded(packagedManifest{
 		Manifest:     graph.Manifest,
 		Defaults:     graph.Defaults,
@@ -684,6 +705,14 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	if needsInstall {
 		if err := write(installMarker, []byte(`{"version":2}`)); err != nil {
 			return nil, err
+		}
+	}
+	for _, fields := range pipeline {
+		if fields["custom_recognition"] == nestedRecognition {
+			if err := write(nestedLoopMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
 		}
 	}
 	if err := write("pipeline/workflow.json", encoded(pipeline)); err != nil {

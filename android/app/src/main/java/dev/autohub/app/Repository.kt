@@ -48,6 +48,10 @@ class Repository(private val context: Context) {
     private val incoming = Channel<JSONObject>(64)
     private val runLock = Mutex()
     private val syncLock = Mutex()
+    // Durable source remains Room. Rebuild once on startup and drop only the
+    // acknowledged sequence, never a newer event appended during an upload.
+    private val pendingRuns = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val recordLock = Mutex()
     private val ready = Mutex(locked = true)
     private val stopRequested = AtomicBoolean(false)
     private val connection = Any()
@@ -71,6 +75,9 @@ class Repository(private val context: Context) {
                 paired.value = credentials != null
                 for (saved in store.list("run:")) {
                     val run = JSONObject(saved.value)
+                    val count = run.getJSONArray("events").length()
+                    if (count > run.optInt("synced")) pendingRuns[saved.key] = count
+                    history.value = listOf(run)
                     if (run.optString("status") == "running") record(run.getString("id"), "failed", run.optInt("currentItem"), run.optInt("progress"), "应用进程已重启，执行已中断")
                 }
                 refresh()
@@ -83,6 +90,13 @@ class Repository(private val context: Context) {
             }
         }
         scope.launch {
+            ready.withLock { }
+            while (true) {
+                delay(15 * 60_000L)
+                if (connected.value) runCatching { compactReceipts() }
+            }
+        }
+        scope.launch {
             while (true) {
                 delay(5000)
                 if (connected.value) sync()
@@ -90,9 +104,26 @@ class Repository(private val context: Context) {
         }
     }
 
+    // Retain a local replay window even for commands the server has retired.
+    private suspend fun compactReceipts() {
+        val owner = credentials?.optString("deviceId") ?: return
+        val keys = store.commandKeys(512)
+        if (keys.isEmpty()) return
+        val ids = keys.map { it.removePrefix("command:") }
+        val payload = JSONObject().put("ids", JSONArray(ids))
+        val request = deviceRequest("/commands/retired").post(payload.toString().toRequestBody(JSON_TYPE)).build()
+        val retired = client.newCall(request).execute().use { JSONObject(body(it)).getJSONArray("ids") }
+        if (credentials?.optString("deviceId") != owner) return
+        database.withTransaction {
+            for (index in 0 until retired.length()) {
+                val id = retired.getString(index)
+                if (id in ids) store.remove("command:$id")
+            }
+        }
+    }
+
     private suspend fun refresh() {
         installed.value = store.list("plugin:").map { JSONObject(it.value) }
-        history.value = store.list("run:").asReversed().map { JSONObject(it.value) }
         plans.value = store.list("plan:").map { JSONObject(it.value) }
         taskCounts.value = store.list("count:").associate { it.key.removePrefix("count:") to it.value.toInt() }
     }
@@ -146,17 +177,25 @@ class Repository(private val context: Context) {
             val secret = credentials ?: return
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header("X-AutoHub-Remote-Action", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Version", BuildConfig.VERSION_NAME)
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header("X-AutoHub-Remote-Action", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
                     connected.value = true
                     debugBar.replay()
+                    scope.launch {
+                        while (socket === webSocket) {
+                            runCatching { reportHealth() }
+                            delay(30_000)
+                        }
+                    }
                     scope.launch { inventory(); sync() }
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (socket != webSocket) return
                     val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    message.put("_arrived", android.os.SystemClock.elapsedRealtime())
                     if (message.optString("kind") == "debugControl") {
                         debugBar.command(message)
                     } else if (message.optString("kind") == "preview") {
@@ -341,6 +380,18 @@ class Repository(private val context: Context) {
     }
 
     private fun send(value: JSONObject) { socket?.send(value.toString()) }
+    private fun reportHealth() {
+        val battery = context.getSystemService(android.os.BatteryManager::class.java) ?: return
+        val percentage = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val health = JSONObject()
+            .put("battery", if (percentage in 0..100) percentage else -1)
+            .put("charging", battery.isCharging)
+            .put("freeBytes", context.filesDir.usableSpace)
+            .put("controller", if (maa.root.value) "Root" else "Shizuku")
+            .put("authorization", maa.status.value.name)
+        send(JSONObject().put("kind", "health").put("health", health))
+    }
+
     private fun inventory() {
         val versions = JSONObject()
         installed.value.forEach { versions.put(it.getString("id"), it.getString("version")) }
@@ -353,7 +404,14 @@ class Repository(private val context: Context) {
             reportScreenshot(id)
             return
         }
-        if (store.get("command:$id") == null) {
+        val previous = store.get("command:$id")
+        if (previous != null) {
+            val ack = if (previous.startsWith("{")) JSONObject(previous) else JSONObject().put("kind","ack").put("id",id)
+            send(ack)
+            return
+        }
+        val ack = JSONObject().put("kind","ack").put("id",id).put("result","accepted")
+        run {
             val payload = message.getJSONObject("payload")
             when (message.getString("kind")) {
                 "selfUpdate" -> {
@@ -369,18 +427,22 @@ class Repository(private val context: Context) {
                                 }
                             }
                             check(apkFile.length() > 100_000) { "下载的 APK 文件无效" }
-                            store.put(Record("command:$id", "1"))
-                            send(JSONObject().put("kind", "ack").put("id", id))
+                            val info = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                            check(info != null && info.packageName == context.packageName) { "安装包与当前客户端不匹配" }
+                            ack.put("detail", "安装包已下载，目标版本 " + info.versionName)
+                            store.put(Record("command:$id", ack.toString()))
+                            send(ack)
                             kotlinx.coroutines.delay(300)
                             val tmpApk = "/data/local/tmp/autohub-update.apk"
                             val script = "cp '${apkFile.absolutePath}' '$tmpApk' && chmod 644 '$tmpApk' && rm -f '${apkFile.absolutePath}' && " +
                                 "(pm install -r -d '$tmpApk' || pm install -r '$tmpApk'); " +
                                 "rm -f '$tmpApk'; " +
-                                "am start-foreground-service -n dev.autohub.app/.ConnectionService || am start -n dev.autohub.app/.MainActivity"
+                                "am start-foreground-service -n ${context.packageName}/dev.autohub.app.ConnectionService || am start -n ${context.packageName}/dev.autohub.app.MainActivity"
                             notice.value = "正在执行 Root 静默升级，升级完成后将自动重连"
                             ProcessBuilder("su", "-c", "setsid sh -c \"$script\" </dev/null >/dev/null 2>&1 &").start()
                         }.onFailure {
                             notice.value = "远程升级失败：${it.message ?: it.javaClass.simpleName}"
+                            ack.put("result", "failed").put("detail", "升级失败，请检查下载地址、安装包和 Root 权限")
                         }
                     }
                 }
@@ -389,10 +451,12 @@ class Repository(private val context: Context) {
                     val version = payload.getString("version")
                     val manifest = runCatching { download(plugin, version) }.getOrElse {
                         notice.value = it.message ?: "安装失败"
+                        ack.put("result","failed").put("detail",notice.value.take(350))
                         null
                     }
                     if (manifest != null) {
                         store.put(Record("plugin:$plugin", manifest.toString()))
+                        ack.put("result","success")
                         refresh()
                         inventory()
                     }
@@ -413,13 +477,19 @@ class Repository(private val context: Context) {
                                 refresh()
                             }
                         }
-                    }.onFailure { notice.value = it.message ?: "卸载失败" }
+                    }.onSuccess { ack.put("result","success") }.onFailure {
+                        notice.value = it.message ?: "卸载失败"
+                        ack.put("result","failed").put("detail",notice.value.take(350))
+                    }
                     inventory()
                 }
                 "run", "debugRun" -> {
                     payload.put("debug", message.getString("kind") == "debugRun")
                     val denied = runCatching {
-                        if (OffsetDateTime.parse(message.getString("createdAt")).toInstant().plusSeconds(30).isBefore(Instant.now())) "远程请求已过期" else null
+                        val serverNow = message.optString("sentAt").takeIf { it.isNotBlank() }?.let { OffsetDateTime.parse(it).toInstant() }
+                        val delay = android.os.SystemClock.elapsedRealtime() - message.optLong("_arrived",android.os.SystemClock.elapsedRealtime())
+                        val now = serverNow?.plusMillis(delay.coerceAtLeast(0)) ?: Instant.now()
+                        if (OffsetDateTime.parse(message.getString("createdAt")).toInstant().plusSeconds(30).isBefore(now)) "远程请求已过期" else null
                     }.getOrElse { it.message ?: "远程请求时间格式无效" }
                     start(payload, denied)
                 }
@@ -428,9 +498,9 @@ class Repository(private val context: Context) {
                     if (activeRun == runId) stop() else reportStoppedIfNotRunning(runId)
                 }
             }
-            store.put(Record("command:$id", "1"))
+            store.put(Record("command:$id", ack.toString()))
         }
-        send(JSONObject().put("kind", "ack").put("id", id))
+        send(ack)
     }
 
     private suspend fun reportWidgetSnapshot(source: WebSocket, id: String) {
@@ -696,36 +766,45 @@ class Repository(private val context: Context) {
         }
     }
 
-    private suspend fun record(id: String, status: String, item: Int, progress: Int, message: String) {
-        database.withTransaction {
+    private suspend fun record(id: String, status: String, item: Int, progress: Int, message: String) = recordLock.withLock {
+        val snapshot = database.withTransaction {
             val run = JSONObject(checkNotNull(store.get("run:$id")))
             val events = run.getJSONArray("events")
             events.put(JSONObject().put("sequence", events.length()+1).put("status", status).put("currentItem", item)
                 .put("progress", progress).put("message", message.take(900)).put("time", Instant.now().toString()))
             run.put("status", status).put("currentItem", item).put("progress", progress)
             store.put(Record("run:$id", run.toString()))
+            run
         }
-        refresh()
+        pendingRuns["run:$id"] = snapshot.getJSONArray("events").length()
+        val active = history.value.firstOrNull { it.optString("status") == "running" && it.optString("id") != id }
+        history.value = listOfNotNull(snapshot, active)
         scope.launch { sync() }
+        Unit
     }
 
     private suspend fun sync() = syncLock.withLock {
         if (!connected.value) return@withLock
-        for (entry in store.list("run:")) {
+        for (key in pendingRuns.keys.toList()) {
             while (connected.value) {
-                val run = JSONObject(checkNotNull(store.get(entry.key)))
+                val run = JSONObject(store.get(key) ?: break)
                 if (run.has("owner") && run.optString("owner") != credentials?.optString("deviceId")) break
-                val events = run.getJSONArray("events").objects()
+                val events = run.getJSONArray("events")
                 val sent = run.optInt("synced")
-                if (sent >= events.size) break
-                val upload = JSONObject().put("runId", run.getString("id")).put("items", run.items()).put("events", JSONArray(events.drop(sent).take(30)))
+                if (sent >= events.length()) {
+                    pendingRuns.remove(key, events.length())
+                    break
+                }
+                val chunk = JSONArray()
+                for (i in sent until minOf(sent + 30, events.length())) chunk.put(events.getJSONObject(i))
+                val upload = JSONObject().put("runId", run.getString("id")).put("items", run.items()).put("events", chunk)
                 val request = deviceRequest("/events").post(upload.toString().toRequestBody(JSON_TYPE)).build()
-                val received = runCatching { client.newCall(request).execute().use { JSONObject(body(it)).getInt("sequence") } }.getOrElse { return@withLock }
-                if (received <= sent) return@withLock
+                val received = runCatching { client.newCall(request).execute().use { JSONObject(body(it)).getInt("sequence") } }.getOrNull() ?: break
+                if (received <= sent || received > events.length()) break
                 database.withTransaction {
-                    val current = JSONObject(checkNotNull(store.get(entry.key)))
+                    val current = JSONObject(checkNotNull(store.get(key)))
                     current.put("synced", received)
-                    store.put(Record(entry.key, current.toString()))
+                    store.put(Record(key, current.toString()))
                 }
             }
         }
@@ -759,7 +838,7 @@ class Repository(private val context: Context) {
         val secret = checkNotNull(credentials)
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
-            .header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
+            .header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
     }
 
     private fun body(response: Response): String {

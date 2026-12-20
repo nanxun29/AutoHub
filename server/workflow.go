@@ -79,6 +79,9 @@ func lockWorkflow(tx *gorm.DB, id string, revision int64) (WorkflowDraft, error)
 }
 
 func persistWorkflow(tx *gorm.DB, draft *WorkflowDraft, graph Workflow) error {
+	if err := archiveDraft(tx, *draft, false); err != nil {
+		return err
+	}
 	draft.Graph = encoded(graph)
 	draft.Revision++
 	if draft.Revision == 1 {
@@ -351,6 +354,9 @@ func (s *server) mutateWorkflowImage(c *gin.Context, image *WorkflowImage) {
 	err = s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		draft, err := lockWorkflow(tx, id, revision)
 		if err != nil {
+			return err
+		}
+		if err := archiveDraft(tx, draft, true); err != nil {
 			return err
 		}
 		if image == nil {
