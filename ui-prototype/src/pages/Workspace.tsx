@@ -10,6 +10,7 @@ import {
   Button,
   Card,
   Checkbox,
+  Collapse,
   ConfigProvider,
   Descriptions,
   Drawer,
@@ -512,69 +513,84 @@ function TaskEditor({
       <ProFormText name="name" label="任务名称" placeholder="例如：每日签到" rules={[{ required: true, whitespace: true }]} />
       <ProFormSelect
         name="action"
-        label="已发布的插件任务"
-        extra="保存时自动安装所需版本，设备确认后才会创建任务。"
+        label="插件任务"
         options={options}
         rules={[{ required: true }]}
       />
       <ProFormDigit
         name="count"
-        label="每组参数执行次数"
+        label="执行次数"
         min={1}
         max={5}
         rules={[{ required: true, type: 'integer', min: 1, max: 5 }]}
       />
-      <ProFormTextArea
-        name="rowsText"
-        label={<InlineHelp term="分行执行（可选）" explanation="每行填写一个 JSON 对象，值用双引号包裹。按行依次执行并覆盖同名初始变量，最多 50 行，单步调试限一行。" />}
-        placeholder={'{"city":"杭州"}\n{"city":"上海"}'}
-        rules={[
+      <Collapse
+        size="small"
+        style={{ marginBottom: 16 }}
+        defaultActiveKey={task?.configuration.rows?.length || (task?.configuration.vars && Object.keys(task.configuration.vars).length) ? ['advanced'] : []}
+        items={[
           {
-            validator: async (_: unknown, text?: string) => {
-              parseTaskRows(text);
-            },
+            key: 'advanced',
+            label: '高级参数（分行执行与变量）',
+            forceRender: true,
+            children: (
+              <>
+                <ProFormTextArea
+                  name="rowsText"
+                  label={<InlineHelp term="分行执行" explanation="每行一个 JSON 对象，值用双引号包裹，最多 50 行，调试限一行。" />}
+                  placeholder={'{"city":"杭州"}\n{"city":"上海"}'}
+                  rules={[
+                    {
+                      validator: async (_: unknown, text?: string) => {
+                        parseTaskRows(text);
+                      },
+                    },
+                  ]}
+                />
+                <ProFormTextArea
+                  name="varsText"
+                  label="初始流程变量（每行 key=value）"
+                  placeholder={'account=13800001111\nkeyword=每日签到'}
+                />
+                <ProFormDependency name={['rowsText', 'varsText', 'count']}>
+                  {({ rowsText, varsText, count }) => {
+                    let rows;
+                    try {
+                      rows = parseTaskRows(rowsText) ?? [{}];
+                    } catch {
+                      return null;
+                    }
+                    const base = parseVars(varsText);
+                    const total = rows.length * (count ?? 1);
+                    return (
+                      <details>
+                        <summary>参数预览 · {rows.length} 组，共执行 {total} 次</summary>
+                        <div style={{ maxHeight: 240, overflow: 'auto' }}>
+                          {rows.map((row, i) => (
+                            <div key={i} style={{ marginBlock: 8 }}>
+                              <Typography.Text strong>第 {i + 1} 组</Typography.Text>
+                              {Object.keys({ ...base, ...row }).length === 0 && <Typography.Text type="secondary"> 无变量</Typography.Text>}
+                              {Object.entries({ ...base, ...row }).map(([name, value]) => (
+                                <Flex key={name} align="center" gap={8}>
+                                  <Typography.Text style={{ overflowWrap: 'anywhere' }}>
+                                    {name}
+                                    {Object.hasOwn(row, name) && base && Object.hasOwn(base, name) ? '（覆盖）' : ''}
+                                  </Typography.Text>
+                                  <Input.Password aria-label={`第 ${i + 1} 组 ${name}`} readOnly value={value} style={{ maxWidth: 220 }} />
+                                </Flex>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    );
+                  }}
+                </ProFormDependency>
+              </>
+            ),
           },
         ]}
       />
-      <ProFormTextArea
-        name="varsText"
-        label="初始流程变量（可选，每行 key=value）"
-        placeholder={'account=13800001111\nkeyword=每日签到'}
-      />
-      <ProFormDependency name={['rowsText', 'varsText', 'count']}>
-        {({ rowsText, varsText, count }) => {
-          let rows;
-          try {
-            rows = parseTaskRows(rowsText) ?? [{}];
-          } catch {
-            return null;
-          }
-          const base = parseVars(varsText);
-          const total = rows.length * (count ?? 1);
-          return (
-            <details>
-              <summary>参数预览 · {rows.length} 组，共执行 {total} 次</summary>
-              <div style={{ maxHeight: 240, overflow: 'auto' }}>
-                {rows.map((row, i) => (
-                  <div key={i} style={{ marginBlock: 8 }}>
-                    <Typography.Text strong>第 {i + 1} 组</Typography.Text>
-                    {Object.keys({ ...base, ...row }).length === 0 && <Typography.Text type="secondary"> 无变量</Typography.Text>}
-                    {Object.entries({ ...base, ...row }).map(([name, value]) => (
-                      <Flex key={name} align="center" gap={8}>
-                        <Typography.Text style={{ overflowWrap: 'anywhere' }}>
-                          {name}
-                          {Object.hasOwn(row, name) && base && Object.hasOwn(base, name) ? '（覆盖）' : ''}
-                        </Typography.Text>
-                        <Input.Password aria-label={`第 ${i + 1} 组 ${name}`} readOnly value={value} style={{ maxWidth: 220 }} />
-                      </Flex>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            </details>
-          );
-        }}
-      </ProFormDependency>
     </ProForm>
   );
 }
@@ -994,6 +1010,7 @@ function Manager({
   const { message, modal } = App.useApp();
   const { pathname, search } = useLocation();
   const isNarrow = useIsNarrow();
+  const [siderCollapsed, setSiderCollapsed] = useState(false);
   const [commands, setCommands] = useState(false);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -1615,16 +1632,20 @@ function Manager({
       <Checkbox checked={debug} disabled={runGuard.busy || !deviceTasks.length} onChange={(e) => setDebug(e.target.checked)}>
         单步调试
       </Checkbox>
-      <Button
-        type="primary"
-        icon={ACTION_ICONS.run}
-        loading={runGuard.busy}
-        disabled={!!reason}
-        onClick={() => setRunPreviewOpen(true)}
-      >
-        {debug ? '预览并调试' : inProgress && !held ? '预览并入队' : '预览并执行'}
-        {runnable.length ? `（${runnable.length}）` : ''}
-      </Button>
+      <Tooltip title={reason || undefined}>
+        <span>
+          <Button
+            type="primary"
+            icon={ACTION_ICONS.run}
+            loading={runGuard.busy}
+            disabled={!!reason}
+            onClick={() => setRunPreviewOpen(true)}
+          >
+            {debug ? '预览并调试' : inProgress && !held ? '预览并入队' : '预览并执行'}
+            {runnable.length ? `（${runnable.length}）` : ''}
+          </Button>
+        </span>
+      </Tooltip>
     </Space>
   );
 
@@ -2078,6 +2099,8 @@ function Manager({
           layout="side"
           fixedHeader
           siderWidth={216}
+          collapsed={siderCollapsed}
+          onCollapse={setSiderCollapsed}
           title="AutoHub"
           logo={<BrandLogo size={24} />}
           locale="zh-CN"
@@ -2085,18 +2108,26 @@ function Manager({
           location={{ pathname: page.path }}
           route={{ path: '/', routes: groupedRoutes }}
           menu={{ defaultOpenAll: true }}
-          // Q11: Hover & keyboard focus tooltip when sidebar is collapsed.
-          menuItemRender={(item, children) =>
-            item.path ? (
-              <Tooltip title={item.name} placement="right" trigger={['hover', 'focus']}>
-                <Link aria-label={item.name} to={item.path}>
-                  {children}
-                </Link>
+          // Q11: Only show hover/focus tooltip when sidebar is collapsed, with pointerEvents none so it never blocks clicks.
+          menuItemRender={(item, children) => {
+            if (!item.path) return children;
+            const link = (
+              <Link aria-label={item.name} to={item.path}>
+                {children}
+              </Link>
+            );
+            if (!siderCollapsed) return link;
+            return (
+              <Tooltip
+                title={item.name}
+                placement="right"
+                trigger={['hover', 'focus']}
+                styles={{ root: { pointerEvents: 'none' } }}
+              >
+                {link}
               </Tooltip>
-            ) : (
-              children
-            )
-          }
+            );
+          }}
           actionsRender={() => [
             <IconActionButton
               key="commands"
@@ -2110,7 +2141,7 @@ function Manager({
               key="glossary"
               type="text"
               label="术语表"
-              tooltip="打开术语表"
+              tooltip="术语表"
               icon={ACTION_ICONS.help}
               onClick={() => setGlossaryOpen(true)}
             />,
@@ -2125,6 +2156,51 @@ function Manager({
               trigger={['click']}
               menu={{
                 items: [
+                  ...(favorites.length > 0
+                    ? [
+                        {
+                          key: 'favorites',
+                          label: `收藏（${favorites.length}）`,
+                          icon: ACTION_ICONS.starFilled,
+                          children: favorites.map((f) => ({
+                            key: f.id,
+                            label: f.label,
+                            onClick: () => history.push(f.path),
+                          })),
+                        },
+                      ]
+                    : []),
+                  ...(recentVisits.length > 1
+                    ? [
+                        {
+                          key: 'recent',
+                          label: '最近访问',
+                          children: [
+                            ...recentVisits.map((r) => ({
+                              key: r.id,
+                              label: r.label,
+                              onClick: () => history.push(r.path),
+                            })),
+                            { type: 'divider' as const },
+                            {
+                              key: 'clear-recent',
+                              label: '清空最近访问',
+                              onClick: () => {
+                                const snapshot = recentVisits;
+                                setRecentVisits(clearRecentVisits());
+                                showUndo('已清空最近访问记录', () => {
+                                  setRecentVisits(snapshot);
+                                  try {
+                                    localStorage.setItem('autohub-recent-visits-v1', JSON.stringify(snapshot));
+                                  } catch {}
+                                });
+                              },
+                            },
+                          ],
+                        },
+                      ]
+                    : []),
+                  ...(favorites.length > 0 || recentVisits.length > 1 ? [{ type: 'divider' as const }] : []),
                   {
                     key: 'theme',
                     label: dark ? '切换浅色主题' : '切换深色主题',
@@ -2136,7 +2212,7 @@ function Manager({
                     label: compact ? '切换标准间距' : '切换紧凑间距',
                     onClick: () => setCompact(!compact),
                   },
-                  { key: 'glossary', label: '查看术语表', icon: ACTION_ICONS.help, onClick: () => setGlossaryOpen(true) },
+                  { key: 'glossary', label: '术语表', icon: ACTION_ICONS.help, onClick: () => setGlossaryOpen(true) },
                   { type: 'divider' },
                   { key: 'logout', label: '退出登录', onClick: () => void logout() },
                 ],
@@ -2151,7 +2227,6 @@ function Manager({
 
           <PageContainer
             title={page.name}
-            subTitle={<span className="hub-page-subtitle">{page.subtitle}</span>}
             breadcrumbRender={false}
             extra={[
               <IconActionButton
@@ -2171,7 +2246,7 @@ function Manager({
                   ? [
                       <VersionLibrary key="versions" versions={data.versions} refresh={refresh} openDraft={id=>history.push(editorPath(id))}/>,
                       <Button key="upload" icon={ACTION_ICONS.import} onClick={() => openDetailWithSnapshot({ kind: 'publish' })}>
-                        上传插件 ZIP
+                        上传 ZIP
                       </Button>,
                       <Button key="create" type="primary" icon={ACTION_ICONS.add} onClick={() => history.push(editorPath())}>
                         新建插件
@@ -2181,64 +2256,16 @@ function Manager({
             ]}
           >
             <Flex vertical gap="middle">
-              {/* Q08, Q10, Q12: Breadcrumb + Favorites & Recent Visits quick bar */}
-              <div className="hub-context-bar">
+              {/* Q08: Breadcrumb shown only when drilling into a detail view */}
+              {detail && (
                 <Breadcrumb
                   items={[
                     { title: <Link to="/">AutoHub</Link> },
-                    { title: page.groupLabel },
-                    { title: detail ? <a onClick={closeDetailAndRestore}>{page.name}</a> : page.name },
-                    ...(detail ? [{ title: heading }] : []),
+                    { title: <a onClick={closeDetailAndRestore}>{page.name}</a> },
+                    { title: heading },
                   ]}
                 />
-                <Space wrap size={6}>
-                  {favorites.length > 0 && (
-                    <Dropdown
-                      trigger={['click']}
-                      menu={{
-                        items: favorites.map((f) => ({
-                          key: f.id,
-                          label: f.label,
-                          onClick: () => history.push(f.path),
-                        })),
-                      }}
-                    >
-                      <Button size="small" icon={ACTION_ICONS.starFilled}>收藏（{favorites.length}）</Button>
-                    </Dropdown>
-                  )}
-                  {recentVisits.length > 1 && (
-                    <Dropdown
-                      trigger={['click']}
-                      menu={{
-                        items: [
-                          ...recentVisits.map((r) => ({
-                            key: r.id,
-                            label: r.label,
-                            onClick: () => history.push(r.path),
-                          })),
-                          { type: 'divider' },
-                          {
-                            key: 'clear',
-                            label: '清空最近访问',
-                            onClick: () => {
-                              const snapshot = recentVisits;
-                              setRecentVisits(clearRecentVisits());
-                              showUndo('已清空最近访问记录', () => {
-                                setRecentVisits(snapshot);
-                                try {
-                                  localStorage.setItem('autohub-recent-visits-v1', JSON.stringify(snapshot));
-                                } catch {}
-                              });
-                            },
-                          },
-                        ],
-                      }}
-                    >
-                      <Button size="small">最近访问</Button>
-                    </Dropdown>
-                  )}
-                </Space>
-              </div>
+              )}
 
               {/* X08: Undo banner with expiry notice */}
               {undoBanner && (
@@ -2385,9 +2412,6 @@ function Manager({
                   <div hidden={!settingsGroups[1]}>
                     <Card title="通知与提示偏好">
                       <Flex vertical gap={12}>
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          设置保存在本机浏览器。重要故障与阻塞告警仍会在页面中保持可见。
-                        </Typography.Text>
                         <Flex align="center" justify="space-between" wrap gap={12}>
                           <span>页面已有明显结果时精简常规成功提示</span>
                           <Switch
@@ -2473,6 +2497,7 @@ function Manager({
                       {
                         title: '操作',
                         valueType: 'option',
+                        width: 190,
                         render: (_, item) => {
                           const published = data.versions.find((version) => version.pluginId === item.id);
                           const hasWorkflow = data.workflowIds?.includes(item.id);
@@ -2488,73 +2513,61 @@ function Manager({
                           const exportDraft = () =>
                             void action(async () => {
                               await downloadFile(`${workflowPath(item.id)}/export`, `${item.id}-${item.draft.version || 'draft'}-draft.zip`);
-                              notifySuccess(`已导出「${item.draft.name}」在线草稿 ZIP`);
+                              notifySuccess(`已导出「${item.draft.name}」草稿 ZIP`);
                             });
-                          const exportAction =
-                            published && hasWorkflow ? (
-                              <Dropdown
-                                key="export"
-                                trigger={['click']}
-                                menu={{
-                                  items: [
-                                    { key: 'published', label: `导出已发布版本 (v${published.version})`, onClick: exportPublished },
-                                    { key: 'draft', label: '导出在线草稿 ZIP', onClick: exportDraft },
-                                  ],
-                                }}
-                              >
-                                <Button type="link">导出</Button>
-                              </Dropdown>
-                            ) : published ? (
-                              <Button key="export" type="link" onClick={exportPublished}>导出</Button>
-                            ) : hasWorkflow ? (
-                              <Button key="export" type="link" onClick={exportDraft}>导出</Button>
-                            ) : (
-                              <Tooltip key="export" title="暂无已发布版本或在线草稿可导出">
-                                <span tabIndex={0}>
-                                  <Button type="link" disabled>导出</Button>
-                                </span>
-                              </Tooltip>
-                            );
+                          const moreItems = [
+                            {
+                              key: 'publish',
+                              label: published ? '上传新版本' : '上传插件包',
+                              onClick: () => openDetailWithSnapshot({ kind: 'publish', id: item.id }),
+                            },
+                            ...(published && !hasWorkflow
+                              ? [
+                                  {
+                                    key: 'convert',
+                                    label: '转为节点草稿',
+                                    onClick: () => openDetailWithSnapshot({ kind: 'convert', id: item.id }),
+                                  },
+                                ]
+                              : []),
+                            ...(published
+                              ? [{ key: 'export-pub', label: `导出已发布版本 (v${published.version})`, onClick: exportPublished }]
+                              : []),
+                            ...(hasWorkflow
+                              ? [{ key: 'export-draft', label: '导出草稿 ZIP', onClick: exportDraft }]
+                              : []),
+                            { type: 'divider' as const },
+                            {
+                              key: 'delete',
+                              label: '删除',
+                              danger: true,
+                              onClick: () =>
+                                modal.confirm({
+                                  title: `删除全局插件「${item.draft.name}」？`,
+                                  content: '将永久删除草稿、资源和全部发布版本，执行记录保留。此操作不可撤销。',
+                                  okText: '确认删除',
+                                  okButtonProps: { danger: true },
+                                  cancelText: '取消',
+                                  onOk: () =>
+                                    action(async () => {
+                                      await api('/plugins/' + encodeURIComponent(item.id), { method: 'DELETE' });
+                                      notifySuccess('插件已删除', { visibleOnPage: true });
+                                    }),
+                                }),
+                            },
+                          ];
                           return [
                             hasWorkflow ? (
                               <Button key="edit" type="link" onClick={() => history.push(editorPath(item.id))}>节点编辑</Button>
                             ) : (
                               <Button key="edit" type="link" onClick={() => openDetailWithSnapshot({ kind: 'plugin', id: item.id })}>编辑草稿</Button>
                             ),
-                            published &&
-                              (hasWorkflow ? (
-                                <Tooltip key="convert" title="已有在线草稿，请打开节点编辑">
-                                  <span tabIndex={0}>
-                                    <Button type="link" disabled>转为节点草稿</Button>
-                                  </span>
-                                </Tooltip>
-                              ) : (
-                                <Button key="convert" type="link" onClick={() => openDetailWithSnapshot({ kind: 'convert', id: item.id })}>
-                                  转为节点草稿
-                                </Button>
-                              )),
-                            <Button key="publish" type="link" onClick={() => openDetailWithSnapshot({ kind: 'publish', id: item.id })}>
-                              {published ? '上传新版本' : '上传插件包'}
-                            </Button>,
-                            exportAction,
                             <Button key="distribute" type="link" disabled={!published} onClick={() => openDetailWithSnapshot({ kind: 'distribute', id: item.id })}>
                               分发
                             </Button>,
-                            <Popconfirm
-                              key="delete"
-                              title={`删除全局插件「${item.draft.name}」？`}
-                              description="将永久删除草稿、资源和全部发布版本，执行记录保留。此操作不可撤销。"
-                              okText="确认删除"
-                              okButtonProps={{ danger: true }}
-                              onConfirm={() =>
-                                action(async () => {
-                                  await api('/plugins/' + encodeURIComponent(item.id), { method: 'DELETE' });
-                                  notifySuccess('插件已删除', { visibleOnPage: true });
-                                })
-                              }
-                            >
-                              <Button type="link" danger>删除</Button>
-                            </Popconfirm>,
+                            <Dropdown key="more" trigger={['click']} menu={{ items: moreItems }}>
+                              <Button type="link">更多</Button>
+                            </Dropdown>,
                           ];
                         },
                       },
@@ -2565,34 +2578,13 @@ function Manager({
               {/* /tasks with S02, S03, S05, S06, S08, Z02, Z05 */}
               {page.path === '/tasks' && (
                 <>
-                  {/* S05: Prominent current device scope banner */}
-                  {device && (
-                    <Card size="small">
-                      <Flex wrap align="center" justify="space-between" gap={8}>
-                        <Space wrap size={8}>
-                          <Typography.Text strong>当前设备范围：{device.name}</Typography.Text>
-                          <StatusTag kind="device" status={classifyDeviceState(device, data.runs)} short />
-                          <MetaText value={`共 ${deviceTasks.length} 项任务，已勾选 ${runnable.length} 项`} />
-                        </Space>
-                        <MetaText value="切换设备将自动清空已勾选任务，防止跨设备误派发。" />
-                      </Flex>
-                    </Card>
-                  )}
-
-                  {reason && (
+                  {/* Only surface safety-critical unconfirmed block as an Alert banner; routine disabled reasons live on the button Tooltip */}
+                  {held && (
                     <Alert
                       showIcon
-                      type={held ? 'warning' : 'info'}
-                      title={reason}
-                      action={
-                        !device ? (
-                          <Link to="/devices">配对设备</Link>
-                        ) : !data.versions.length ? (
-                          <Link to="/plugins">前往插件中心</Link>
-                        ) : inProgress || held ? (
-                          <Link to="/logs">查看执行记录</Link>
-                        ) : undefined
-                      }
+                      type="warning"
+                      title="设备状态待核实，已暂停新任务与重试"
+                      action={<Link to="/logs">查看执行记录</Link>}
                     />
                   )}
 
@@ -2613,7 +2605,7 @@ function Manager({
                               setBatchCopyOpen(true);
                             }}
                           >
-                            批量复制到其他设备
+                            批量复制
                           </Button>
                           <Button size="small" danger icon={ACTION_ICONS.delete} onClick={handleBatchDeleteTasks}>
                             批量删除
@@ -2624,29 +2616,29 @@ function Manager({
                     </Card>
                   )}
 
-                  {/* S02 & S03: Guided empty states */}
+                  {/* S02 & S03: Crisp empty states without verbose copy */}
                   {!device ? (
                     <HubEmptyState
                       kind="first_use"
                       title="请先配对设备"
-                      description="配对手机端后即可为该设备配置任务并派发执行。"
+                      description=" "
                       primaryAction={<Link to="/devices"><Button type="primary">前往设备管理</Button></Link>}
                     />
                   ) : !data.versions.length ? (
                     <HubEmptyState
                       kind="first_use"
-                      title="尚未发布可用插件"
-                      description="创建节点流程并发布版本，或上传插件 ZIP 后即可在此创建任务。"
+                      title="暂无可用插件"
+                      description=" "
                       primaryAction={<Link to="/plugins"><Button type="primary">前往插件中心</Button></Link>}
                     />
                   ) : deviceTasks.length === 0 ? (
                     <HubEmptyState
                       kind="first_use"
-                      title={`设备「${device.name}」暂无任务`}
-                      description="点击「新增任务」选择已发布的插件任务并配置参数。"
+                      title="暂无任务"
+                      description=" "
                       primaryAction={
                         <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openDetailWithSnapshot({ kind: 'task' })}>
-                          新增第一个任务
+                          新增任务
                         </Button>
                       }
                     />
@@ -2740,6 +2732,7 @@ function Manager({
                         {
                           title: '操作',
                           valueType: 'option',
+                          width: 190,
                           render: (_, task) => [
                             <Button
                               key="run"
@@ -2755,26 +2748,41 @@ function Manager({
                             >
                               立即执行
                             </Button>,
-                            <Button
-                              key="copy"
-                              type="link"
-                              disabled={data.devices.length <= 1}
-                              onClick={() => {
-                                setCopyingTask(task);
-                                setCopyTargets([]);
+                            <Button key="edit" type="link" onClick={() => openDetailWithSnapshot({ kind: 'task', task })}>编辑</Button>,
+                            <Dropdown
+                              key="more"
+                              trigger={['click']}
+                              menu={{
+                                items: [
+                                  {
+                                    key: 'copy',
+                                    label: '复制到其他设备',
+                                    disabled: data.devices.length <= 1,
+                                    onClick: () => {
+                                      setCopyingTask(task);
+                                      setCopyTargets([]);
+                                    },
+                                  },
+                                  { type: 'divider' },
+                                  {
+                                    key: 'delete',
+                                    label: '删除',
+                                    danger: true,
+                                    onClick: () =>
+                                      modal.confirm({
+                                        title: `删除「${task.name}」？`,
+                                        content: '执行记录会保留。',
+                                        okText: '删除',
+                                        okButtonProps: { danger: true },
+                                        cancelText: '取消',
+                                        onOk: () => action(() => api(`/tasks/${task.id}`, { method: 'DELETE' })),
+                                      }),
+                                  },
+                                ],
                               }}
                             >
-                              复制到其他设备
-                            </Button>,
-                            <Button key="edit" type="link" onClick={() => openDetailWithSnapshot({ kind: 'task', task })}>编辑</Button>,
-                            <Popconfirm
-                              key="delete"
-                              title={`删除「${task.name}」？`}
-                              description="执行记录会保留。"
-                              onConfirm={() => action(() => api(`/tasks/${task.id}`, { method: 'DELETE' }))}
-                            >
-                              <Button danger type="link">删除</Button>
-                            </Popconfirm>,
+                              <Button type="link">更多</Button>
+                            </Dropdown>,
                           ],
                         },
                       ]}

@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, displayTime, json, type Device, type Workspace as WorkspaceData } from '../api';
 import type { Receiver } from './NotificationSettings';
@@ -316,74 +316,108 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         title={editing === 'new' ? '新增定时计划' : '编辑定时计划'}
         open={!!editing}
         forceRender
+        width={560}
+        className="hub-modal-scroll"
         onCancel={() => setEditing(undefined)}
         onOk={() => form.submit()}
         confirmLoading={saving}
       >
         {error && editing && <Alert type="error" title={error} style={{ marginBottom: 12 }} />}
         <Form form={form} layout="vertical" onFinish={(v) => void save(v)}>
-          <Form.Item name="name" label="计划名称" rules={[{ required: true }]}><Input maxLength={80} placeholder="例如：每日云盘签到" /></Form.Item>
-          <Form.Item name="enabled" label="启用状态" valuePropName="checked"><Switch /></Form.Item>
-          <Form.Item name="deviceIds" label="目标设备（可多选）" rules={[{ required: true, message: '请至少选择一台设备' }]}>
+          <Flex gap={16} align="end">
+            <Form.Item name="name" label="计划名称" rules={[{ required: true }]} style={{ flex: 1, marginBottom: 14 }}>
+              <Input maxLength={80} placeholder="例如：每日云盘签到" />
+            </Form.Item>
+            <Form.Item name="enabled" label="启用" valuePropName="checked" style={{ marginBottom: 14 }}>
+              <Switch />
+            </Form.Item>
+          </Flex>
+          <Form.Item name="deviceIds" label="目标设备" rules={[{ required: true, message: '请至少选择一台设备' }]}>
             <Select mode="multiple" placeholder="选择执行设备" options={devices.map((d) => ({ value: d.id, label: d.name }))} />
           </Form.Item>
           <Form.Item name="pluginAction" label="插件任务" rules={[{ required: true, message: '请选择插件任务' }]}>
             <Select placeholder="选择已发布的插件任务" options={taskOptions} />
           </Form.Item>
-          <Space wrap style={{ width: '100%' }}>
-            <Form.Item name="timeZone" label="计划时区">
-              <Select style={{ width: 192 }} showSearch={{ optionFilterProp: 'label' }} options={[{ value: '', label: '服务器本地时间' }, ...Array.from(new Set(['UTC', Intl.DateTimeFormat().resolvedOptions().timeZone, ...zones])).map(value => ({ value, label: value }))]} />
-            </Form.Item>
+          <Flex gap={12} wrap>
             <Form.Item name="timeOfDay" label="触发时间 (HH:MM)" rules={[{ required: true, pattern: /^([01]\d|2[0-3]):[0-5]\d$/, message: '格式如 08:30' }]}>
-              <Input style={{ width: 120 }} placeholder="08:00" />
+              <Input style={{ width: 130 }} placeholder="08:00" />
             </Form.Item>
-            <Form.Item name="jitterMinutes" label="随机抖动（分钟）"><InputNumber min={0} max={60} precision={0} style={{ width: 110 }} /></Form.Item>
-            <Form.Item name="count" label="执行次数"><InputNumber min={1} max={5} precision={0} style={{ width: 90 }} /></Form.Item>
-            <Form.Item name="retryLimit" label="失败重试"><InputNumber min={0} max={2} precision={0} style={{ width: 90 }} /></Form.Item>
-          </Space>
-          <Space wrap align="start">
-            <Form.Item name="groupName" label="计划分组"><Input placeholder="可选" maxLength={40} /></Form.Item>
-            <Form.Item name="conflictPolicy" label="设备忙时"><Select style={{width:118}} options={[{label:'加入队列',value:'queue'},{label:'跳过',value:'skip'}]} /></Form.Item>
-            <Form.Item name="priority" label="优先级（9 最高）"><InputNumber min={0} max={9} precision={0} /></Form.Item>
-            <Form.Item name="catchUpMinutes" label="补偿窗口（分钟）" tooltip="错过执行时间后允许补发的最长期限。0 沿用原有无限制策略。"><InputNumber min={0} max={1440} precision={0} /></Form.Item>
-            <Form.Item name="failureLimit" label="连续失败暂停次数" tooltip="设为 0 关闭。达到上限后暂停此设备的计划，排查后调高阈值或关闭即可恢复。"><InputNumber min={0} max={10} precision={0} /></Form.Item>
-          </Space>
-          <Space wrap>
-            <Form.Item name="minBattery" label="最低电量" tooltip="0 表示不限。启用电量条件后，设备未上报近期状态将跳过本次执行。">
-              <InputNumber min={0} max={100} precision={0} suffix="%" />
-            </Form.Item>
-            <Form.Item name="chargingOnly" valuePropName="checked" label="仅充电时执行"><Switch /></Form.Item>
-          </Space>
-          <Form.Item name="dependsOn" label="前置计划" tooltip="仅当该设备上前置计划最近一次执行成功时才派发。">
-            <Select allowClear placeholder="无前置计划" options={rows.filter(row=>!editing || editing==='new'|| row.id!==editing.id).map(row=>({value:row.id,label:row.name}))} />
-          </Form.Item>
-          <Space wrap align="start">
-            <Form.Item name="maintenanceStart" label="维护开始" dependencies={['maintenanceEnd']} rules={[({getFieldValue})=>({validator(_,v){return !v && getFieldValue('maintenanceEnd') ? Promise.reject(new Error('请填写开始时间')) : Promise.resolve()}})]}>
-              <Input type="time" />
-            </Form.Item>
-            <Form.Item name="maintenanceEnd" label="维护结束" dependencies={['maintenanceStart']} rules={[({getFieldValue})=>({validator(_,v){return getFieldValue('maintenanceStart') && (!v || v===getFieldValue('maintenanceStart')) ? Promise.reject(new Error('请填写不同的结束时间')) : Promise.resolve()}})]}>
-              <Input type="time" />
-            </Form.Item>
-          </Space>
+            <Form.Item name="count" label="执行次数"><InputNumber min={1} max={5} precision={0} style={{ width: 96 }} /></Form.Item>
+          </Flex>
           <Form.Item name="weekdays" label="重复星期" rules={[{ required: true }]}>
             <Checkbox.Group options={weekdayOptions} />
           </Form.Item>
-          <Form.Item name="notifyReceiverId" label="结果通知接收端（可选）">
-            <Select allowClear placeholder="不发送结果通知" options={receivers.map((r) => ({
-              value: r.id,
-              label: `${r.name}（${r.transport === 'clawbot' ? '微信 ClawBot' : r.transport === 'webhook' ? 'Webhook' : 'WebSocket'}）`,
-            }))} />
-          </Form.Item>
-          <Form.Item name="notifyOn" label="通知时机">
-            <Select options={[
-              { value: 'failed', label: '仅失败时通知（附失败截图）' },
-              { value: 'always', label: '完成与失败均通知' },
-              { value: 'never', label: '不通知' },
-            ]} />
-          </Form.Item>
-          <Form.Item name="varsText" label="初始流程变量（可选，每行 key=value）">
-            <Input.TextArea rows={2} placeholder={'account=13800001111\nkeyword=每日签到'} />
-          </Form.Item>
+
+          <Collapse
+            size="small"
+            items={[
+              {
+                key: 'schedule-policy',
+                label: '高级调度（时区、抖动、重试、队列策略、电量与维护时段）',
+                forceRender: true,
+                children: (
+                  <>
+                    <Space wrap style={{ width: '100%' }}>
+                      <Form.Item name="timeZone" label="计划时区">
+                        <Select style={{ width: 192 }} showSearch={{ optionFilterProp: 'label' }} options={[{ value: '', label: '服务器本地时间' }, ...Array.from(new Set(['UTC', Intl.DateTimeFormat().resolvedOptions().timeZone, ...zones])).map(value => ({ value, label: value }))]} />
+                      </Form.Item>
+                      <Form.Item name="jitterMinutes" label="随机抖动（分）"><InputNumber min={0} max={60} precision={0} style={{ width: 100 }} /></Form.Item>
+                      <Form.Item name="retryLimit" label="失败重试"><InputNumber min={0} max={2} precision={0} style={{ width: 90 }} /></Form.Item>
+                    </Space>
+                    <Space wrap align="start">
+                      <Form.Item name="groupName" label="计划分组"><Input placeholder="可选" maxLength={40} style={{ width: 140 }} /></Form.Item>
+                      <Form.Item name="conflictPolicy" label="设备忙时"><Select style={{ width: 118 }} options={[{ label: '加入队列', value: 'queue' }, { label: '跳过', value: 'skip' }]} /></Form.Item>
+                      <Form.Item name="priority" label="优先级 (0-9)"><InputNumber min={0} max={9} precision={0} style={{ width: 90 }} /></Form.Item>
+                      <Form.Item name="catchUpMinutes" label="补偿窗口（分）" tooltip="错过执行时间后允许补发的最长期限，0 不限"><InputNumber min={0} max={1440} precision={0} style={{ width: 100 }} /></Form.Item>
+                      <Form.Item name="failureLimit" label="连败暂停阈值" tooltip="设为 0 关闭"><InputNumber min={0} max={10} precision={0} style={{ width: 100 }} /></Form.Item>
+                    </Space>
+                    <Space wrap>
+                      <Form.Item name="minBattery" label="最低电量" tooltip="0 表示不限">
+                        <InputNumber min={0} max={100} precision={0} suffix="%" style={{ width: 100 }} />
+                      </Form.Item>
+                      <Form.Item name="chargingOnly" valuePropName="checked" label="仅充电时执行"><Switch /></Form.Item>
+                    </Space>
+                    <Form.Item name="dependsOn" label="前置计划" tooltip="仅当该设备上前置计划最近一次成功时派发">
+                      <Select allowClear placeholder="无前置计划" options={rows.filter(row => !editing || editing === 'new' || row.id !== editing.id).map(row => ({ value: row.id, label: row.name }))} />
+                    </Form.Item>
+                    <Space wrap align="start">
+                      <Form.Item name="maintenanceStart" label="维护开始" dependencies={['maintenanceEnd']} rules={[({ getFieldValue }) => ({ validator(_, v) { return !v && getFieldValue('maintenanceEnd') ? Promise.reject(new Error('请填写开始时间')) : Promise.resolve(); } })]}>
+                        <Input type="time" />
+                      </Form.Item>
+                      <Form.Item name="maintenanceEnd" label="维护结束" dependencies={['maintenanceStart']} rules={[({ getFieldValue }) => ({ validator(_, v) { return getFieldValue('maintenanceStart') && (!v || v === getFieldValue('maintenanceStart')) ? Promise.reject(new Error('请填写不同的结束时间')) : Promise.resolve(); } })]}>
+                        <Input type="time" />
+                      </Form.Item>
+                    </Space>
+                  </>
+                ),
+              },
+              {
+                key: 'notify-vars',
+                label: '结果通知与初始变量',
+                forceRender: true,
+                children: (
+                  <>
+                    <Form.Item name="notifyReceiverId" label="通知接收端">
+                      <Select allowClear placeholder="不发送通知" options={receivers.map((r) => ({
+                        value: r.id,
+                        label: `${r.name}（${r.transport === 'clawbot' ? '微信 ClawBot' : r.transport === 'webhook' ? 'Webhook' : 'WebSocket'}）`,
+                      }))} />
+                    </Form.Item>
+                    <Form.Item name="notifyOn" label="通知时机">
+                      <Select options={[
+                        { value: 'failed', label: '仅失败时通知' },
+                        { value: 'always', label: '完成与失败均通知' },
+                        { value: 'never', label: '不通知' },
+                      ]} />
+                    </Form.Item>
+                    <Form.Item name="varsText" label="初始流程变量（每行 key=value）">
+                      <Input.TextArea rows={2} placeholder={'account=13800001111\nkeyword=每日签到'} />
+                    </Form.Item>
+                  </>
+                ),
+              },
+            ]}
+          />
         </Form>
       </Modal>
     </Flex>

@@ -232,11 +232,11 @@ export default function OverviewDashboard({
         return (
           <Card
             key="successRate"
-            title="近 7 天成功率（与 C12 口径一致）"
+            title="近 7 天成功率"
             extra={<Link to="/diagnostics">完整分析</Link>}
           >
             {!rateData ? (
-              <MetaText value="正在汇总全量终态样本…" />
+              <MetaText value="加载中…" />
             ) : (
               <Row gutter={[16, 12]} align="middle">
                 <Col xs={12} md={6}>
@@ -246,16 +246,13 @@ export default function OverviewDashboard({
                   />
                 </Col>
                 <Col xs={12} md={6}>
-                  <Statistic title="有效样本（成功 + 失败）" value={rateData.summary.denominator} />
+                  <Statistic title="有效样本" value={rateData.summary.denominator} />
                 </Col>
                 <Col xs={12} md={6}>
                   <Statistic title="成功 / 失败" value={`${rateData.summary.done} / ${rateData.summary.failed}`} />
                 </Col>
                 <Col xs={12} md={6}>
-                  <Flex vertical gap={4}>
-                    <MetaText value={`排除项：已停止 ${rateData.summary.stopped}，进行中 ${rateData.summary.active}，待核实 ${rateData.summary.unconfirmed}`} />
-                    <MetaText value="统计口径：近 7 天全量执行记录" />
-                  </Flex>
+                  <MetaText value={`排除：停止 ${rateData.summary.stopped} · 运行中 ${rateData.summary.active} · 待核实 ${rateData.summary.unconfirmed}`} />
                 </Col>
               </Row>
             )}

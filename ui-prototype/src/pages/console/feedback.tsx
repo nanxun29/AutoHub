@@ -102,15 +102,18 @@ export function HubEmptyState({
   onRetry?: () => void;
 }) {
   const defaults = EMPTY_STATE_DEFAULTS[kind];
+  const desc = description === undefined ? defaults.description : description.trim();
   return (
     <Empty
       image={Empty.PRESENTED_IMAGE_SIMPLE}
       description={
         <Flex vertical gap={4} align="center">
           <Typography.Text strong>{title || defaults.title}</Typography.Text>
-          <Typography.Text type="secondary" style={{ maxWidth: 420 }}>
-            {description || defaults.description}
-          </Typography.Text>
+          {desc && (
+            <Typography.Text type="secondary" style={{ maxWidth: 420 }}>
+              {desc}
+            </Typography.Text>
+          )}
         </Flex>
       }
     >

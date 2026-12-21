@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Col, Flex, Row, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Button, Card, Col, Flex, Row, Segmented, Select, Space, Statistic, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import React, { useCallback, useEffect, useState } from 'react';
 import { displayTime, type Device, type Workspace as WorkspaceData } from '../../api';
 import {
@@ -320,12 +320,12 @@ export default function DiagnosticsCenter({
                 {rateError && <UnifiedErrorPanel error={rateError} onRetry={() => void loadAll()} />}
                 {rateData && (
                   <>
-                    <Alert
-                      type="info"
-                      showIcon
-                      title="统计口径（全量终态统计，非仅当前页）"
-                      description={`${rateData.formula} 采集时间：${displayTime(rateData.collectedAt)}`}
-                    />
+                    <Flex wrap justify="space-between" align="center" gap={8}>
+                      <MetaText label="采集时间" value={displayTime(rateData.collectedAt)} />
+                      <Tooltip title={rateData.formula}>
+                        <span className="hub-meta-text" style={{ cursor: 'help', textDecoration: 'underline dotted' }}>口径说明</span>
+                      </Tooltip>
+                    </Flex>
                     <Row gutter={[16, 16]}>
                       <Col xs={12} md={6}>
                         <Card size="small">
@@ -361,14 +361,14 @@ export default function DiagnosticsCenter({
                     </Row>
                     <Card title="按设备统计" loading={rateLoading && !rateData}>
                       {rateData.byDevice.length === 0 ? (
-                        <HubEmptyState kind="no_records" description="所选周期和筛选条件下暂无执行记录。" />
+                        <HubEmptyState kind="no_records" description="" />
                       ) : (
                         <Table rowKey="key" size="small" pagination={false} scroll={{ x: 640 }} dataSource={rateData.byDevice} columns={bucketColumns} />
                       )}
                     </Card>
                     <Card title="按插件统计" loading={rateLoading && !rateData}>
                       {rateData.byPlugin.length === 0 ? (
-                        <HubEmptyState kind="no_records" description="所选周期和筛选条件下暂无插件统计样本。" />
+                        <HubEmptyState kind="no_records" description="" />
                       ) : (
                         <Table rowKey="key" size="small" pagination={false} scroll={{ x: 640 }} dataSource={rateData.byPlugin} columns={bucketColumns} />
                       )}
@@ -386,13 +386,10 @@ export default function DiagnosticsCenter({
                 {perfError && <UnifiedErrorPanel error={perfError} onRetry={() => void loadAll()} />}
                 {perfData && (
                   <>
-                    <Flex wrap justify="space-between" align="center" gap={8}>
-                      <Space wrap size={8}>
-                        <MetaText label="采集时间" value={displayTime(perfData.collectedAt)} />
-                        <Tag>{perfData.cached ? `节流缓存（最短 ${perfData.minIntervalSec} 秒）` : '实时采样'}</Tag>
-                      </Space>
-                      <MetaText value="未上报的底层硬件指标会明确标记为不可用，不虚构数值。" />
-                    </Flex>
+                    <Space wrap size={8}>
+                      <MetaText label="采集时间" value={displayTime(perfData.collectedAt)} />
+                      <Tag>{perfData.cached ? `缓存（${perfData.minIntervalSec}s）` : '实时'}</Tag>
+                    </Space>
                     <Row gutter={[16, 16]}>
                       <Col xs={12} md={6}>
                         <Card size="small"><Statistic title="在线设备" value={`${perfData.onlineDevices} / ${perfData.totalDevices}`} /></Card>

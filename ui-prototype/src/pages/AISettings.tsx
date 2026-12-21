@@ -1,11 +1,10 @@
 import {
-  Alert,
   App,
   Button,
   Card,
   Checkbox,
   Collapse,
-  Divider,
+  Dropdown,
   Flex,
   Form,
   Input,
@@ -284,26 +283,21 @@ export default function AISettings() {
     });
   };
 
-  const [simple,setSimple]=useState(true);
-  const [modelSearch,setModelSearch]=useState('');
+  const [simple, setSimple] = useState(true);
+  const [modelSearch, setModelSearch] = useState('');
   const defaultModel = configs.find((c) => c.isDefault);
 
   return (
     <Flex vertical gap="middle">
       {loadError && <UnifiedErrorPanel error={loadError} onRetry={() => void refresh()} />}
 
-      {/* Y10: Explicit default model indicator */}
-      {defaultModel && (
-        <Alert
-          type="info"
-          showIcon
-          title={`当前全局默认模型：${defaultModel.name}（${defaultModel.model}）`}
-          description={`用于 AI 流程助手与运行失败诊断；能力：${defaultModel.vision ? '支持图像输入（Vision）' : '仅纯文本'}。切换默认模型后刷新页面保持一致。`}
-        />
-      )}
-
       <Card
-        title="已配置的 AI 模型"
+        title={
+          <Space size={8} wrap>
+            <span>AI 模型</span>
+            {defaultModel && <Tag color="blue">默认：{defaultModel.name}</Tag>}
+          </Space>
+        }
         extra={
           <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openModal()}>
             添加模型
@@ -313,145 +307,153 @@ export default function AISettings() {
         {!loading && configs.length === 0 ? (
           <HubEmptyState
             kind="first_use"
-            title="尚未配置 AI 模型"
-            description="添加服务商与模型后，即可使用 AI 流程助手与失败现场诊断。"
+            title="暂无 AI 模型"
+            description=""
             primaryAction={
               <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openModal()}>
-                添加第一个模型
+                添加模型
               </Button>
             }
           />
         ) : (
-          <><Flex gap={10} wrap style={{marginBottom:12}}>
-            <Input.Search allowClear style={{maxWidth:320}} placeholder="查找配置、模型或服务商" value={modelSearch} onChange={e=>setModelSearch(e.target.value)}/>
-            <Button onClick={()=>setSimple(v=>!v)}>{simple?'显示连接详情':'精简列表'}</Button>
-          </Flex>
-          <Table<AIConfigItem>
-            rowKey="id"
-            loading={loading}
-            pagination={{pageSize:12,hideOnSinglePage:true}}
-            dataSource={configs.filter(c=>[c.name,c.model,c.baseUrl].join(' ').toLowerCase().includes(modelSearch.trim().toLowerCase()))}
-            scroll={{ x: simple?630:920 }}
-            columns={[
-              {
-                title: '配置名称与状态',
-                render: (_, r) => {
-                  const test = testStates[r.id];
-                  return (
-                    <Flex vertical gap={4}>
-                      <Space size={6} wrap>
-                        <strong className="hub-long-text">{r.name}</strong>
-                        {r.isDefault && <Tag color="blue" icon={ACTION_ICONS.starFilled}>默认模型</Tag>}
-                        {r.vision ? <Tag color="green">视觉 VLM</Tag> : <Tag>纯文本</Tag>}
-                      </Space>
-                      {test && (
-                        <Typography.Text
-                          type={test.status === 'error' ? 'danger' : test.status === 'ok' ? 'success' : 'secondary'}
-                          style={{ fontSize: 12 }}
-                          className="hub-long-text"
-                        >
-                          {test.status === 'testing'
-                            ? '正在测试连接…'
-                            : test.status === 'ok'
-                              ? `连通成功（${formatDuration(test.latencyMs)}）：${test.message}`
-                              : `测试失败${test.latencyMs !== undefined ? `（${formatDuration(test.latencyMs)}）` : ''}：${test.message}`}
-                        </Typography.Text>
-                      )}
-                    </Flex>
-                  );
+          <>
+            <Flex gap={10} wrap style={{ marginBottom: 12 }}>
+              <Input.Search
+                allowClear
+                style={{ maxWidth: 280 }}
+                placeholder="搜索名称、模型或地址"
+                value={modelSearch}
+                onChange={(e) => setModelSearch(e.target.value)}
+              />
+              <Button onClick={() => setSimple((v) => !v)}>{simple ? '展开详情列' : '精简列'}</Button>
+            </Flex>
+            <Table<AIConfigItem>
+              rowKey="id"
+              loading={loading}
+              pagination={{ pageSize: 12, hideOnSinglePage: true }}
+              dataSource={configs.filter((c) => [c.name, c.model, c.baseUrl].join(' ').toLowerCase().includes(modelSearch.trim().toLowerCase()))}
+              scroll={{ x: simple ? 600 : 900 }}
+              columns={[
+                {
+                  title: '名称',
+                  render: (_, r) => {
+                    const test = testStates[r.id];
+                    return (
+                      <Flex vertical gap={4}>
+                        <Space size={6} wrap>
+                          <strong className="hub-long-text">{r.name}</strong>
+                          {r.isDefault && <Tag color="blue" icon={ACTION_ICONS.starFilled}>默认</Tag>}
+                          {r.vision ? <Tag color="green">视觉</Tag> : <Tag>纯文本</Tag>}
+                        </Space>
+                        {test && (
+                          <Typography.Text
+                            type={test.status === 'error' ? 'danger' : test.status === 'ok' ? 'success' : 'secondary'}
+                            style={{ fontSize: 12 }}
+                            className="hub-long-text"
+                          >
+                            {test.status === 'testing'
+                              ? '正在测试…'
+                              : test.status === 'ok'
+                                ? `连通成功（${formatDuration(test.latencyMs)}）：${test.message}`
+                                : `测试失败${test.latencyMs !== undefined ? `（${formatDuration(test.latencyMs)}）` : ''}：${test.message}`}
+                          </Typography.Text>
+                        )}
+                      </Flex>
+                    );
+                  },
                 },
-              },
-              {
-                title: '模型与参数',
-                render: (_, r) => (
-                  <Flex vertical gap={2}>
-                    <span className="hub-long-text">{r.model}</span>
-                    <MetaText value={`上下文 ${r.contextWindow || 65536} · max_tokens ${r.maxTokens && r.maxTokens > 0 ? r.maxTokens : '默认 16384'}`} />
-                  </Flex>
-                ),
-              },
-              {
-                title: '服务商地址', hidden:simple,
-                dataIndex: 'baseUrl',
-                render: (v: string) => <Typography.Text code className="hub-long-text" style={{ fontSize: 12 }}>{v}</Typography.Text>,
-              },
-              {
-                title: 'API Key', hidden:simple,
-                render: (_, r) => r.hasApiKey ? <MetaText value={`已保存（${r.apiKeyHint}）`} /> : <Tag>免密钥</Tag>,
-              },
-              { title: '更新时间', hidden:simple, dataIndex: 'updatedAt', render: (v: string) => displayTime(v) },
-              {
-                title: '操作',
-                fixed: 'right',
-                width: 240,
-                render: (_, r) => (
-                  <Space size={4} wrap>
-                    <Button
-                      size="small"
-                      icon={ACTION_ICONS.test}
-                      loading={testStates[r.id]?.status === 'testing'}
-                      onClick={() => void handleTest(r)}
-                    >
-                      测试
-                    </Button>
-                    {!r.isDefault && (
+                {
+                  title: '模型',
+                  render: (_, r) => (
+                    <Flex vertical gap={2}>
+                      <span className="hub-long-text">{r.model}</span>
+                      <MetaText value={`上下文 ${r.contextWindow || 65536} · max_tokens ${r.maxTokens && r.maxTokens > 0 ? r.maxTokens : '默认'}`} />
+                    </Flex>
+                  ),
+                },
+                {
+                  title: '服务商地址',
+                  hidden: simple,
+                  dataIndex: 'baseUrl',
+                  render: (v: string) => <Typography.Text code className="hub-long-text" style={{ fontSize: 12 }}>{v}</Typography.Text>,
+                },
+                {
+                  title: 'API Key',
+                  hidden: simple,
+                  render: (_, r) => (r.hasApiKey ? <MetaText value={r.apiKeyHint} /> : <Tag>免密钥</Tag>),
+                },
+                { title: '更新时间', hidden: simple, dataIndex: 'updatedAt', render: (v: string) => displayTime(v) },
+                {
+                  title: '操作',
+                  fixed: 'right',
+                  width: 180,
+                  render: (_, r) => (
+                    <Space size={4}>
                       <Button
                         size="small"
-                        loading={switchingDefaultId === r.id}
-                        onClick={() => void handleSetDefault(r)}
+                        type="link"
+                        loading={testStates[r.id]?.status === 'testing'}
+                        onClick={() => void handleTest(r)}
                       >
-                        设为默认
+                        测试
                       </Button>
-                    )}
-                    <Button size="small" icon={ACTION_ICONS.edit} onClick={() => openModal(r)}>编辑</Button>
-                    <Button size="small" danger icon={ACTION_ICONS.delete} onClick={() => confirmDelete(r)}>删除</Button>
-                  </Space>
-                ),
-              },
-            ]}
-          /></>
+                      <Button size="small" type="link" onClick={() => openModal(r)}>编辑</Button>
+                      <Dropdown
+                        trigger={['click']}
+                        menu={{
+                          items: [
+                            ...(!r.isDefault
+                              ? [
+                                  {
+                                    key: 'default',
+                                    label: '设为默认',
+                                    disabled: switchingDefaultId === r.id,
+                                    onClick: () => void handleSetDefault(r),
+                                  },
+                                ]
+                              : []),
+                            {
+                              key: 'delete',
+                              label: '删除',
+                              danger: true,
+                              onClick: () => confirmDelete(r),
+                            },
+                          ],
+                        }}
+                      >
+                        <Button size="small" type="link">更多</Button>
+                      </Dropdown>
+                    </Space>
+                  ),
+                },
+              ]}
+            />
+          </>
         )}
       </Card>
 
       <Modal
         open={open}
-        title={editing ? `编辑 AI 模型：${editing.name}` : '添加 AI 模型配置'}
-        okText="保存配置"
+        title={editing ? `编辑模型：${editing.name}` : '添加 AI 模型'}
+        okText="保存"
         cancelText="取消"
         confirmLoading={saving}
         onOk={() => void handleSave()}
         onCancel={requestCloseModal}
-        width={600}
+        width={560}
         className="hub-modal-scroll"
       >
         <Flex vertical gap={12}>
           {saveError && <UnifiedErrorPanel error={saveError} onRetry={() => void handleSave()} />}
 
-          {/* Y11: Impact notice when editing default model */}
-          {editing?.isDefault && (
-            <Alert
-              type="warning"
-              showIcon
-              title="正在编辑当前全局默认模型"
-              description="修改服务商地址、模型名称或关闭图像输入能力，会直接影响 AI 流程助手和失败现场诊断的后续调用。"
-            />
-          )}
-
-          {/* Y07: Provider presets without overwriting manually entered values */}
-          <Card size="small" title="服务商预设">
-            <Flex vertical gap={8}>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                选择常用服务商可快速填入默认地址与模型；您已手动修改过的字段不会被覆盖。
-              </Typography.Text>
-              <Flex wrap gap={6}>
-                {AI_PROVIDER_PRESETS.map((p) => (
-                  <Button key={p.key} size="small" onClick={() => applyPreset(p)}>
-                    {p.label}
-                  </Button>
-                ))}
-              </Flex>
-            </Flex>
-          </Card>
+          <Flex wrap gap={6} align="center">
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>快速预设：</Typography.Text>
+            {AI_PROVIDER_PRESETS.map((p) => (
+              <Button key={p.key} size="small" onClick={() => applyPreset(p)}>
+                {p.label}
+              </Button>
+            ))}
+          </Flex>
 
           <Form
             form={form}
@@ -465,33 +467,27 @@ export default function AISettings() {
               });
             }}
           >
-            {/* Y06 Group 1: Connection */}
-            <Divider titlePlacement="start" plain style={{ marginBlock: '8px 12px' }}>1. 连接与鉴权</Divider>
             <Form.Item name="name" label="配置名称" rules={[{ required: true, whitespace: true, message: '请填写配置名称' }]}>
               <Input placeholder="例如：通义千问 Qwen-VL" />
             </Form.Item>
             <Form.Item
               name="baseUrl"
-              label={<InlineHelp term="Base URL" explanation="OpenAI 兼容接口根地址，服务端会自动拼接 /chat/completions（若地址已包含则保持原样）。" />}
+              label={<InlineHelp term="Base URL" explanation="OpenAI 兼容接口根地址，服务端会自动拼接 /chat/completions。" />}
               rules={[{ required: true, whitespace: true, message: '请填写有效的 http/https Base URL' }]}
             >
               <Input placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
             </Form.Item>
-            {/* Y09: Explicit key interaction: masked, leave blank to keep, explicit clear checkbox, never echo old value */}
+            <Form.Item name="model" label="模型名称" rules={[{ required: true, whitespace: true, message: '请填写模型名称' }]}>
+              <Input placeholder="例如：qwen-vl-max" />
+            </Form.Item>
             <Form.Item
               name="apiKey"
               label="API Key"
-              extra={
-                editing?.hasApiKey
-                  ? clearKey
-                    ? '保存后将清除已存储的密钥（适用于切换为免鉴权服务）。'
-                    : `已安全保存密钥（${editing.apiKeyHint}），留空表示保持原密钥不变；输入新值将覆盖原密钥。`
-                  : '本地 Ollama 等免鉴权服务可留空。'
-              }
+              extra={editing?.hasApiKey ? (clearKey ? '保存后将清空密钥' : `已保存（${editing.apiKeyHint}），留空不变`) : undefined}
             >
               <Input.Password
                 disabled={clearKey}
-                placeholder={editing?.hasApiKey ? '留空保持原密钥不变，或输入新密钥覆盖' : '例如：sk-xxxxxxxxxxxxxxxx'}
+                placeholder={editing?.hasApiKey ? '留空保持不变，或输入新密钥' : 'sk-...（免鉴权可留空）'}
                 autoComplete="new-password"
               />
             </Form.Item>
@@ -505,44 +501,37 @@ export default function AISettings() {
                     if (e.target.checked) form.setFieldValue('apiKey', '');
                   }}
                 >
-                  清除已保存的 API Key（显式清空，不回显旧值）
+                  清除已保存的 API Key
                 </Checkbox>
               </Form.Item>
             )}
-
-            {/* Y06 Group 2: Model */}
-            <Divider titlePlacement="start" plain style={{ marginBlock: '8px 12px' }}>2. 模型能力与默认项</Divider>
-            <Form.Item name="model" label="模型名称" rules={[{ required: true, whitespace: true, message: '请填写模型名称' }]}>
-              <Input placeholder="例如：qwen-vl-max" />
-            </Form.Item>
             <Flex gap={24} wrap>
-              <Form.Item name="vision" label="支持图像输入（Vision）" valuePropName="checked">
+              <Form.Item name="vision" label="视觉输入" valuePropName="checked">
                 <Switch checkedChildren="支持" unCheckedChildren="仅文本" />
               </Form.Item>
-              <Form.Item name="isDefault" label="设为全局默认模型" valuePropName="checked">
+              <Form.Item name="isDefault" label="设为默认模型" valuePropName="checked">
                 <Switch />
               </Form.Item>
             </Flex>
 
-            {/* Y06 Group 3: Parameters & Advanced */}
             <Collapse
               size="small"
-              defaultActiveKey={['params']}
               items={[
                 {
                   key: 'params',
-                  label: '3. 参数与高级选项',
+                  label: '高级参数（上下文窗口 / max_tokens）',
+                  forceRender: true,
                   children: (
                     <Flex vertical gap={4}>
                       <Form.Item
                         name="contextWindow"
-                        label={<InlineHelp term="上下文窗口（Token）" explanation="按模型实际支持容量填写，留空按 65536 估算，用于触发自动摘要裁剪。" />}
+                        label={<InlineHelp term="上下文窗口（Token）" explanation="留空按 65536 估算。" />}
                       >
                         <InputNumber style={{ width: '100%' }} min={4096} max={4000000} step={4096} placeholder="65536" />
                       </Form.Item>
                       <Form.Item
                         name="maxTokens"
-                        label={<InlineHelp term="最大输出（max_tokens）" explanation="留空默认 16384。思考模型（如 DeepSeek 思考版）建议设为 16384–32768。" />}
+                        label={<InlineHelp term="最大输出（max_tokens）" explanation="留空默认 16384，思考模型建议 16384–32768。" />}
                       >
                         <InputNumber style={{ width: '100%' }} min={256} max={262144} step={1024} placeholder="默认 16384" />
                       </Form.Item>
