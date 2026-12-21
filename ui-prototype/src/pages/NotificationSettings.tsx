@@ -1,3 +1,4 @@
+import { PlusOutlined, ApiOutlined, EditOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Flex, Form, Input, InputNumber, Modal, Popconfirm, QRCode, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, json } from '../api';
@@ -112,15 +113,9 @@ export default function NotificationSettings() {
     ? `${location.origin.replace(/^http/, 'ws')}/api/v1/notifications/${credential.receiver.id}/socket` : undefined;
 
   return <Flex vertical gap="middle">
-    <Alert
-      type="info"
-      showIcon
-      title="支持 WebSocket、HTTP Webhook 与微信 ClawBot 三种接收方式。"
-      description="流程节点通过名称选择接收端；修改名称不会改变节点绑定。使用微信 ClawBot 时无需公网 IP，扫码绑定并在微信给机器人发任意消息即可激活推送与回复。"
-    />
     {error && !editing && <Alert closable type="error" title={error} onClose={() => setError('')} />}
     {notice && <Alert closable type="success" title={notice} onClose={() => setNotice('')} />}
-    <div><Button type="primary" onClick={() => open('new')}>新增接收端</Button></div>
+    <div><Button type="primary" icon={<PlusOutlined />} onClick={() => open('new')}>新增接收端</Button></div>
     <Table<Receiver> rowKey="id" pagination={false} dataSource={rows} scroll={{ x: 680 }} columns={[
       { title: '名称', dataIndex: 'name' },
       {
@@ -148,7 +143,7 @@ export default function NotificationSettings() {
       {
         title: '操作',
         render: (_, r) => <Space>
-          <Button type="link" loading={testingId === r.id} onClick={async () => {
+          <Button type="link" icon={<ApiOutlined />} loading={testingId === r.id} onClick={async () => {
             setTestingId(r.id); setError(''); setNotice('');
             try {
               const res = await api<{ message: string }>(`/notifications/${r.id}/test`, { method: 'POST' });
@@ -156,7 +151,7 @@ export default function NotificationSettings() {
             } catch (e) { setError(`${r.name} 测试失败：${(e as Error).message}`); }
             finally { setTestingId(''); void refresh(); }
           }}>测试</Button>
-          <Button type="link" onClick={() => open(r)}>编辑</Button>
+          <Button type="link" icon={<EditOutlined />} onClick={() => open(r)}>编辑</Button>
           {r.transport === 'clawbot' ? <>
             <Button type="link" onClick={() => openBind(r)}>{r.status && r.status !== 'unbound' ? '重新绑定' : '扫码绑定'}</Button>
             {r.status && r.status !== 'unbound' && <Popconfirm title="解绑后将停止接收和推送微信消息。" onConfirm={async () => {
@@ -238,7 +233,7 @@ export default function NotificationSettings() {
         </>}
       </Flex>
     </Modal>
-    <Card size="small" title="设备离线主动告警（支持微信 ClawBot / Webhook / WebSocket）">
+    <Card size="small" title="设备离线告警">
       <Flex wrap gap="middle" align="center">
         <Space>
           <span>开启告警</span>

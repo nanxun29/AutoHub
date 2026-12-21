@@ -10,3 +10,18 @@
     min-width: 0;
   }
 }
+
+.task-actions {
+  display: grid;
+  grid-template-columns: minmax(150px, 240px) repeat(3, auto);
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+@media (max-width: 1120px) {
+  .task-actions { width: 100%; grid-template-columns: minmax(0, 1fr) auto auto auto; }
+}
+@media (max-width: 767px) {
+  .task-actions { grid-template-columns: minmax(0, 1fr) auto; }
+  .task-actions > span > button { width: 100%; }
+}

@@ -1,3 +1,4 @@
+import { Tabs } from 'antd';
 import { parseTaskRows } from './taskRows';
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
@@ -145,6 +146,7 @@ const groupedRoutes = [
   {
     path: '/group-monitor',
     name: '监控与诊断',
+    icon: NAV_ICONS.overview,
     routes: ROUTE_CATALOG.filter((r) => r.group === 'monitor').map((r) => ({
       path: r.path,
       name: r.name,
@@ -154,6 +156,7 @@ const groupedRoutes = [
   {
     path: '/group-automation',
     name: '自动化管理',
+    icon: NAV_ICONS.plugins,
     routes: ROUTE_CATALOG.filter((r) => r.group === 'automation').map((r) => ({
       path: r.path,
       name: r.name,
@@ -163,6 +166,7 @@ const groupedRoutes = [
   {
     path: '/group-system',
     name: '系统与集成',
+    icon: NAV_ICONS.settings,
     routes: ROUTE_CATALOG.filter((r) => r.group === 'system').map((r) => ({
       path: r.path,
       name: r.name,
@@ -1104,6 +1108,7 @@ function Manager({
   const [data, setData] = useState<WorkspaceData>();
   const [login, setLogin] = useState(false);
   const [error, setError] = useState('');
+  const [settingsTab, setSettingsTab] = useState('0');
   const [filter, setFilter] = useState('');
   const [selectedDevice, selectDevice] = useState('');
   const [selected, select] = useState<string[]>([]);
@@ -1514,7 +1519,7 @@ function Manager({
     <Select
       aria-label="执行设备"
       placeholder="选择设备"
-      style={{ width: isNarrow ? 'min(100%, calc(100vw - 24px))' : 240, maxWidth: '100%' }}
+      style={{ width: '100%', minWidth: 0 }}
       value={device?.id}
       onChange={handleSelectDevice}
       options={data.devices.map((target) => ({
@@ -1624,11 +1629,12 @@ function Manager({
   };
 
   const taskButtons = (
-    <Space wrap>
+    <div className="task-actions">
       {devicePicker}
-      <Button icon={ACTION_ICONS.add} disabled={!device || !data.versions.length} onClick={() => openDetailWithSnapshot({ kind: 'task' })}>
+      {device && data.versions.length > 0 && <Button icon={ACTION_ICONS.add} onClick={() => openDetailWithSnapshot({ kind: 'task' })}>
         新增任务
-      </Button>
+      </Button>}
+      {deviceTasks.length > 0 && <>
       <Checkbox checked={debug} disabled={runGuard.busy || !deviceTasks.length} onChange={(e) => setDebug(e.target.checked)}>
         单步调试
       </Checkbox>
@@ -1646,7 +1652,8 @@ function Manager({
           </Button>
         </span>
       </Tooltip>
-    </Space>
+      </>}
+    </div>
   );
 
   const filteredDevices = data.devices.filter((d) => {
@@ -1847,10 +1854,6 @@ function Manager({
       if (!target) return <Empty description="设备已删除" />;
       return (
         <Flex vertical gap="large">
-          <DeviceHealth
-            device={target}
-            unconfirmed={data!.runs.some((r) => r.deviceId === target.id && r.status === 'unconfirmed')}
-          />
           <Form
             key={target.id}
             layout="vertical"
@@ -1886,6 +1889,10 @@ function Manager({
               <Button onClick={closeDetailAndRestore}>取消</Button>
             </Space>
           </Form>
+          <DeviceHealth
+            device={target}
+            unconfirmed={data!.runs.some((r) => r.deviceId === target.id && r.status === 'unconfirmed')}
+          />
           <DeviceUpdate key={target.id} device={target} />
         </Flex>
       );
@@ -2113,7 +2120,7 @@ function Manager({
             if (!item.path) return children;
             const link = (
               <Link aria-label={item.name} to={item.path}>
-                {children}
+                <Space size={10}>{NAV_ICON_BY_PATH[item.path]}{children}</Space>
               </Link>
             );
             if (!siderCollapsed) return link;
@@ -2305,16 +2312,17 @@ function Manager({
                 page.path !== '/diagnostics' &&
                 page.path !== '/notifications' &&
                 page.path !== '/schedules' &&
-                page.path !== '/ai' && (
+                page.path !== '/ai' &&
+                (page.path !== '/plugins' || data.plugins.length > 0) && (
                   <Flex wrap align="center" justify="space-between" gap={10}>
-                    <Input.Search
+                    {(page.path !== '/tasks' || deviceTasks.length > 0) && <Input.Search
                       allowClear
                       placeholder={`搜索${page.name}`}
                       aria-label={`搜索${page.name}`}
                       style={{ width: isNarrow ? '100%' : 245, maxWidth: '100%' }}
                       value={filter}
                       onChange={(e) => setFilter(e.target.value)}
-                    />
+                    />}
                     {page.path === '/tasks' && taskButtons}
                   </Flex>
                 )}
@@ -2397,23 +2405,27 @@ function Manager({
                   {!settingsGroups.some(Boolean) && (
                     <HubEmptyState kind="no_match" title="没有匹配的设置项" onResetFilters={() => setFilter('')} />
                   )}
-                  <div hidden={!settingsGroups[0]}>
-                    <Card title="界面偏好与术语">
+                  {settingsGroups.some(Boolean) && <Tabs
+                    activeKey={settingsGroups[Number(settingsTab)] ? settingsTab : String(settingsGroups.indexOf(true))}
+                    onChange={setSettingsTab}
+                    items={[
+                      { key: '0', label: '界面偏好', icon: NAV_ICONS.settings, children: (
+                        <Card title="界面偏好与术语">
                       <Space wrap>
                         <Checkbox checked={compact} onChange={(e) => setCompact(e.target.checked)}>
                           紧凑布局
                         </Checkbox>
-                        <Button onClick={changeTheme}>{dark ? '切换到浅色主题' : '切换到深色主题'}</Button>
+                        <Button icon={dark ? ACTION_ICONS.themeLight : ACTION_ICONS.themeDark} onClick={changeTheme}>{dark ? '切换到浅色主题' : '切换到深色主题'}</Button>
                         <Button icon={ACTION_ICONS.search} onClick={() => setCommands(true)}>命令面板</Button>
                         <Button icon={ACTION_ICONS.help} onClick={() => setGlossaryOpen(true)}>查看术语表</Button>
                       </Space>
                     </Card>
-                  </div>
-                  <div hidden={!settingsGroups[1]}>
-                    <Card title="通知与提示偏好">
+                      ) },
+                      { key: '1', label: '消息提示', icon: NAV_ICONS.notifications, children: (
+                        <Card title="通知与提示偏好">
                       <Flex vertical gap={12}>
                         <Flex align="center" justify="space-between" wrap gap={12}>
-                          <span>页面已有明显结果时精简常规成功提示</span>
+                          <span>精简成功提示</span>
                           <Switch
                             checked={notifPrefs.suppressRoutineSuccess}
                             onChange={(checked) => {
@@ -2424,7 +2436,7 @@ function Manager({
                           />
                         </Flex>
                         <Flex align="center" justify="space-between" wrap gap={12}>
-                          <span>并发浮层提示数量上限（1–5）</span>
+                          <span>同时显示的提示数量（1–5）</span>
                           <InputNumber
                             min={1}
                             max={5}
@@ -2438,10 +2450,18 @@ function Manager({
                         </Flex>
                       </Flex>
                     </Card>
-                  </div>
-                  <div hidden={!settingsGroups[2]}><RetentionSettings /></div>
-                  <div hidden={!settingsGroups[3]}><ProjectBackup /></div>
-                  <div hidden={!settingsGroups[4]}><BackupSettings /></div>
+                      ) },
+                      { key: '2', label: '自动清理', icon: NAV_ICONS.logs, children: (
+                        <RetentionSettings />
+                      ) },
+                      { key: '3', label: '项目备份', icon: NAV_ICONS.plugins, children: (
+                        <ProjectBackup />
+                      ) },
+                      { key: '4', label: '配置备份', icon: NAV_ICONS.schedules, children: (
+                        <BackupSettings />
+                      ) }
+                    ].filter((_, index) => settingsGroups[index])}
+                  />}
                 </>
               )}
 
@@ -2453,17 +2473,7 @@ function Manager({
                   <HubEmptyState
                     kind="first_use"
                     title="尚未创建或导入插件"
-                    description="可使用在线节点编辑器创建自动化流程，或直接上传已打包的插件 ZIP。"
-                    primaryAction={
-                      <Space wrap>
-                        <Button type="primary" icon={ACTION_ICONS.add} onClick={() => history.push(editorPath())}>
-                          新建插件
-                        </Button>
-                        <Button icon={ACTION_ICONS.import} onClick={() => openDetailWithSnapshot({ kind: 'publish' })}>
-                          导入插件 ZIP
-                        </Button>
-                      </Space>
-                    }
+                    description="从右上角新建插件或上传 ZIP 文件。"
                   />
                 ) : (
                   <ProTable<WorkspaceData['plugins'][number]>
@@ -2594,9 +2604,6 @@ function Manager({
                       <Flex wrap align="center" justify="space-between" gap={8}>
                         <Typography.Text strong>已选 {runnable.length} 项任务</Typography.Text>
                         <Space wrap size={8}>
-                          <Button type="primary" size="small" icon={ACTION_ICONS.run} disabled={!!reason} onClick={() => setRunPreviewOpen(true)}>
-                            预览并执行
-                          </Button>
                           <Button
                             size="small"
                             disabled={data.devices.length <= 1}
@@ -2636,11 +2643,6 @@ function Manager({
                       kind="first_use"
                       title="暂无任务"
                       description=" "
-                      primaryAction={
-                        <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openDetailWithSnapshot({ kind: 'task' })}>
-                          新增任务
-                        </Button>
-                      }
                     />
                   ) : filteredDeviceTasks.length === 0 ? (
                     <HubEmptyState kind="no_match" onResetFilters={() => setFilter('')} />

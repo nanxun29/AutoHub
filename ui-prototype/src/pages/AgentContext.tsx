@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, Input, Modal, Popconfirm, Progress, Select, Space, Typography } from 'antd';
+import { Tabs, Collapse, Alert, Button, Flex, Input, Modal, Popconfirm, Progress, Select, Space, Typography } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { api, json } from '../api';
 
@@ -55,7 +55,10 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
     if (memory) { setContent(response.summary); setSuggested(true); }
     else setPreview({...response,plugin,prefix:prefix.map(({id,role,content})=>({id,role,content}))});
   });
-  return <Modal open title="上下文与项目记忆" onCancel={close} footer={null} width={560}>
+  return <Modal open title="上下文与项目记忆" onCancel={close} footer={null} width={640} centered styles={{body:{maxHeight:'72dvh',overflowY:'auto',overflowWrap:'anywhere'}}}>
+    {error && <Alert type="error" title={error} />}
+    <Tabs items={[
+      {key:'context',label:'对话上下文',children:(
     <Flex vertical gap={12}>
       {usage?.Window ? <>
         <Typography.Text>{usage.Estimated?'预计输入':'上次模型输入'} {usage.Tokens.toLocaleString()} / {usage.Window.toLocaleString()} tokens</Typography.Text>
@@ -71,11 +74,11 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
           <Flex key={key} justify="space-between"><span>{key}</span><span>约 {n.toLocaleString()}</span></Flex>)}
         <Typography.Text type="secondary">分类按内容长度估算，与模型计费可能不同。输入预算达到 75% 时裁剪，85% 时尝试压缩。</Typography.Text>
       </> : <Typography.Text type="secondary">首次模型请求后会显示用量。</Typography.Text>}
-      <details><summary>查看对话内容（{rows.length} 条）</summary>
-        <div style={{maxHeight:200,overflow:'auto',overflowWrap:'anywhere'}}>{rows.map(m=><p key={m.id}>{m.role==='user'?'你':'助手'} · {m.content.slice(0,320)}</p>)}</div>
-      </details>
+      <Collapse size="small" items={[{key:'messages',label:'对话内容（'+rows.length+' 条）',children:(
+        <div style={{overflowWrap:'anywhere'}}>{rows.map(m=><p key={m.id}>{m.role==='user'?'你':'助手'} · {m.content}</p>)}</div>
+      )}]} />
       {applies(compact,plugin,rows) && <Alert type="success" title={'早期对话约 ' + compact.before + ' → ' + compact.after + ' tokens'}
-        description={<details><summary>查看摘要</summary>{compact.summary}</details>}
+        description={<Collapse ghost size="small" items={[{key:'summary',label:'查看摘要',children:compact.summary}]} />}
         action={<Button disabled={busy || working} onClick={()=>{update();setPreview(undefined);}}>恢复原文</Button>} />}
       <Input value={hint} onChange={e=>setHint(e.target.value)} placeholder="压缩时重点保留的内容（可选）" />
       {preview && <Alert type="info" title={'摘要预览 · 约 '+preview.before+' → '+preview.after+' tokens'}
@@ -85,11 +88,13 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
           <Button onClick={()=>setPreview(undefined)}>放弃</Button>
         </Flex>} />}
       <Button disabled={busy || working || rows.length<5} onClick={()=>void summarize(false)}>压缩早期对话，保留最近 4 条</Button>
-      <Typography.Text type="secondary">应用后从下一轮生效，原文仍保留。已保存插件会同步摘要，压缩范围超出历史保留窗口时失效。</Typography.Text>
-      {error && <Alert type="error" title={error} />}
-      <Typography.Text strong>项目记忆</Typography.Text>
+      <Typography.Text type="secondary">摘要从下一轮生效，原文保留。</Typography.Text>
+    </Flex>
+      )},
+      {key:'memory',label:'项目记忆',children:(
+    <Flex vertical gap={12}>
       {!plugin ? '保存插件后可使用项目记忆。' : <>
-        <Typography.Text type="secondary">仅当前插件可见。优先加载最近更新的有效记忆，最多 20 条。已到期的记忆可续期或删除。</Typography.Text>
+        <Typography.Text type="secondary">仅当前插件可见，最多加载最近更新的 20 条有效记忆。</Typography.Text>
         {usage?.MemoryReferences?.length ? <Typography.Text type="secondary">本轮引用 {usage.MemoryReferences.length} 条记忆。列表标出送入模型的版本。</Typography.Text> : null}
         {notes.map(n=><div key={n.id} style={{overflowWrap:'anywhere'}}>
           {n.content}
@@ -121,5 +126,7 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
         </Space>
       </>}
     </Flex>
+      )},
+    ]} />
   </Modal>;
 }

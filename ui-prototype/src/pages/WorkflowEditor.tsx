@@ -1,4 +1,4 @@
-import { AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
+import { SaveOutlined, HistoryOutlined, PlayCircleOutlined, RollbackOutlined, AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   ApiOutlined, BulbOutlined, DownloadOutlined, ClearOutlined, SafetyCertificateOutlined, AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
   CodeOutlined, DeploymentUnitOutlined, DragOutlined, FieldTimeOutlined,
@@ -892,27 +892,30 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </>}
     <details><summary>高级设置</summary>
       <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
-      {!cases&&!step.disabled&&<details><summary>执行钩子与检查点</summary>
+      {!cases&&!step.disabled&&<details><summary>执行钩子与检查点{Object.values(step.hooks ?? {}).some(Boolean) ? ' · 已配置' : ''}</summary>
         <Typography.Text type="secondary">动作到达指定阶段时，把当前节点编号写入对应变量。留空关闭。</Typography.Text>
         {(['before','after','failure'] as const).map(key=><Field key={key} label={{before:'动作前',after:'成功后',failure:'失败后'}[key]}>
           <Input value={step.hooks?.[key]??''} maxLength={48} placeholder="变量名" onChange={e=>update({hooks:{...step.hooks,[key]:e.target.value||undefined}})}/>
         </Field>)}
         <Field label="成功后记录执行检查点"><Switch checked={!!step.hooks?.checkpoint} onChange={checkpoint=>update({hooks:{...step.hooks,checkpoint}})}/></Field>
       </details>}
-      {!cases&&!terminal&&!listener(step)&&<Field label="动作后等待画面稳定（毫秒）"><InputNumber min={100} max={5000} precision={0} placeholder="留空关闭" value={step.stableMs??null} onChange={v=>update({stableMs:v??undefined})}/></Field>}
-      {!cases && !terminal && !listener(step) && <Field label="后继识别超时（毫秒）">
-        <Flex vertical gap={4}>
-          <InputNumber aria-label="后继识别超时" placeholder="继承默认值" min={0} max={120000} precision={0}
-            value={step.timeout ?? null} onChange={timeout => update({timeout: timeout ?? undefined})} />
-          <Flex align="center" wrap gap={4}>
-            <Typography.Text type="secondary">
-              {step.timeout == null ? '继承' : '已单独设置，可恢复为'}{currentSubflowId ? '调用任务的默认值' :
-                inheritedDefaults?.timeout != null ? ' ' + inheritedDefaults.timeout + ' 毫秒' : '引擎默认值'}
-            </Typography.Text>
-            {step.timeout != null && <Button size="small" type="link" onClick={()=>update({timeout:undefined})}>恢复继承</Button>}
+      {!cases && !terminal && !listener(step) && <details>
+        <summary>等待与超时{step.stableMs != null || step.timeout != null ? ' · 已自定义' : ''}</summary>
+        <Field label="动作后等待画面稳定（毫秒）"><InputNumber min={100} max={5000} precision={0} placeholder="留空关闭" value={step.stableMs??null} onChange={v=>update({stableMs:v??undefined})}/></Field>
+        <Field label="后继识别超时（毫秒）">
+          <Flex vertical gap={4}>
+            <InputNumber aria-label="后继识别超时" placeholder="继承默认值" min={0} max={120000} precision={0}
+              value={step.timeout ?? null} onChange={timeout => update({timeout: timeout ?? undefined})} />
+            <Flex align="center" wrap gap={4}>
+              <Typography.Text type="secondary">
+                {step.timeout == null ? '继承' : '已单独设置，可恢复为'}{currentSubflowId ? '调用任务的默认值' :
+                  inheritedDefaults?.timeout != null ? ' ' + inheritedDefaults.timeout + ' 毫秒' : '引擎默认值'}
+              </Typography.Text>
+              {step.timeout != null && <Button size="small" type="link" onClick={()=>update({timeout:undefined})}>恢复继承</Button>}
+            </Flex>
           </Flex>
-        </Flex>
-      </Field>}
+        </Field>
+      </details>}
     </details>
     <Popconfirm title="删除此节点？" description="相关连线和任务入口也会清除。" onConfirm={remove}>
       <Button danger icon={<DeleteOutlined />}>删除节点</Button>
@@ -961,10 +964,12 @@ function ParameterNavigator() {
   </div>;
 }
 
-function ZoomBar({mapVisible, toggleMap}: {mapVisible:boolean; toggleMap:()=>void}) {
+function ZoomBar({mapVisible, toggleMap, boxSelect, toggleMode}: {boxSelect:boolean; toggleMode:()=>void; mapVisible:boolean; toggleMap:()=>void}) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
   return <Panel position="bottom-left" className="workflow-floating workflow-zoom">
+    <Button type={boxSelect?'primary':'text'} aria-label="切换框选和平移" aria-pressed={boxSelect}
+      title={boxSelect?'切换到平移':'切换到框选'} icon={boxSelect?<SelectOutlined/>:<DragOutlined/>} onClick={toggleMode} />
     <Button type="text" aria-label="缩小" icon={<MinusOutlined />} onClick={() => void zoomOut()} />
     <Button type="text" title="恢复原始比例" onClick={() => void zoomTo(1)}>{Math.round(zoom * 100)}%</Button>
     <Button type="text" aria-label="放大" icon={<PlusOutlined />} onClick={() => void zoomIn()} />
@@ -2549,16 +2554,16 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
           onClick={() => setAiAssistOpen(!aiAssistOpen)}>AI 助手{!aiAssistOpen && assistantNotice && <span role="status"> · {assistantNotice}</span>}</Button>
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
         <Dropdown trigger={['click']} menu={{ items: [
-          {key:'stash',label:'暂存当前流程',disabled:!id||locked,onClick:()=>stashDraft(false)},
-          {key:'restoreStash',label:'恢复暂存',disabled:!id||locked,onClick:()=>stashDraft(true)},
-          {key:'shareNodes',label:'导出所选片段',disabled:!group.length&&!selected,onClick:shareNodes},
-          {key:'importNodes',label:'导入节点片段',disabled:locked,onClick:()=>{setParsedSnippet(undefined);setSnippet('')}},
-          { key: 'library', label: '起始模板与真机录制', onClick: () => setLibrary(true) },
-          { key: 'simulate', label: '模拟执行', onClick: () => setAnalysisOpen(true) },
-          { key: 'history', label: '草稿历史', disabled: !draft.revision, onClick: ()=>void run(async()=>{
+          {key:'stash',icon: <SaveOutlined />, label: '暂存当前流程',disabled:!id||locked,onClick:()=>stashDraft(false)},
+          {key:'restoreStash',icon: <RollbackOutlined />, label: '恢复暂存',disabled:!id||locked,onClick:()=>stashDraft(true)},
+          {key:'shareNodes',icon: <DownloadOutlined />, label: '导出所选片段',disabled:!group.length&&!selected,onClick:shareNodes},
+          {key:'importNodes',icon: <UploadOutlined />, label: '导入节点片段',disabled:locked,onClick:()=>{setParsedSnippet(undefined);setSnippet('')}},
+          { key: 'library', icon: <PictureOutlined />, label: '起始模板与真机录制', onClick: () => setLibrary(true) },
+          { key: 'simulate', icon: <PlayCircleOutlined />, label: '模拟执行', onClick: () => setAnalysisOpen(true) },
+          { key: 'history', icon: <HistoryOutlined />, label: '草稿历史', disabled: !draft.revision, onClick: ()=>void run(async()=>{
           setArchive(await api(workflowPath(manifest.id)+'/history'));
         }) },
-          { key: 'validate', label: '保存并校验', onClick: () => void run(async () => {
+          { key: 'validate', icon: <CheckCircleOutlined />, label: '保存并校验', onClick: () => void run(async () => {
           const current = await save();
           await api(`${workflowPath(current.manifest.id)}/validate`, json('POST', { revision: current.revision }));
           void message.success('校验通过');
@@ -2663,25 +2668,22 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
           onClick={() => { setTab(undefined); setNodeFullscreen((v) => !v); }}>属性</Button>
       </div>}
       {showTools && <nav className="workflow-floating workflow-rail" aria-label="画布工具">
-        <Button size="small" aria-label="切换框选和平移" aria-pressed={boxSelect} title="切换框选和平移" type={boxSelect?'primary':'default'} onClick={()=>setBoxSelect(!boxSelect)}>{boxSelect?'框选':'平移'}</Button>
-        <small>面板</small>
         {sideTools.map(tool => <Tooltip key={tool.key} title={tab === tool.key ? null : tool.name} placement="right">
           <Button type={tab === tool.key ? 'primary' : 'text'} aria-label={tool.name} aria-expanded={tab === tool.key}
             icon={tool.icon} onClick={() => {
               openPanel(tab === tool.key ? undefined : tool.key);
             }} />
         </Tooltip>)}
-        <hr /><small>创建</small>
+        <hr />
         <Popover trigger="click" placement="right" title="节点库" open={paletteOpen}
           destroyOnHidden onOpenChange={setPaletteOpen}
           content={<div style={{width:'min(325px, 72vw)'}}>
             <NodeLibrary locked={locked} drag={item => {nodeDrag.current = item;}}
               choose={item => addStep(false, undefined, undefined, item)} />
           </div>}><Button type="text" aria-label="节点库" icon={<AppstoreOutlined />} disabled={locked} /></Popover>
-        <Tooltip title="起始模板与真机录制" placement="right"><Button type="text" aria-label="起始模板与真机录制" icon={<PictureOutlined/>} disabled={locked} onClick={()=>setLibrary(true)}/></Tooltip>
         <Tooltip title="添加节点 (N)" placement="right"><Button type="text" icon={<PlusOutlined />} aria-label="添加节点" disabled={locked} onClick={() => addStep()} /></Tooltip>
         <Tooltip title="添加循环" placement="right"><Button type="text" icon={<ReloadOutlined />} aria-label="添加循环" disabled={locked} onClick={() => addStep(true)} /></Tooltip>
-        <hr /><small>布局</small>
+        <hr />
         <Tooltip title="自动整理（可撤销）" placement="right"><Button type="text" aria-label="自动整理" disabled={locked} icon={<DeploymentUnitOutlined />} onClick={tidy} /></Tooltip>
         <Tooltip title="网格吸附" placement="right"><Button type={snap ? 'primary' : 'text'} aria-label="网格吸附" aria-pressed={snap} icon={<BlockOutlined />} onClick={() => setSnap(!snap)} /></Tooltip>
         <Popover trigger="click" placement="right" title="画布操作" content={<Flex vertical gap={6}>
@@ -2802,7 +2804,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
               {guideY && <div className="workflow-guide" style={{ top: moving.y, left: moving.x - 10000, width: 20000, borderTopWidth: 1 }} />}
             </ViewportPortal>}
             <Background gap={20} size={1.2} color={token.colorBorder} />
-            {showTools && <ZoomBar mapVisible={mapVisible} toggleMap={toggleMap} />}
+            {showTools && <ZoomBar boxSelect={boxSelect} toggleMode={()=>setBoxSelect(!boxSelect)} mapVisible={mapVisible} toggleMap={toggleMap} />}
             {trace.length>0&&<Panel position="bottom-center">
               <Button onClick={()=>setTrace([])}>清除模拟高亮 · 本画布 {path.visits.size} 个节点</Button>
             </Panel>}

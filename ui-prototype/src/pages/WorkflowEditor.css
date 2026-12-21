@@ -395,3 +395,15 @@
   }
 }
 
+
+@media (max-height: 680px) {
+  .workflow-rail { gap: 2px; }
+  .workflow-rail .ant-btn { width: 28px; height: 28px; }
+}
+@media (max-width: 767px) {
+  #workflow-node-panel, #workflow-plugin-panel {
+    max-height: calc(100% - 72px - env(safe-area-inset-bottom, 0px));
+  }
+}
+.workflow-fields details details { margin-inline-start: 12px; }
+.workflow-fields details details > summary { font-weight: 500; }

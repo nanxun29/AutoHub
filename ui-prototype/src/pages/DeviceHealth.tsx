@@ -76,7 +76,7 @@ export default function DeviceHealth({
           }
         />
       )}
-      <Descriptions
+      {(h || device.clientVersion) && <Descriptions
         title="设备状态"
         size="small"
         column={2}
@@ -90,11 +90,13 @@ export default function DeviceHealth({
             <span style={{color:'var(--ant-color-warning,#d48806)'}}>比服务器{(h.clockOffsetSeconds??0)>0?'快':'慢'}约 {Math.abs(h.clockOffsetSeconds??0)} 秒，建议开启自动校时</span>:'与服务器相差不超过 1 分钟'},
           { key: 'time', label: '状态更新', children: h ? displayTime(h.reportedAt) : '未上报' },
         ]}
-      />
-      <Typography.Text type="secondary">最近连接时手机端支持的功能</Typography.Text>
+      />}
+      {capabilities.length > 0 && <>
+      <Typography.Text type="secondary">支持的功能</Typography.Text>
       <Flex wrap gap={6}>
-        {capabilities.length ? capabilities.map(([key, label]) => <Tag key={key}>{label}</Tag>) : '暂无能力信息'}
+        {capabilities.map(([key, label]) => <Tag key={key}>{label}</Tag>)}
       </Flex>
+      </>}
     </Flex>
   );
 }

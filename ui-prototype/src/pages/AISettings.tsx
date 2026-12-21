@@ -1,3 +1,4 @@
+import { ApiOutlined as TestIcon, DownOutlined as MenuIcon, EditOutlined as EditIcon } from '@ant-design/icons';
 import {
   App,
   Button,
@@ -294,7 +295,7 @@ export default function AISettings() {
       <Card
         title={
           <Space size={8} wrap>
-            <span>AI 模型</span>
+            <span>模型列表</span>
             {defaultModel && <Tag color="blue">默认：{defaultModel.name}</Tag>}
           </Space>
         }
@@ -386,18 +387,18 @@ export default function AISettings() {
                 {
                   title: '操作',
                   fixed: 'right',
-                  width: 180,
+                  width: 230,
                   render: (_, r) => (
                     <Space size={4}>
                       <Button
                         size="small"
                         type="link"
-                        loading={testStates[r.id]?.status === 'testing'}
+                        icon={<TestIcon />} loading={testStates[r.id]?.status === 'testing'}
                         onClick={() => void handleTest(r)}
                       >
                         测试
                       </Button>
-                      <Button size="small" type="link" onClick={() => openModal(r)}>编辑</Button>
+                      <Button size="small" type="link" icon={<EditIcon />} onClick={() => openModal(r)}>编辑</Button>
                       <Dropdown
                         trigger={['click']}
                         menu={{
@@ -421,7 +422,7 @@ export default function AISettings() {
                           ],
                         }}
                       >
-                        <Button size="small" type="link">更多</Button>
+                        <Button size="small" type="link">更多 <MenuIcon /></Button>
                       </Dropdown>
                     </Space>
                   ),

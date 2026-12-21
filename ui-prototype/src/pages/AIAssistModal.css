@@ -587,3 +587,13 @@
   transition: padding-bottom 0.15s ease;
 }
 
+
+.ai-task-strip:not(:empty) { padding: 6px 16px; }
+.ai-chat-meta { flex-wrap: wrap; overflow-wrap: anywhere; }
+.ai-chat-msg-actions { flex-wrap: wrap; margin-inline-start: auto; }
+.ai-chat-msg-actions .ant-btn:not(.ant-btn-icon-only) { width: auto; padding-inline: 4px; }
+.ai-chat-composer-footer { flex-wrap: wrap; }
+.ai-task-strip { overflow-wrap: anywhere; overscroll-behavior: contain; }
+.ai-task-strip summary { cursor: pointer; padding-block: 4px; font-weight: 500; }
+.ai-task-strip details[open] { padding-inline-start: 8px; border-inline-start: 2px solid var(--ai-chat-border); }
+.ai-task-strip > div > details + button { margin-top: 4px; }

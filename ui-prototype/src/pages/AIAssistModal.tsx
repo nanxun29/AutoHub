@@ -1,5 +1,5 @@
 import {
-  PushpinOutlined, PushpinFilled,
+  SearchOutlined, PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
   ArrowDownOutlined,
   BugOutlined,
@@ -692,6 +692,18 @@ export default function AIAssistModal({
   const taskURL = '/plugins/' + encodeURIComponent(pluginId) + '/ai-tasks/';
   const activeTask = useRef('');
   const [taskRows, setTaskRows] = useState<TaskRow[]>([]);
+  const historyOptions = useMemo(() => {
+    const groups = new Map<string, {value:string; label:string}[]>();
+    for (const row of taskRows) {
+      const status = taskLabels[row.Status] ?? row.Status;
+      const date = new Date(row.UpdatedAt);
+      const time = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      const options = groups.get(status) ?? [];
+      options.push({value:row.ID, label:[status, row.Goal, time].filter(Boolean).join(' · ')});
+      groups.set(status, options);
+    }
+    return Array.from(groups, ([label, options]) => ({label, options}));
+  }, [taskRows]);
   const [selectedTask, setSelectedTask] = useState('');
   const [eventLog, setEventLog] = useState<TaskEvent[]>([]);
   const [progress, setProgress] = useState<Usage>();
@@ -1810,7 +1822,6 @@ export default function AIAssistModal({
               icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
           </Tooltip>}
           {loading&&<Button danger size="small" aria-label="停止当前回复" onClick={handleStop}><StopOutlined/></Button>}
-          {!loading&&<Button type="link" size="small" href="#/ai" target="_blank" rel="noopener noreferrer">模型配置</Button>}
           {configs.length > 0 && !loading && (
             <Select
               allowClear
@@ -1849,53 +1860,8 @@ export default function AIAssistModal({
               options={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
             />
           </Space>
-          <Popover trigger="click" placement="bottomRight" title="操作权限与搜索范围" content={
-            <Flex vertical gap={12} style={{width:'min(290px, 74vw)'}}>
-              <Flex align="center" justify="space-between">
-                <span>只改选中的节点</span>
-                <Switch size="small" aria-label="锁定编辑范围" checked={!!editTargets.length}
-                  disabled={loading||busyTask||effectiveReadOnly||(!editTargets.length&&(!selectedRefs.length||selectedRefs.length>100))}
-                  onChange={checked=>setEditTargets(checked?selectedRefs:[])}/>
-              </Flex>
-              <Segmented block aria-label="编辑权限" disabled={locked || loading} value={effectiveReadOnly ? 'readonly':'edit'}
-                options={[{value:'readonly',label:'只读'},{value:'edit',label:'允许编辑'}]}
-                onChange={value=>handlePermissionChange(value==='readonly'?'readonly':'edit')} />
-              {locked && <Typography.Text type="secondary">草稿已锁定，暂时只能查看。</Typography.Text>}
-              <Flex justify="space-between" align="center">
-                <span>允许操作设备</span>
-                <Switch size="small" aria-label="允许操作设备" checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
-                  disabled={!deviceId || effectiveReadOnly || loading} onChange={setAllowControl}/>
-              </Flex>
-              <Flex justify="space-between" align="center">
-                <span>自动应用修改</span>
-                <Switch size="small" aria-label="自动应用修改" checked={!effectiveReadOnly && liveSync}
-                  disabled={effectiveReadOnly || loading} onChange={setLiveSync}/>
-              </Flex>
-              <Flex justify="space-between" align="center">
-                <span>搜索所有插件</span>
-                <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={loading} onChange={setGlobalSearch}/>
-              </Flex>
-              <Typography.Text type="secondary">{effectiveReadOnly ? '仅分析和只读采集，不修改画布或操控设备。' :
-                liveSync ? '修改会自动写入草稿，可撤销本轮改动。' : '修改需要手动应用到画布。'}</Typography.Text>
-            </Flex>
-          }>
-            <Button size="small" aria-label="助手权限与范围" icon={effectiveReadOnly?<EyeOutlined/>:<EditOutlined/>}>
-              {effectiveReadOnly?'只读':liveSync?'自动应用':'手动应用'} <DownOutlined/>
-            </Button>
-          </Popover>
-          <Typography.Text type={lostDevice?'warning':'secondary'} style={{width:'100%',fontSize:12}} role="status">
-            {lostDevice?'设备已离线，请重新选择':!deviceId?'未选择设备':effectiveReadOnly||!allowControl?'设备仅查看':'设备可操控'}
-            {' · '}{globalSearch?'搜索所有插件':'仅搜索当前插件'}
-          </Typography.Text>
-        </div>
-
-        <div style={{ padding: '6px 16px', maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
-          {syncError && <Alert type="warning" title={syncError} action={<Popconfirm title="用服务器记录替换当前对话？请先复制未同步的内容。" onConfirm={()=>{
-            serverHydratedKeyRef.current='';
-            syncState.current={revision:0,written:'',queue:Promise.resolve(),blocked:false};
-            reloadSession(n=>n+1);
-          }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
-          <Button size="small" type="link" onClick={()=>setContextFocus('')}>上下文与记忆</Button>
+          <Space size={2}>
+          <Button size="small" icon={<CompassOutlined />} type="text" onClick={()=>setContextFocus('')}>上下文与记忆</Button>
           <Popover open={searchOpen} onOpenChange={setSearchOpen} trigger="click" title="查找当前对话" content={<Flex vertical gap={6} style={{width:'min(320px,80vw)',maxHeight:'50vh',overflowY:'auto'}}>
             <Input.Search allowClear value={historySearch} placeholder="消息、工具记录、修改摘要" onChange={e=>{setHistorySearch(e.target.value);setHitLimit(20)}}/>
             {historySearch.trim()&&<span>共 {historyHits.length} 条</span>}
@@ -1908,39 +1874,57 @@ export default function AIAssistModal({
               });
             }}>{hit.role==='user'?'我':'助手'} · {hit.text}</Button>)}
             {historyHits.length>hitLimit&&<Button onClick={()=>setHitLimit(n=>n+20)}>更多结果</Button>}
-          </Flex>}><Button size="small" type="link">搜索对话</Button></Popover>
+          </Flex>}><Button size="small" icon={<SearchOutlined />} type="text">搜索对话</Button></Popover>
+          </Space>
+          {(deviceId || lostDevice || globalSearch) && <Typography.Text type={lostDevice?'warning':'secondary'} style={{fontSize:12}} role="status">
+            {lostDevice?'设备已离线，请重新选择':deviceId?(effectiveReadOnly||!allowControl?'设备仅查看':'设备可操控'):null}
+            {globalSearch?' 搜索所有插件':''}
+          </Typography.Text>}
+        </div>
+
+        <div className="ai-task-strip" style={{ maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
+          {syncError && <Alert type="warning" title={syncError} action={<Popconfirm title="用服务器记录替换当前对话？请先复制未同步的内容。" onConfirm={()=>{
+            serverHydratedKeyRef.current='';
+            syncState.current={revision:0,written:'',queue:Promise.resolve(),blocked:false};
+            reloadSession(n=>n+1);
+          }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
           {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
             usage={progress} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} />}
-          {reviews.length > 0 && <details open><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
+          {reviews.length > 0 && <details><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
             {reviews.map(r=><details key={r.id}><summary>{r.status} · {r.question}</summary>
               {r.result && <div>{r.result}<br />耗时 {r.millis} ms · 输入 {r.estimated?'约 ':''}{r.tokens} tokens</div>}
             </details>)}</details>}
-          {tasks.length > 0 && <details open><summary>任务进度 · {completed.length}/{tasks.length}</summary>
+          {tasks.length > 0 && <details><summary>任务进度 · {completed.length}/{tasks.length}</summary>
             {tasks.map((t,i) => <div key={i}>{completed.includes(i+1)?'已完成':'待处理'} · {t}</div>)}</details>}
-          {saved && <Flex wrap="wrap" align="center" gap={8}>
-            <Select size="small" showSearch optionFilterProp="label" placeholder="搜索任务历史" style={{ width: 210 }} disabled={loading}
-              value={selectedTask || undefined} allowClear
-              options={taskRows.map(row => ({value:row.ID,label:(taskLabels[row.Status] ?? row.Status) + ' · ' + row.Goal}))}
-              onChange={id => {forgetTask(); setTasks([]); setSelectedTask(id ?? '');}} />
+          {saved && (taskRows.length > 0 || selectedTask || loading || progress?.Window) ? <Flex wrap="wrap" align="center" gap={8}>
+            {(taskRows.length > 0 || selectedTask) && <Select size="small" showSearch optionFilterProp="label"
+              aria-label="任务历史" placeholder={`任务历史（${taskRows.length}）`} style={{width:220,maxWidth:'100%'}}
+              popupMatchSelectWidth={false} styles={{popup:{root:{width:'min(420px, 85vw)'}}}}
+              disabled={loading} value={selectedTask || undefined} allowClear options={historyOptions}
+              onChange={id => {forgetTask(); setTasks([]); setSelectedTask(id ?? '');}} />}
             {progress?.Window ? <Button size="small" type="link" onClick={()=>setContextFocus('')}>
               上下文 {progress.Estimated ? '约 ' : ''}{progress.Tokens.toLocaleString()} / {progress.Window.toLocaleString()} · 重试 {retries}
             </Button> : null}
             {loading && <Button size="small" onClick={() => void controlTask('pause')}>暂停</Button>}
-          </Flex>}
+          </Flex> : null}
           {taskNotice && <div>{taskNotice}</div>}
           {saved && (loading || busyTask) && <Space.Compact block style={{ marginTop: 6 }}>
             <Input size="small" value={extraInput} maxLength={4000} placeholder="给执行中的任务追加指令"
               onChange={e => setExtraInput(e.target.value)} />
             <Button size="small" disabled={!extraInput.trim()} onClick={() => void controlTask('input')}>追加</Button>
           </Space.Compact>}
-          {snapshot && <div>
+          {snapshot && <div key={selectedTask}>
             <strong>{taskLabels[snapshot.Status]} {busyTask && snapshot.Stage}</strong>
-            <div>{snapshot.Goal}</div>
+            <Typography.Paragraph ellipsis={{rows:1, expandable:true, symbol:'展开'}} style={{margin:0}}>{snapshot.Goal}</Typography.Paragraph>
+            {snapshot.Error && <Typography.Text type="danger">{snapshot.Error}</Typography.Text>}
+            {snapshot.Steps?.some(step=>step.Unknown) && <div>存在结果未知的步骤，请展开核实。</div>}
             {snapshot.Summary && <details><summary>上下文摘要</summary><pre style={{whiteSpace:'pre-wrap'}}>{snapshot.Summary}</pre></details>}
             {eventLog.length > 0 && <details><summary>执行记录 · 最近 {eventLog.length} 条</summary>
               {eventLog.map(event => <div key={event.Seq}>#{event.Seq} {new Date(event.CreatedAt).toLocaleTimeString()} {event.Kind} {String(event.Payload?.label ?? event.Payload?.stage ?? event.Payload?.status ?? '')}</div>)}
             </details>}
-            {snapshot.Steps?.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}
+            {!!snapshot.Steps?.length && <details>
+              <summary>执行步骤 · {snapshot.Steps.length} 项 · {snapshot.Steps.filter(step=>!step.OK && !step.Unknown && !step.Pending).length} 失败</summary>
+              {snapshot.Steps.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}
               {step.CallSequence ? <details>
                 <summary>调用记录 #{step.CallSequence}{step.ResultSequence ? ' → #'+step.ResultSequence : ''}</summary>
                 <Typography.Text type="secondary">
@@ -1949,8 +1933,8 @@ export default function AIAssistModal({
                 {step.CallID && <div><Typography.Text copyable>{step.CallID}</Typography.Text></div>}
               </details> : null}
             </div>)}
-            {snapshot.Error && <div>{snapshot.Error}</div>}
-            {snapshot.Reply && <MarkdownView content={snapshot.Reply} />}
+            </details>}
+            {snapshot.Reply && <details><summary>任务回复</summary><MarkdownView content={snapshot.Reply} /></details>}
             {snapshot.Inbox?.map((v,i) => <div key={i}>待处理 · {v}</div>)}
             {busyTask ? <Space>
               <Button onClick={() => void controlTask('pause')}>暂停</Button>
@@ -2373,7 +2357,7 @@ export default function AIAssistModal({
           />
           <div className="ai-chat-composer-footer">
             <Space size={6} wrap>
-              <Tooltip title="快捷指令（也可直接输入 /）">
+              <Tooltip title={`快捷指令（/） · 画布 ${graph.nodes?.length ?? 0} 节点${selectedNodeLabel ? " · 选中 "+selectedNodeLabel : ""}`}>
                 <Button
                   size="small"
                   icon={<AppstoreOutlined />}
@@ -2396,11 +2380,40 @@ export default function AIAssistModal({
                   onClick={() => fileInputRef.current?.click()}
                 />
               </Tooltip>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                画布 {graph.nodes?.length ?? 0} 节点
-                {selectedNodeLabel ? ` · 选中「${selectedNodeLabel}」` : ''}
-
-              </Typography.Text>
+          <Popover trigger="click" placement="topLeft" title="操作权限与搜索范围" content={
+            <Flex vertical gap={12} style={{width:'min(290px, 74vw)'}}>
+              <Flex align="center" justify="space-between">
+                <span>只改选中的节点</span>
+                <Switch size="small" aria-label="锁定编辑范围" checked={!!editTargets.length}
+                  disabled={loading||busyTask||effectiveReadOnly||(!editTargets.length&&(!selectedRefs.length||selectedRefs.length>100))}
+                  onChange={checked=>setEditTargets(checked?selectedRefs:[])}/>
+              </Flex>
+              <Segmented block aria-label="编辑权限" disabled={locked || loading} value={effectiveReadOnly ? 'readonly':'edit'}
+                options={[{value:'readonly',label:'只读'},{value:'edit',label:'允许编辑'}]}
+                onChange={value=>handlePermissionChange(value==='readonly'?'readonly':'edit')} />
+              {locked && <Typography.Text type="secondary">草稿已锁定，暂时只能查看。</Typography.Text>}
+              <Flex justify="space-between" align="center">
+                <span>允许操作设备</span>
+                <Switch size="small" aria-label="允许操作设备" checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
+                  disabled={!deviceId || effectiveReadOnly || loading} onChange={setAllowControl}/>
+              </Flex>
+              <Flex justify="space-between" align="center">
+                <span>自动应用修改</span>
+                <Switch size="small" aria-label="自动应用修改" checked={!effectiveReadOnly && liveSync}
+                  disabled={effectiveReadOnly || loading} onChange={setLiveSync}/>
+              </Flex>
+              <Flex justify="space-between" align="center">
+                <span>搜索所有插件</span>
+                <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={loading} onChange={setGlobalSearch}/>
+              </Flex>
+              <Typography.Text type="secondary">{effectiveReadOnly ? '仅分析和只读采集，不修改画布或操控设备。' :
+                liveSync ? '修改会自动写入草稿，可撤销本轮改动。' : '修改需要手动应用到画布。'}</Typography.Text>
+            </Flex>
+          }>
+            <Button size="small" aria-label="助手权限与范围" icon={effectiveReadOnly?<EyeOutlined/>:<EditOutlined/>}>
+              {effectiveReadOnly?'只读':liveSync?'自动应用':'手动应用'} <DownOutlined/>
+            </Button>
+          </Popover>
             </Space>
             {loading ? (
               <Button size="small" danger icon={<StopOutlined />} onClick={handleStop}>
