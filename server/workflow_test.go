@@ -244,6 +244,25 @@ func testWorkflowAPI(t *testing.T, request func(string, string, any, string, int
 		t.Fatal(err)
 	}
 	request("POST", endpoint+"/publish", revision(), "", 400)
+	releasePath := "/plugins/" + graph.Manifest.ID + "/versions/" + version.Version
+	forkID := "fork-" + randomID()[:8]
+	fork := map[string]string{"id": forkID}
+	request("POST", releasePath+"/fork", fork, "", 404)
+	request("PUT", releasePath+"/sharing", map[string]bool{"shared": true}, "", 200)
+	copyView := read(request("POST", releasePath+"/fork", fork, "", 201))
+	if copyView.Manifest.ID != forkID || len(copyView.Images) != 1 || len(copyView.Nodes) != len(graph.Nodes) {
+		t.Fatalf("fork missing assets or nodes: %+v", copyView)
+	}
+	request("POST", releasePath+"/fork", fork, "", 409)
+	request("PUT", releasePath+"/sharing", map[string]bool{"shared": false}, "", 200)
+	request("POST", releasePath+"/fork", fork, "", 404)
+	if !bytes.Equal(request("GET", "/plugins/"+forkID+"/workflow/images?name=button.png", nil, "", 200), pngBytes) {
+		t.Fatal("unsharing broke pinned copy")
+	}
+	for _, kind := range []string{"agent", "events", "runs", "commands"} {
+		request("GET", "/activity?kind="+kind, nil, "", 200)
+	}
+	request("GET", "/activity?kind=invalid", nil, "", 400)
 	request("POST", endpoint+"/convert", map[string]string{"version": version.Version}, "", 409)
 	download := request("GET", "/device/plugins/"+graph.Manifest.ID+"/"+version.Version, nil, deviceToken, 200)
 	signature, err := base64.StdEncoding.DecodeString(version.Signature)

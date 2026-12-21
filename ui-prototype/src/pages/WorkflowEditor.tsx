@@ -2398,7 +2398,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
     {images.map((image) => {
       const references = draft.nodes.filter((node) => node.policy?.cases?.some(c=>c.spec && templatesFor(c.spec).includes(image.name)) || usesRecognition(node, (value) => templatesFor(value).includes(image.name), lookupNode));
       return <Card key={image.name} size="small">
-        <Flex gap="small" align="center"><Image src={imagePath(manifest.id, image.name)} alt={image.name} width={56} />
+        <Flex gap="small" align="center"><Image src={'/api/v1'+imagePath(manifest.id, image.name)} alt={image.name} width={56} />
           <div className="workflow-resource-name"><Typography.Text>{image.name}</Typography.Text><br />
             <Typography.Text type="secondary">{image.width} × {image.height}</Typography.Text></div></Flex>
         {resourceActions(image.name, references)}
