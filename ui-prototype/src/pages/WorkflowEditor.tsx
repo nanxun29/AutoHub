@@ -1,4 +1,4 @@
-import { EllipsisOutlined, BugOutlined, SaveOutlined, HistoryOutlined, PlayCircleOutlined, RollbackOutlined, AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
+import { RightOutlined, EllipsisOutlined, BugOutlined, SaveOutlined, HistoryOutlined, PlayCircleOutlined, RollbackOutlined, AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   ApiOutlined, BulbOutlined, DownloadOutlined, ClearOutlined, SafetyCertificateOutlined, AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
   CodeOutlined, DeploymentUnitOutlined, DragOutlined, FieldTimeOutlined,
@@ -611,7 +611,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     const captureMode = loopCapture;
     return <Form layout="vertical" component="div" disabled={disabled}>
       <Field label="节点名称"><Input value={step.label} onChange={(event) => update({ label: event.target.value })} /></Field>
-      <details open><summary>循环配置</summary>
+      <details open><summary><RightOutlined />循环配置</summary>
       <Field label="循环方式"><Select<LoopSpec['mode']> value={loop.mode} options={[
         { value: 'count', label: '固定次数' }, { value: 'recognition', label: '满足识别条件时完成' }, { value: 'screen', label: '滑动后画面无变化时完成' },
       ]} onChange={(mode) => update({ loop: { body: loop.body, mode, ...(mode === 'count' ? { limit: 3 } :
@@ -639,7 +639,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         <Typography.Paragraph type="secondary">连续两轮画面无明显变化后完成。框选列表内容，避开状态栏和动态图标。</Typography.Paragraph>
       </>}
       </details>
-      <details open><summary>连线配置</summary>
+      <details open><summary><RightOutlined />连线配置</summary>
       <Field label="循环体"><Select aria-label="循环体" options={destinations} allowClear value={loop.body} onChange={(value) => updateLoop({ body: value })} /></Field>
       <Field label="完成"><Select aria-label="完成" options={destinations} allowClear value={step.next} onChange={(next) => update({ next })} /></Field>
       <Field label="异常"><Select aria-label="异常" options={destinations} allowClear value={step.onError} onChange={(onError) => update({ onError })} /></Field>
@@ -655,7 +655,12 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
   }
 
   return <Form layout="vertical" component="div" disabled={disabled}>
+    <div className="node-identity">
     <Field label="节点名称"><Input aria-label="节点名称" maxLength={80} value={step.label} onChange={(event) => update({ label: event.target.value })} /></Field>
+    {!cases && !step.policy && !step.loop && <Field label="临时禁用">
+      <Switch aria-label="临时禁用" checked={!!step.disabled} onChange={(v) => update({disabled:v || undefined})} />
+    </Field>}
+    </div>
     {currentSubflowId && !listener(step) && (
       <div style={{ marginBottom: 8 }}>
         {isSubflowEntry
@@ -697,9 +702,8 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {listener(step) && <Alert type="info" title="全局监听 · 无需接入"
       description="每轮正常识别前检查，未命中立即继续。命中后执行动作和分支，分支结束后返回。持续命中会阻塞主流程，可设置冷却或次数上限。" />}
     {step.policy?.mode === 'condition' && <Typography.Text type="secondary">命中时执行动作，未命中时走指定分支。</Typography.Text>}
-    {(!step.policy || step.policy.mode === 'step') && <Button size="small" onClick={() => update({policy: step.policy ? undefined : policyDefaults('step')})}>
-      {step.policy ? '恢复默认识别' : '自定义识别策略'}</Button>}
-    {step.policy && <details open={!cases}><summary>识别策略</summary>
+    {step.policy && <details open={!cases}><summary><RightOutlined />识别策略</summary>
+      {step.policy.mode === 'step' && <Button size="small" onClick={() => update({policy:undefined})}>恢复默认识别</Button>}
       <Typography.Text type="secondary">
         {listener(step) ? '尝试次数按任务累计，填 0 表示不限。' :
           '每次进入重新计数。尝试次数和识别间隔填 0 时优先继承默认值。未配置默认次数时，0 表示不限次数。'}
@@ -731,10 +735,8 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </details>}
 
     {!cases && <>
-    {!step.policy && !step.loop && <Field label="临时禁用（跳过此节点）">
-      <Switch aria-label="临时禁用" checked={!!step.disabled} onChange={(v) => update({ disabled: v || undefined })} />
-    </Field>}
-    <details open><summary>识别配置</summary>
+    <details open={step.recognition !== 'DirectHit'}><summary><RightOutlined />识别配置<span className="node-summary-hint">{recognitionLabels[step.recognition]}</span></summary>
+    {!step.policy && <Button size="small" onClick={() => update({policy:policyDefaults('step')})}>自定义识别策略</Button>}
     <RecognitionFields uploadTemplate={uploadTemplate} spec={step} listener={listener(step)} controlled={!!step.policy} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
       models={models} nodes={references} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
       relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)}
@@ -751,11 +753,11 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </>}
     </details>
 
-    <details open><summary>动作配置</summary>
-    <Field label="动作"><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
+    <details open><summary><RightOutlined />动作配置</summary>
+    <Form.Item><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
       onChange={(action) => update({ ...actionDefaults(action),
         ...(appTestHints[action] ? { package: undefined } : {}), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
-        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined } : {}) })} /></Field>
+        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined } : {}) })} /></Form.Item>
     {step.action === 'Sleep' && <>
       <Field label="等待时长（毫秒）">
         <InputNumber aria-label="等待时长" min={100} max={300000} step={500} precision={0} style={{ width: '100%' }}
@@ -849,15 +851,15 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       <Input.TextArea aria-label="要逐键发送的文本" rows={2} placeholder="模拟键盘逐字符按键，适合自定义验证码框/屏蔽粘贴的输入框，例如 {{sms_code}} 或 {{raw | regex('\\d{4}')}}" value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
     </Field>}
     </details>
-    <details><summary>分组与备注</summary>
-      <Field label="所属分组标签（可选，如 登录 / 签到 / 兜底）">
+    <details><summary><RightOutlined />分组与备注</summary>
+      <Field label="所属分组">
         <Input placeholder="例如：签到流程" maxLength={32} value={step.group ?? ''} onChange={(e) => update({ group: e.target.value.trim() || undefined })} />
       </Field>
       <Field label="节点备注（可选）">
         <Input.TextArea rows={2} maxLength={300} placeholder="说明该节点用途或注意事项" value={step.note ?? ''} onChange={(e) => update({ note: e.target.value || undefined })} />
       </Field>
     </details>
-    <details><summary>连线配置</summary>
+    <details><summary><RightOutlined />连线配置</summary>
     {terminal ? (step.next || step.onError) && <Field label="终止节点">
       <Button onClick={() => update({ next: undefined, onError: undefined })}>清除出口连线</Button>
     </Field> : <>
@@ -890,9 +892,9 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </details>
 
     </>}
-    <details><summary>高级设置</summary>
+    <details><summary><RightOutlined />高级设置</summary>
       <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
-      {!cases&&!step.disabled&&<details><summary>执行钩子与检查点{Object.values(step.hooks ?? {}).some(Boolean) ? ' · 已配置' : ''}</summary>
+      {!cases&&!step.disabled&&<details><summary><RightOutlined />执行钩子与检查点{Object.values(step.hooks ?? {}).some(Boolean) ? ' · 已配置' : ''}</summary>
         <Typography.Text type="secondary">动作到达指定阶段时，把当前节点编号写入对应变量。留空关闭。</Typography.Text>
         {(['before','after','failure'] as const).map(key=><Field key={key} label={{before:'动作前',after:'成功后',failure:'失败后'}[key]}>
           <Input value={step.hooks?.[key]??''} maxLength={48} placeholder="变量名" onChange={e=>update({hooks:{...step.hooks,[key]:e.target.value||undefined}})}/>
@@ -900,7 +902,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         <Field label="成功后记录执行检查点"><Switch checked={!!step.hooks?.checkpoint} onChange={checkpoint=>update({hooks:{...step.hooks,checkpoint}})}/></Field>
       </details>}
       {!cases && !terminal && !listener(step) && <details>
-        <summary>等待与超时{step.stableMs != null || step.timeout != null ? ' · 已自定义' : ''}</summary>
+        <summary><RightOutlined />等待与超时{step.stableMs != null || step.timeout != null ? ' · 已自定义' : ''}</summary>
         <Field label="动作后等待画面稳定（毫秒）"><InputNumber min={100} max={5000} precision={0} placeholder="留空关闭" value={step.stableMs??null} onChange={v=>update({stableMs:v??undefined})}/></Field>
         <Field label="后继识别超时（毫秒）">
           <Flex vertical gap={4}>
@@ -927,9 +929,10 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
 }
 
 function ParameterNavigator() {
+  const [searching, setSearching] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<{label:string; value:number; target:HTMLElement}[]>([]);
-  const fields = () => root.current?.parentElement?.querySelector('.workflow-fields');
+  const fields = () => root.current?.closest('.ant-card-body')?.querySelector('.workflow-fields');
   function collect() {
     const labels = fields()?.querySelectorAll<HTMLElement>('.ant-form-item-label > label, details > summary');
     setItems(Array.from(labels ?? []).map((target,value) => {
@@ -953,13 +956,14 @@ function ParameterNavigator() {
     });
   }
   return <div ref={root} className="workflow-parameter-nav">
-    <Select<number> showSearch size="small" aria-label="搜索节点参数" placeholder="搜索参数或分组"
+    {searching ? <Select<number> autoFocus defaultOpen showSearch size="small" aria-label="搜索节点参数" placeholder="搜索参数或分组"
       optionFilterProp="label" value={null} notFoundContent="当前节点无匹配参数"
       onOpenChange={open=>{if(open) collect();}}
-      options={items.map(({label,value})=>({label,value}))} onChange={jump} />
+      options={items.map(({label,value})=>({label,value}))} onChange={value=>{jump(value);setSearching(false);}} onBlur={()=>setSearching(false)} />
+      : <Button size="small" type="text" icon={<SearchOutlined />} title="搜索节点参数" aria-label="搜索节点参数" onClick={()=>{collect();setSearching(true);}} />}
     <Dropdown trigger={['click']} menu={{items:[{key:'expand',label:'展开全部参数'},{key:'collapse',label:'折叠全部参数'}],
       onClick:({key})=>fields()?.querySelectorAll<HTMLDetailsElement>('details').forEach(section=>{section.open=key==='expand';})}}>
-      <Button size="small">分组</Button>
+      <Button size="small" type="text" title="展开或折叠分组" aria-label="分组" icon={<EllipsisOutlined />} />
     </Dropdown>
   </div>;
 }
@@ -988,7 +992,7 @@ const sideTools = [
 function PanelHandle({side,width,change}:{side:'left'|'right';width:number;change:(next:number)=>void}){
   const start=useRef({x:0,width});
   const left=side==='left';
-  const reset=()=>change(left?300:320);
+  const reset=()=>change(left?300:360);
   return <div role="separator" aria-label={left?'调整工具面板宽度':'调整属性面板宽度'} aria-orientation="vertical"
     aria-valuemin={280} aria-valuemax={540} aria-valuenow={width} tabIndex={0}
     title="拖动或按左右键调整宽度，双击恢复默认" className="workflow-resizer"
@@ -1103,8 +1107,8 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
     try{return clampWidth(Number(localStorage.getItem('autohub.workflow.tools'))||300);}catch{return 300;}
   });
   const [panelWidth, setPanelWidth] = useState(() => {
-    try { return clampWidth(Number(localStorage.getItem('autohub.workflow.width')) || 320); }
-    catch { return 320; }
+    try { return clampWidth(Number(localStorage.getItem('autohub.workflow.width')) || 360); }
+    catch { return 360; }
   });
   useEffect(() => {
     const timer=window.setTimeout(()=>{
@@ -2849,12 +2853,14 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
         </Space>}
         className={`workflow-sidebar workflow-node-sidebar${nodeFullscreen ? ' workflow-node-fullscreen' : ''}`}>
         <PanelHandle side="right" width={panelWidth} change={setPanelWidth}/>
+        <div className="node-panel-toolbar">
         <Segmented<'fields'|'debug'> block value={nodePage} onChange={setNodePage}
           options={[
             {value:'fields',icon:<SettingOutlined/>,label:'参数'},
             {value:'debug',icon:<BugOutlined/>,label:breakpoints[step.id]?.length ? '调试 · '+breakpoints[step.id].length+' 个断点' : '调试'},
           ]} />
         {nodePage === 'fields' && <ParameterNavigator />}
+        </div>
         <fieldset disabled={locked} className="workflow-fields">
           {nodePage === 'debug' && <div className="node-debug">
             <Flex vertical gap={8}>
@@ -2997,7 +3003,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
       <Dropdown trigger={['click']} menu={{items:[
         {key:'panels',label:'收起所有面板',onClick:()=>{setTab(undefined);setSelected(undefined);}},
         {key:'reset',label:'恢复默认布局',onClick:()=>{
-          setTab(undefined);setSelected(undefined);setPanelWidth(320);setToolWidth(300);
+          setTab(undefined);setSelected(undefined);setPanelWidth(360);setToolWidth(300);
           if(!mapVisible)toggleMap();
           void flow.current?.fitView({maxZoom:1,padding:0.18});
         }},

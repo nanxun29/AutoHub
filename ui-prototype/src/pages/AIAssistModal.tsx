@@ -1,7 +1,7 @@
 import {
   HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
-  ArrowDownOutlined,
+  ArrowDownOutlined, ArrowUpOutlined,
   BugOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -713,6 +713,7 @@ export default function AIAssistModal({
   const [eventLog, setEventLog] = useState<TaskEvent[]>([]);
   const [progress, setProgress] = useState<Usage>();
   const [contextFocus, setContextFocus] = useState<string>();
+  const [contextTab, setContextTab] = useState<'context'|'compact'>('context');
   const [compact, setCompact] = useState<Compact>();
   const memoryPlugin = saved ? pluginId.trim() : '';
   useEffect(() => {setCompact(undefined);setContextFocus(undefined);}, [memoryPlugin]);
@@ -1471,7 +1472,7 @@ export default function AIAssistModal({
 
   const selectSlashAction = (actionKey: SlashActionKey) => {
     if (actionKey === 'compact' || actionKey === 'context') {
-      setContextFocus('');setInput('');setSlashMenuForceOpen(false);return;
+      setContextTab(actionKey);setContextFocus('');setInput('');setSlashMenuForceOpen(false);return;
     }
     setSelectedAction(actionKey);
     setSlashMenuForceOpen(false);
@@ -1536,7 +1537,7 @@ export default function AIAssistModal({
     if (readingImage) return;
     const rawText = input.trim();
     const local = /^\/(compact|context)(?:\s+(.*))?$/s.exec(rawText);
-    if (local) {setContextFocus(local[2] ?? '');setInput('');return;}
+    if (local) {setContextTab(local[1]==='compact'?'compact':'context');setContextFocus(local[2] ?? '');setInput('');return;}
     const imgToSend = attachedImage;
     if (busyTask) return;
     if ((!rawText && !selectedAction && !imgToSend) || loading) return;
@@ -1817,6 +1818,7 @@ export default function AIAssistModal({
     ? SLASH_ACTIONS.find((a) => a.key === selectedAction)
     : undefined;
 
+  const usagePercent = progress?.Window ? Math.min(100, Math.round(100 * progress.Tokens / progress.Window)) : undefined;
   const responsiveDrawer = useResponsiveAIDrawer();
   const themeVars = {
     '--ai-chat-user-bg': token.colorPrimary,
@@ -1845,49 +1847,6 @@ export default function AIAssistModal({
       }
       extra={
         <Space size={6}>
-          {onDock && <Tooltip title={docked ? '切换为浮层' : '停靠到画布右侧'}>
-            <Button size="small" type="text" aria-label="停靠助手" aria-pressed={docked}
-              icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
-          </Tooltip>}
-          {loading&&<Button danger size="small" aria-label="停止当前回复" onClick={handleStop}><StopOutlined/></Button>}
-          {configs.length > 0 && !loading && (
-            <Select
-              allowClear
-              size="small"
-              aria-label="本轮模型" placeholder="默认模型"
-              style={{ width: 'min(150px, 30vw)' }}
-              value={configId}
-              onChange={setConfigId}
-              options={configs.map((c) => ({ value: c.id, label: `${c.name} (${c.model})` }))}
-            />
-          )}
-          {messages.length > 0 && (
-            <Popconfirm title="清空当前插件的对话记录？" okText="清空" cancelText="取消" onConfirm={handleClear}>
-              <Tooltip title="清空对话">
-                <Button size="small" type="text" icon={<DeleteOutlined />} disabled={loading} />
-              </Tooltip>
-            </Popconfirm>
-          )}
-        </Space>
-      }
-      styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}
-    >
-      <div className="ai-chat-container" style={themeVars}>
-        <div className="ai-chat-device-bar">
-          <Space size={6}>
-            <MobileOutlined />
-            <Select
-              allowClear
-              size="small"
-              aria-label="助手设备"
-              placeholder={onlineDevices.length > 0 ? '选择设备' : '暂无在线设备'}
-              disabled={onlineDevices.length === 0 || loading}
-              style={{ width: 145 }}
-              value={deviceId}
-              onChange={id=>{setLostDevice(false);setDeviceId(id);}}
-              options={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
-            />
-          </Space>
           <Space size={2}>
           {saved && (taskRows.length > 0 || selectedTask) && <Popover trigger="click" title="任务历史"
             open={historyOpen} onOpenChange={setHistoryOpen} content={<Select size="small" showSearch optionFilterProp="label"
@@ -1911,12 +1870,23 @@ export default function AIAssistModal({
             {historyHits.length>hitLimit&&<Button onClick={()=>setHitLimit(n=>n+20)}>更多结果</Button>}
           </Flex>}><Button size="small" icon={<SearchOutlined />} type="text" aria-label="搜索对话" title="搜索对话" /></Popover>
           </Space>
-          {(deviceId || lostDevice || globalSearch) && <Typography.Text type={lostDevice?'warning':'secondary'} style={{fontSize:12}} role="status">
-            {lostDevice?'设备已离线，请重新选择':deviceId?(effectiveReadOnly||!allowControl?'设备仅查看':'设备可操控'):null}
-            {globalSearch?' 搜索所有插件':''}
-          </Typography.Text>}
-        </div>
-
+          {onDock && <Tooltip title={docked ? '切换为浮层' : '停靠到画布右侧'}>
+            <Button size="small" type="text" aria-label="停靠助手" aria-pressed={docked}
+              icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
+          </Tooltip>}
+          {loading&&<Button danger size="small" aria-label="停止当前回复" onClick={handleStop}><StopOutlined/></Button>}
+          {messages.length > 0 && (
+            <Popconfirm title="清空当前插件的对话记录？" okText="清空" cancelText="取消" onConfirm={handleClear}>
+              <Tooltip title="清空对话">
+                <Button size="small" type="text" icon={<DeleteOutlined />} disabled={loading} />
+              </Tooltip>
+            </Popconfirm>
+          )}
+        </Space>
+      }
+      styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}
+    >
+      <div className="ai-chat-container" style={themeVars}>
         <div className="ai-task-strip" style={{ maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
           {syncError && <Alert type="warning" title={syncError} action={<Popconfirm title="用服务器记录替换当前对话？请先复制未同步的内容。" onConfirm={()=>{
             serverHydratedKeyRef.current='';
@@ -1924,7 +1894,7 @@ export default function AIAssistModal({
             reloadSession(n=>n+1);
           }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
           {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
-            usage={progress} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} />}
+            usage={progress} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} initialTab={contextTab} />}
           {reviews.length > 0 && <details><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
             {reviews.map(r=><details key={r.id}><summary>{r.status} · {r.question}</summary>
               {r.result && <div>{r.result}<br />耗时 {r.millis} ms · 输入 {r.estimated?'约 ':''}{r.tokens} tokens</div>}
@@ -1938,11 +1908,13 @@ export default function AIAssistModal({
               onChange={e => setExtraInput(e.target.value)} />
             <Button size="small" disabled={!extraInput.trim()} onClick={() => void controlTask('input')}>追加</Button>
           </Space.Compact>}
-          {snapshot && <div key={selectedTask}>
-            <strong>{taskLabels[snapshot.Status]} {busyTask && snapshot.Stage}</strong>
-            <Typography.Paragraph ellipsis={{rows:1, expandable:true, symbol:'展开'}} style={{margin:0}}>{snapshot.Goal}</Typography.Paragraph>
+          {snapshot && <div key={selectedTask} className="ai-task-snapshot">
+            <Flex align="center" gap={6}><Tag>{taskLabels[snapshot.Status]} {busyTask && snapshot.Stage}</Tag>
+            <Typography.Paragraph ellipsis={{rows:1, expandable:true, symbol:'展开'}} style={{margin:0}}>{snapshot.Goal}</Typography.Paragraph></Flex>
             {snapshot.Error && <Typography.Text type="danger">{snapshot.Error}</Typography.Text>}
             {snapshot.Steps?.some(step=>step.Unknown) && <div>存在结果未知的步骤，请展开核实。</div>}
+            {(snapshot.Summary || eventLog.length > 0 || !!snapshot.Steps?.length || snapshot.Reply) && <details>
+            <summary>任务详情{snapshot.Steps?.length ? ' · '+snapshot.Steps.length+' 步' : ''}</summary>
             {snapshot.Summary && <details><summary>上下文摘要</summary><pre style={{whiteSpace:'pre-wrap'}}>{snapshot.Summary}</pre></details>}
             {eventLog.length > 0 && <details><summary>执行记录 · 最近 {eventLog.length} 条</summary>
               {eventLog.map(event => <div key={event.Seq}>#{event.Seq} {new Date(event.CreatedAt).toLocaleTimeString()} {event.Kind} {String(event.Payload?.label ?? event.Payload?.stage ?? event.Payload?.status ?? '')}</div>)}
@@ -1960,7 +1932,9 @@ export default function AIAssistModal({
             </div>)}
             </details>}
             {snapshot.Reply && <details><summary>任务回复</summary><MarkdownView content={snapshot.Reply} /></details>}
+            </details>}
             {snapshot.Inbox?.map((v,i) => <div key={i}>待处理 · {v}</div>)}
+            <Flex wrap gap={8} align="center">
             {busyTask ? <Space>
               <Button onClick={() => void controlTask('pause')}>暂停</Button>
               <Button onClick={handleStop}>停止任务</Button>
@@ -1988,6 +1962,7 @@ export default function AIAssistModal({
                 forgetTask();
               }}>收回对话</Button>
             </>}
+            </Flex>
           </div>}
         </div>
         <div className="ai-chat-messages-wrap">
@@ -2327,7 +2302,23 @@ export default function AIAssistModal({
             style={{ display: 'none' }}
             onChange={handleFileChange}
           />
-          <Input.TextArea
+          <div className="ai-input-box">
+          <div className="ai-chat-device-bar">
+            <Select prefix={<MobileOutlined />}
+              allowClear
+              size="small"
+              aria-label="助手设备"
+              placeholder={onlineDevices.length > 0 ? '选择设备' : '暂无在线设备'}
+              disabled={onlineDevices.length === 0 || loading}
+              variant="filled" style={{ maxWidth: '100%', width: 160 }}
+              value={deviceId}
+              onChange={id=>{setLostDevice(false);setDeviceId(id);}}
+              options={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
+            />
+          {lostDevice && <Typography.Text type="warning" role="status">设备已离线，请重新选择</Typography.Text>}
+          {globalSearch && <Typography.Text type="secondary">搜索所有插件</Typography.Text>}
+        </div>
+          <Input.TextArea variant="borderless"
             autoSize={{minRows:2,maxRows:5}}
             aria-label="助手消息" placeholder="输入问题、粘贴截图或输入 / 选择指令"
             value={input}
@@ -2343,27 +2334,22 @@ export default function AIAssistModal({
             onKeyDown={handleKeyDown}
           />
           <div className="ai-chat-composer-footer">
-            <Space size={6} wrap>
+            <div className="ai-composer-controls">
               <Tooltip title={`快捷指令（/） · 画布 ${graph.nodes?.length ?? 0} 节点${selectedNodeLabel ? " · 选中 "+selectedNodeLabel : ""}`}>
                 <Button
                   size="small"
                   icon={<AppstoreOutlined />}
-                  type={slashMenuOpen ? 'primary' : 'default'}
+                  type={slashMenuOpen ? 'primary' : 'text'}
                   disabled={loading}
                   aria-label="快捷指令"
                   onClick={() => setSlashMenuForceOpen((prev) => !prev)}
                 />
               </Tooltip>
-              <Tooltip title="上下文与项目记忆">
-                <Button size="small" type="text" aria-label="上下文与记忆" onClick={()=>setContextFocus('')}
-                  icon={progress?.Window ? <Progress type="circle" size={17} strokeWidth={13} showInfo={false}
-                    percent={Math.min(100, Math.round(100*progress.Tokens/progress.Window))} /> : <CompassOutlined />} />
-              </Tooltip>
               <Tooltip title="上传或直接 Ctrl+V 粘贴截图">
                 <Button
                   size="small"
                   icon={<PictureOutlined />}
-                  type={attachedImage ? 'primary' : 'default'}
+                  type={attachedImage ? 'primary' : 'text'}
                   disabled={loading}
                   aria-label="上传截图"
                   onClick={() => fileInputRef.current?.click()}
@@ -2399,26 +2385,43 @@ export default function AIAssistModal({
                 liveSync ? '修改会自动写入草稿，可撤销本轮改动。' : '修改需要手动应用到画布。'}</Typography.Text>
             </Flex>
           }>
-            <Button size="small" aria-label="助手权限与范围" icon={effectiveReadOnly?<EyeOutlined/>:<EditOutlined/>}>
+            <Button type="text" size="small" aria-label="助手权限与范围" icon={effectiveReadOnly?<EyeOutlined/>:<EditOutlined/>}>
               {effectiveReadOnly?'只读':liveSync?'自动应用':'手动应用'} <DownOutlined/>
             </Button>
           </Popover>
-            </Space>
+            </div>
+          {configs.length > 0 && (
+            <Select
+              allowClear disabled={loading} variant="borderless"
+              size="small"
+              aria-label="本轮模型" placeholder="默认模型"
+              className="ai-chat-model" popupMatchSelectWidth={false} optionLabelProp="name"
+              styles={{popup:{root:{maxWidth:'85vw'}}}}
+              value={configId}
+              onChange={setConfigId}
+              options={configs.map((c) => ({ value: c.id, name: c.name, label: `${c.name} (${c.model})` }))}
+            />
+          )}
+            <div className="ai-send-controls">
+              <Tooltip title={usagePercent == null ? '上下文用量待统计' : `上下文已用 ${usagePercent}%`}>
+                <Button size="small" type="text" aria-label="上下文与记忆" onClick={()=>{setContextTab('context');setContextFocus('');}}
+                  icon={<Progress type="circle" size={19} strokeWidth={14} showInfo={false}
+                    strokeColor={usagePercent != null && usagePercent >= 85 ? token.colorWarning : token.colorPrimary}
+                    railColor={token.colorTextQuaternary} percent={usagePercent ?? 0} />} />
+              </Tooltip>
             {loading ? (
-              <Button size="small" danger icon={<StopOutlined />} onClick={handleStop}>
-                停止生成
-              </Button>
+              <Button shape="circle" danger aria-label="停止生成" title="停止生成" icon={<StopOutlined />} onClick={handleStop} />
             ) : (
               <Button
                 type="primary"
-                size="small"
-                icon={<SendOutlined />}
+                shape="circle" aria-label="发送" title="发送"
+                icon={<ArrowUpOutlined />}
                 disabled={readingImage || busyTask || (!input.trim() && !selectedAction && !attachedImage)}
                 onClick={() => void handleSend()}
-              >
-                发送
-              </Button>
+              />
             )}
+            </div>
+          </div>
           </div>
         </div>
       </div>

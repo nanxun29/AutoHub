@@ -1,4 +1,4 @@
-import { Tabs, Collapse, Alert, Button, Flex, Input, Modal, Popconfirm, Progress, Select, Space, Typography } from 'antd';
+import { theme, Tabs, Collapse, Alert, Button, Flex, Input, Modal, Popconfirm, Progress, Select, Space, Typography } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { api, json } from '../api';
 
@@ -6,10 +6,11 @@ type Note = { id: string; revision: number; source: string; content: string; upd
 import { applies, type Text, type Compact, type Summary } from './chatSummary';
 export type Usage = { TrimmedMessages?:number; SavedTokens?:number; ReportedInput?:number; Tokens: number; Window: number; ContextVersion?:number; DraftRevision?:number; Estimated: boolean; Breakdown?: Record<string,number>; MemoryReferences?: {id:string;revision:number;source:string;updatedAt:string}[] };
 const signature = (list: Text[]) => JSON.stringify(list.map(m => [m.id,m.role,m.content]));
-export default function AgentContext({plugin, configId, rows, usage, retries, close, busy, compact, update, focus}: {
+export default function AgentContext({plugin, configId, rows, usage, retries, close, busy, compact, update, focus, initialTab}: {
   plugin: string; configId?: string; rows: Text[]; usage?: Usage; retries?: number; close: () => void;
-  busy: boolean; compact?: Compact; update: (c?: Compact) => void; focus: string;
+  busy: boolean; compact?: Compact; update: (c?: Compact) => void; focus: string; initialTab: 'context'|'compact';
 }) {
+  const { token } = theme.useToken();
   const base = '/plugins/' + encodeURIComponent(plugin) + '/memories';
   const [notes,setNotes] = useState<Note[]>([]);
   const [note,setNote] = useState<Note>();
@@ -57,26 +58,28 @@ export default function AgentContext({plugin, configId, rows, usage, retries, cl
   });
   return <Modal open title="上下文与项目记忆" onCancel={close} footer={null} width={640} centered styles={{body:{maxHeight:'72dvh',overflowY:'auto',overflowWrap:'anywhere'}}}>
     {error && <Alert type="error" title={error} />}
-    <Tabs items={[
-      {key:'context',label:'对话上下文',children:(
+    <Tabs defaultActiveKey={initialTab} items={[
+      {key:'context',label:'上下文用量',children:(
+        <Flex vertical gap={16}>
+          {usage?.Window ? <>
+            <Flex align="center" gap={16} wrap>
+              <Progress type="circle" size={80} strokeColor={usage.Tokens/usage.Window >= 0.85 ? token.colorWarning : token.colorPrimary} percent={Math.min(100, Math.round(100*usage.Tokens/usage.Window))}/>
+              <Flex vertical gap={4}>
+                <Typography.Text strong>{usage.Estimated?'预计已用':'已用'} {usage.Tokens.toLocaleString()} / {usage.Window.toLocaleString()} tokens</Typography.Text>
+                <Typography.Text type="secondary">剩余 {Math.max(0, usage.Window-usage.Tokens).toLocaleString()} tokens</Typography.Text>
+              </Flex>
+            </Flex>
+            {Object.entries(usage.Breakdown ?? {}).map(([key,n]) =>
+              <Flex key={key} justify="space-between"><span>{key}</span><span>约 {n.toLocaleString()} tokens</span></Flex>)}
+            {!!usage.TrimmedMessages && <Typography.Text type="secondary">已裁剪 {usage.TrimmedMessages} 条，约节省 {(usage.SavedTokens??0).toLocaleString()} tokens</Typography.Text>}
+            {!!usage.ReportedInput && <Typography.Text type="secondary">累计输入 {usage.ReportedInput.toLocaleString()} tokens</Typography.Text>}
+            {!!retries && <Typography.Text type="secondary">重试 {retries} 次</Typography.Text>}
+            <Typography.Text type="secondary">分类用量为估算值。达到预算的 75% 时裁剪，85% 时尝试压缩。</Typography.Text>
+          </> : <Typography.Text type="secondary">首次模型请求后显示用量。</Typography.Text>}
+        </Flex>
+      )},
+      {key:'compact',label:'压缩对话',children:(
     <Flex vertical gap={12}>
-      {usage?.Window ? <>
-        <Typography.Text>{usage.Estimated?'预计输入':'上次模型输入'} {usage.Tokens.toLocaleString()} / {usage.Window.toLocaleString()} tokens{retries ? ' · 重试 '+retries+' 次' : ''}</Typography.Text>
-        <Progress showInfo={false} percent={Math.min(100,100*usage.Tokens/usage.Window)} />
-        {usage.ContextVersion ? <Typography.Text type="secondary">
-          本次任务上下文版本 {usage.ContextVersion}{usage.DraftRevision ? ' · 草稿版本 '+usage.DraftRevision : ''}
-        </Typography.Text> : null}
-        <Typography.Paragraph type="secondary">
-          本任务自动裁剪净减少 {usage.TrimmedMessages??0} 条消息，估计节省 {(usage.SavedTokens??0).toLocaleString()} tokens。
-          {usage.ReportedInput?'模型累计报告输入 '+usage.ReportedInput.toLocaleString()+' tokens。':'模型暂未报告实际输入用量。'}
-        </Typography.Paragraph>
-        {Object.entries(usage.Breakdown ?? {}).map(([key,n]) =>
-          <Flex key={key} justify="space-between"><span>{key}</span><span>约 {n.toLocaleString()}</span></Flex>)}
-        <Typography.Text type="secondary">分类按内容长度估算，与模型计费可能不同。输入预算达到 75% 时裁剪，85% 时尝试压缩。</Typography.Text>
-      </> : <Typography.Text type="secondary">首次模型请求后会显示用量。</Typography.Text>}
-      <Collapse size="small" items={[{key:'messages',label:'对话内容（'+rows.length+' 条）',children:(
-        <div style={{overflowWrap:'anywhere'}}>{rows.map(m=><p key={m.id}>{m.role==='user'?'你':'助手'} · {m.content}</p>)}</div>
-      )}]} />
       {applies(compact,plugin,rows) && <Alert type="success" title={'早期对话约 ' + compact.before + ' → ' + compact.after + ' tokens'}
         description={<Collapse ghost size="small" items={[{key:'summary',label:'查看摘要',children:compact.summary}]} />}
         action={<Button disabled={busy || working} onClick={()=>{update();setPreview(undefined);}}>恢复原文</Button>} />}

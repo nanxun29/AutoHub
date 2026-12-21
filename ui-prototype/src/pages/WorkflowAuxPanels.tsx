@@ -1,3 +1,4 @@
+import { ArrowRightOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
 import { Button, Flex, Input, InputNumber, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, type Device } from '../api';
@@ -220,14 +221,14 @@ export function SubflowCallFields({
           onChange={(subflowId) => update({ ...cur, subflowId })}
           options={selectable.map((sf) => ({ value: sf.id, label: `${sf.name}（${sf.nodeCount} 节点）` }))}
         />
-        <Flex gap={6}>
+        <Flex gap={8} wrap>
           {cur.subflowId && selectable.some((sf) => sf.id === cur.subflowId) && (
-            <Button size="small" type="primary" ghost onClick={() => onEnterSubflow(cur.subflowId)}>
-              进入子画布编辑
+            <Button size="small" icon={<ArrowRightOutlined />} type="link" onClick={() => onEnterSubflow(cur.subflowId)}>
+              进入子流程
             </Button>
           )}
           <Button
-            size="small"
+            size="small" type="text" icon={<PlusOutlined />}
             onClick={() => {
               const createdId = onCreateSubflow();
               if (createdId) update({ ...cur, subflowId: createdId });
@@ -238,7 +239,11 @@ export function SubflowCallFields({
         </Flex>
       </Flex>
     </Field>
-    <Field label="传入变量（可选，每行 变量名=值，支持 {{变量}}）">
+    <details className="subflow-arguments">
+      <summary><RightOutlined />参数与返回值
+        <span className="node-summary-hint">{current.error ? '输入有误' : cur.localInputs ? '局部作用域' : Object.keys(cur.inputs ?? {}).length ? Object.keys(cur.inputs ?? {}).length+' 个变量' : '可选'}</span>
+      </summary>
+    <Field label="传入变量（每行一个变量名=值）">
       <Input.TextArea
         aria-label="子流程入参变量"
         rows={2}
@@ -267,6 +272,7 @@ export function SubflowCallFields({
         {invalid && <div role="alert">请填写有效且不重复的目标变量名</div>}
       </Field>;
     })}
+    </details>
   </>;
 }
 
