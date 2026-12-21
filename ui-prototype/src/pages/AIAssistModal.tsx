@@ -1,5 +1,5 @@
 import {
-  SearchOutlined, PushpinOutlined, PushpinFilled,
+  HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
   ArrowDownOutlined,
   BugOutlined,
@@ -42,7 +42,7 @@ import {
   Tooltip,
   Typography,
   theme,
-  type MenuProps,
+  Progress, type MenuProps,
 } from 'antd';
 import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, TouchEvent, WheelEvent } from 'react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
@@ -679,7 +679,12 @@ export default function AIAssistModal({
   const [input, setInput] = useState('');
   const attachmentVersion = useRef(0);
   const [readingImage,setReadingImage] = useState(false);
-  const [expandedInput,setExpandedInput] = useState(false);
+  const inputHistory = useRef<{draft:string; items:string[]; index:number} | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  useEffect(() => {
+    inputHistory.current = null;
+    setHistoryOpen(false);
+  }, [pluginId, open, messages]);
   const [attachedImage, setAttachedImage] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [globalSearch, setGlobalSearch] = useState(false);
@@ -1554,7 +1559,7 @@ export default function AIAssistModal({
     setMessages(nextMessages);
     setReferences([]);
     setInput('');
-    setExpandedInput(false);
+    inputHistory.current = null;
     setAttachedImage(undefined);
     setSelectedAction(undefined);
     setSlashMenuForceOpen(false);
@@ -1779,6 +1784,29 @@ export default function AIAssistModal({
         return;
       }
     }
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.nativeEvent.isComposing &&
+        !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !slashMenuOpen) {
+      const field = e.currentTarget;
+      const up = e.key === 'ArrowUp';
+      if (field.selectionStart !== field.selectionEnd) return;
+      if (up ? input.slice(0,field.selectionStart).includes('\n') : input.slice(field.selectionEnd).includes('\n')) return;
+      if (!inputHistory.current) {
+        if (!up) return;
+        const items = messages.filter(m=>m.role==='user' && m.content.trim()).map(m=>m.content);
+        if (!items.length) return;
+        inputHistory.current = {draft:input,items,index:items.length};
+      }
+      e.preventDefault();
+      const history = inputHistory.current;
+      history.index = Math.max(0,history.index + (up ? -1 : 1));
+      const next = history.items[history.index] ?? history.draft;
+      if (history.index === history.items.length) inputHistory.current = null;
+      setInput(next);
+      requestAnimationFrame(() => {
+        if (field.value === next) field.setSelectionRange(next.length, next.length);
+      });
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void handleSend();
@@ -1861,7 +1889,14 @@ export default function AIAssistModal({
             />
           </Space>
           <Space size={2}>
-          <Button size="small" icon={<CompassOutlined />} type="text" onClick={()=>setContextFocus('')}>上下文与记忆</Button>
+          {saved && (taskRows.length > 0 || selectedTask) && <Popover trigger="click" title="任务历史"
+            open={historyOpen} onOpenChange={setHistoryOpen} content={<Select size="small" showSearch optionFilterProp="label"
+              aria-label="任务历史" placeholder={`任务历史（${taskRows.length}）`} style={{width:220,maxWidth:'100%'}}
+              popupMatchSelectWidth={false} styles={{popup:{root:{width:'min(420px, 85vw)'}}}}
+              disabled={loading} value={selectedTask || undefined} allowClear options={historyOptions}
+              onChange={id => {forgetTask(); setTasks([]); setHistoryOpen(false); setSelectedTask(id ?? '');}} />} >
+            <Button size="small" type="text" aria-label="任务历史列表" title="任务历史" icon={<HistoryOutlined />} />
+          </Popover>}
           <Popover open={searchOpen} onOpenChange={setSearchOpen} trigger="click" title="查找当前对话" content={<Flex vertical gap={6} style={{width:'min(320px,80vw)',maxHeight:'50vh',overflowY:'auto'}}>
             <Input.Search allowClear value={historySearch} placeholder="消息、工具记录、修改摘要" onChange={e=>{setHistorySearch(e.target.value);setHitLimit(20)}}/>
             {historySearch.trim()&&<span>共 {historyHits.length} 条</span>}
@@ -1874,7 +1909,7 @@ export default function AIAssistModal({
               });
             }}>{hit.role==='user'?'我':'助手'} · {hit.text}</Button>)}
             {historyHits.length>hitLimit&&<Button onClick={()=>setHitLimit(n=>n+20)}>更多结果</Button>}
-          </Flex>}><Button size="small" icon={<SearchOutlined />} type="text">搜索对话</Button></Popover>
+          </Flex>}><Button size="small" icon={<SearchOutlined />} type="text" aria-label="搜索对话" title="搜索对话" /></Popover>
           </Space>
           {(deviceId || lostDevice || globalSearch) && <Typography.Text type={lostDevice?'warning':'secondary'} style={{fontSize:12}} role="status">
             {lostDevice?'设备已离线，请重新选择':deviceId?(effectiveReadOnly||!allowControl?'设备仅查看':'设备可操控'):null}
@@ -1889,24 +1924,14 @@ export default function AIAssistModal({
             reloadSession(n=>n+1);
           }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
           {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
-            usage={progress} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} />}
+            usage={progress} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} />}
           {reviews.length > 0 && <details><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
             {reviews.map(r=><details key={r.id}><summary>{r.status} · {r.question}</summary>
               {r.result && <div>{r.result}<br />耗时 {r.millis} ms · 输入 {r.estimated?'约 ':''}{r.tokens} tokens</div>}
             </details>)}</details>}
           {tasks.length > 0 && <details><summary>任务进度 · {completed.length}/{tasks.length}</summary>
             {tasks.map((t,i) => <div key={i}>{completed.includes(i+1)?'已完成':'待处理'} · {t}</div>)}</details>}
-          {saved && (taskRows.length > 0 || selectedTask || loading || progress?.Window) ? <Flex wrap="wrap" align="center" gap={8}>
-            {(taskRows.length > 0 || selectedTask) && <Select size="small" showSearch optionFilterProp="label"
-              aria-label="任务历史" placeholder={`任务历史（${taskRows.length}）`} style={{width:220,maxWidth:'100%'}}
-              popupMatchSelectWidth={false} styles={{popup:{root:{width:'min(420px, 85vw)'}}}}
-              disabled={loading} value={selectedTask || undefined} allowClear options={historyOptions}
-              onChange={id => {forgetTask(); setTasks([]); setSelectedTask(id ?? '');}} />}
-            {progress?.Window ? <Button size="small" type="link" onClick={()=>setContextFocus('')}>
-              上下文 {progress.Estimated ? '约 ' : ''}{progress.Tokens.toLocaleString()} / {progress.Window.toLocaleString()} · 重试 {retries}
-            </Button> : null}
-            {loading && <Button size="small" onClick={() => void controlTask('pause')}>暂停</Button>}
-          </Flex> : null}
+          {saved && loading && <Button size="small" onClick={() => void controlTask('pause')}>暂停</Button>}
           {taskNotice && <div>{taskNotice}</div>}
           {saved && (loading || busyTask) && <Space.Compact block style={{ marginTop: 6 }}>
             <Input size="small" value={extraInput} maxLength={4000} placeholder="给执行中的任务追加指令"
@@ -2004,9 +2029,22 @@ export default function AIAssistModal({
               const hasFollowing = msgIdx < visible.length - 1;
               const hasParts = msg.role === 'assistant' && !!(msg.parts?.length || msg.content || msg.toolSteps?.length);
               const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && !hasParts;
+              const menu: MenuProps = {
+                items: [
+                  {key:'copy',label:'复制',icon:<CopyOutlined/>,onClick:()=>void handleCopyMessage(msg)},
+                  {key:'edit',label:'编辑',icon:<EditOutlined/>,disabled:loading,onClick:()=>handleStartEdit(msg)},
+                  msg.role==='assistant' ? {key:'quote',label:'引用回复',icon:<RollbackOutlined/>,disabled:loading,
+                    onClick:()=>{inputHistory.current=null;setInput(prev=>[prev,msg.content].filter(Boolean).join('\n'));}} : null,
+                  msg.role==='assistant' ? {key:'retry',label:'重新生成',icon:<ReloadOutlined/>,disabled:loading,onClick:()=>void handleRegenerate(msg.id)} : null,
+                  {type:'divider'},
+                  {key:'delete',label:'删除此条消息',danger:true,disabled:loading,icon:<DeleteOutlined/>,onClick:()=>handleDeleteMessage(msg.id,false)},
+                  hasFollowing ? {key:'cascade',label:'删除此条及之后全部（回滚）',danger:true,disabled:loading,
+                    icon:<RollbackOutlined/>,onClick:()=>handleDeleteMessage(msg.id,true)} : null,
+                ],
+              };
               return (
-                <div
-                  key={msg.id} data-chat-id={msg.id}
+                <Dropdown key={msg.id} trigger={['contextMenu']} menu={menu} disabled={isStreaming || isEditing}>
+                <div data-chat-id={msg.id}
                   className={`ai-chat-row ${msg.role === 'user' ? 'ai-chat-row-user' : 'ai-chat-row-assistant'}${isEditing ? ' ai-chat-row-editing' : ''}`}
                 >
                   <div
@@ -2163,7 +2201,6 @@ export default function AIAssistModal({
                     <div className={`ai-chat-meta ${msg.role === 'user' ? 'ai-chat-meta-user' : ''}`}>
                       {msg.role === 'assistant' && msg.model && <span>{msg.model}</span>}
                       <div className="ai-chat-msg-actions">
-                        <Button size="small" type="text" disabled={loading} onClick={()=>setInput(prev=>[prev,msg.content].filter(Boolean).join('\n'))}>{msg.role==='user'?'复用':'引用回复'}</Button>
                         <Tooltip title="复制内容">
                           <Button
                             size="small"
@@ -2183,65 +2220,14 @@ export default function AIAssistModal({
                             onClick={() => handleStartEdit(msg)}
                           />
                         </Tooltip>
-                        {msg.role === 'assistant' && (
-                          <Tooltip title="重新生成此回复">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<ReloadOutlined />}
-                              aria-label="重新生成"
-                              disabled={loading}
-                              onClick={() => void handleRegenerate(msg.id)}
-                            />
-                          </Tooltip>
-                        )}
-                        {hasFollowing ? (
-                          <Dropdown
-                            trigger={['click']}
-                            disabled={loading}
-                            menu={{
-                              onClick: ({ key }) => handleDeleteMessage(msg.id, key === 'cascade'),
-                              items: [
-                                {
-                                  key: 'single',
-                                  icon: <DeleteOutlined />,
-                                  label: '仅删除此条消息',
-                                },
-                                {
-                                  key: 'cascade',
-                                  icon: <RollbackOutlined />,
-                                  danger: true,
-                                  label: '删除此条及之后全部（回滚）',
-                                },
-                              ] satisfies MenuProps['items'],
-                            }}
-                          >
-                            <Tooltip title="删除或从此条回滚">
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<DeleteOutlined />}
-                                aria-label="删除消息"
-                                disabled={loading}
-                              />
-                            </Tooltip>
-                          </Dropdown>
-                        ) : (
-                          <Tooltip title="删除此条消息">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<DeleteOutlined />}
-                              aria-label="删除消息"
-                              disabled={loading}
-                              onClick={() => handleDeleteMessage(msg.id, false)}
-                            />
-                          </Tooltip>
-                        )}
+                        <Dropdown trigger={['click']} menu={menu}>
+                          <Button size="small" type="text" aria-label="更多消息操作" icon={<EllipsisOutlined />} />
+                        </Dropdown>
                       </div>
                     </div>
                   )}
                 </div>
+                </Dropdown>
               );
             })
           )}
@@ -2342,11 +2328,12 @@ export default function AIAssistModal({
             onChange={handleFileChange}
           />
           <Input.TextArea
-            autoSize={expandedInput ? {minRows:5,maxRows:9} : {minRows:2,maxRows:5}}
+            autoSize={{minRows:2,maxRows:5}}
             aria-label="助手消息" placeholder="输入问题、粘贴截图或输入 / 选择指令"
             value={input}
             disabled={loading}
             onChange={(e) => {
+              inputHistory.current = null;
               setInput(e.target.value);
               if (!e.target.value.startsWith('/')) {
                 setSlashMenuForceOpen(false);
@@ -2367,9 +2354,11 @@ export default function AIAssistModal({
                   onClick={() => setSlashMenuForceOpen((prev) => !prev)}
                 />
               </Tooltip>
-              <Button size="small" type="text" aria-label="展开输入框" aria-pressed={expandedInput}
-                title={expandedInput?'收起输入框':'展开输入框'} onClick={()=>setExpandedInput(!expandedInput)}
-                icon={expandedInput?<DownOutlined/>:<ArrowDownOutlined rotate={180}/>}/>
+              <Tooltip title="上下文与项目记忆">
+                <Button size="small" type="text" aria-label="上下文与记忆" onClick={()=>setContextFocus('')}
+                  icon={progress?.Window ? <Progress type="circle" size={17} strokeWidth={13} showInfo={false}
+                    percent={Math.min(100, Math.round(100*progress.Tokens/progress.Window))} /> : <CompassOutlined />} />
+              </Tooltip>
               <Tooltip title="上传或直接 Ctrl+V 粘贴截图">
                 <Button
                   size="small"

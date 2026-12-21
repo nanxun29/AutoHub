@@ -1,4 +1,4 @@
-import { SaveOutlined, HistoryOutlined, PlayCircleOutlined, RollbackOutlined, AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
+import { EllipsisOutlined, BugOutlined, SaveOutlined, HistoryOutlined, PlayCircleOutlined, RollbackOutlined, AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   ApiOutlined, BulbOutlined, DownloadOutlined, ClearOutlined, SafetyCertificateOutlined, AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
   CodeOutlined, DeploymentUnitOutlined, DragOutlined, FieldTimeOutlined,
@@ -1058,7 +1058,9 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
   const [analysisOpen,setAnalysisOpen] = useState(false);
   const [archive,setArchive] = useState<{revision:number;archivedAt:string;version:string;nodes:number;assets:number}[]>();
   const [saveError, setSaveError] = useState('');
-  const [autoSavedAt, setAutoSavedAt] = useState('');
+  const flowBar = useRef<HTMLDivElement>(null);
+  const [nodePage, setNodePage] = useState<'fields'|'debug'>('fields');
+  const [debugSource, setDebugSource] = useState<'draft'|'installed'>('draft');
   const editSeqRef = useRef(0);
   const [tab, setTab] = useState<typeof sideTools[number]['key']>();
   const [nodeFullscreen, setNodeFullscreen] = useState(false);
@@ -1942,7 +1944,6 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
     if (!draft.revision) { undo.current = []; redo.current = []; }
     setDraft(saved);
     setSaveError('');
-    setAutoSavedAt('');
     setDirty(false);
     // Keep the current canvas on the first save while making browser refresh reopen this draft.
     if (!id) window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#${editorPath(saved.manifest.id)}`);
@@ -2015,6 +2016,21 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
     finally { setBusy(false); }
   }
 
+  useEffect(() => { setNodePage('fields'); }, [selected, activeSubflowId]);
+  useEffect(() => {
+    const bar = flowBar.current;
+    if (!bar) return;
+    const scroll = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY) || bar.scrollWidth <= bar.clientWidth) return;
+      e.preventDefault();
+      bar.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bar.clientWidth : 1);
+    };
+    bar.addEventListener('wheel', scroll, {passive:false});
+    return () => bar.removeEventListener('wheel', scroll);
+  }, [mode, !!draft]);
+  useEffect(() => {
+    flowBar.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest', inline:'nearest'});
+  }, [activeSubflowId, mode, !!draft]);
   const step = activeNodes.find(({ id }) => id === selected);
   const edge = edges.find(item => item.id === selectedEdge);
   const edgeChoices = useMemo(() => {
@@ -2308,7 +2324,6 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
         taskDefaults: snapDraft.taskDefaults,
       })).then((saved) => {
         setSaveError('');
-        setAutoSavedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
         if (editSeqRef.current === snapSeq) {
           setDraft(saved);
           setDirty(false);
@@ -2316,7 +2331,6 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
           setDraft((cur) => cur && ({ ...cur, revision: saved.revision }));
         }
       }).catch((error) => {
-        setAutoSavedAt('');
         setSaveError(error instanceof Error ? error.message : '请检查网络连接');
       });
     }, 3000);
@@ -2461,8 +2475,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
         openPanel('settings');
       }}>{manifest.name || '未命名插件'}</button>
       <Typography.Text type="secondary" className="workflow-version">{manifest.version}</Typography.Text>
-      {unsaved ? <span className="workflow-unsaved" title="未保存"><span>未保存</span></span>
-        : autoSavedAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>已自动保存 {autoSavedAt}</Typography.Text>}
+      {unsaved && <span className="workflow-unsaved" role="img" aria-label="未保存" title="未保存" />}
       <span style={{ flex: 1 }} />
       {mode === 'canvas' && <>
         <Space.Compact>
@@ -2537,7 +2550,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
                 onConfirm={()=>run(async()=>{
                   const restored=await api<Draft>(workflowPath(manifest.id)+'/restore',json('POST',{revision:draft.revision,target:entry.revision}));
                   undo.current=[];redo.current=[];setGroup([]);setSelected(undefined);setSelectedEdge(undefined);setActiveSubflowId(null);
-                  setDraft(restored);setDirty(false);setSaveError('');setAutoSavedAt('');setArchive(undefined);
+                  setDraft(restored);setDirty(false);setSaveError('');setArchive(undefined);
                   void message.success('已创建修订 '+restored.revision);
                 })}>
                 <Button disabled={unsaved||locked}>恢复</Button>
@@ -2584,7 +2597,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
       </Space>
     </header>
     {mode === 'canvas' && (
-      <div className="workflow-subflow-bar" role="tablist" aria-label="画布切换">
+      <div ref={flowBar} className="workflow-subflow-bar" role="tablist" aria-label="画布切换">
         <button
           type="button"
           role="tab"
@@ -2603,7 +2616,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
             {key:'delete',label:'删除子流程',danger:true,onClick:()=>deleteSubflow(sf.id)},
           ]};
           return <Dropdown key={sf.id} menu={menu} trigger={['contextMenu']} disabled={locked}>
-            <span style={{display:'inline-flex',alignItems:'center',flexShrink:0}} draggable={!locked}
+            <span className="workflow-stage-chip" draggable={!locked}
               onDragStart={e=>{dragSubflow.current=sf.id;e.dataTransfer.setData('text/plain',sf.id);}}
               onDragEnd={()=>{dragSubflow.current='';}}
               onDragOver={e=>{if(dragSubflow.current)e.preventDefault();}}
@@ -2613,7 +2626,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
                 onClick={()=>switchCanvas(sf.id)} onDoubleClick={()=>{if(!locked)renameSubflow(sf.id);}}>
                 <ApartmentOutlined style={{fontSize:12}} /> {sf.name} <span className="workflow-subflow-count">({sf.nodes.length})</span>
               </button>
-              <Dropdown menu={menu} trigger={['click']} disabled={locked}><Button type="text" size="small" disabled={locked} aria-label={sf.name+'更多操作'}>⋯</Button></Dropdown>
+              <Dropdown menu={menu} trigger={['click']} disabled={locked}><Button type="text" size="small" disabled={locked} aria-label={sf.name+'更多操作'} icon={<EllipsisOutlined />} /></Dropdown>
             </span>
           </Dropdown>;
         })}
@@ -2836,20 +2849,27 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
         </Space>}
         className={`workflow-sidebar workflow-node-sidebar${nodeFullscreen ? ' workflow-node-fullscreen' : ''}`}>
         <PanelHandle side="right" width={panelWidth} change={setPanelWidth}/>
-        <ParameterNavigator />
+        <Segmented<'fields'|'debug'> block value={nodePage} onChange={setNodePage}
+          options={[
+            {value:'fields',icon:<SettingOutlined/>,label:'参数'},
+            {value:'debug',icon:<BugOutlined/>,label:breakpoints[step.id]?.length ? '调试 · '+breakpoints[step.id].length+' 个断点' : '调试'},
+          ]} />
+        {nodePage === 'fields' && <ParameterNavigator />}
         <fieldset disabled={locked} className="workflow-fields">
-          <details className="node-debug">
-            <summary>调试与断点 · {breakpoints[step.id]?.length ?? 0}</summary>
+          {nodePage === 'debug' && <div className="node-debug">
             <Flex vertical gap={8}>
               <Typography.Text type="secondary" copyable>{step.id}</Typography.Text>
               <Select mode="multiple" placeholder="选择断点阶段" aria-label="断点阶段" value={breakpoints[step.id] ?? []}
                 options={['识别前', '动作前', '动作后'].map(value => ({ value, label: value }))}
                 onChange={values => setBreakpoints(prev => ({ ...prev, [step.id]: values }))} />
+              <Segmented<'draft'|'installed'> block size="small" value={debugSource} onChange={setDebugSource}
+                options={[{value:'draft',label:'当前草稿'},{value:'installed',label:'已安装版本'}]} />
+              {debugSource === 'draft' ? <>
               <Select aria-label="草稿调试入口" placeholder="选择草稿任务入口"
                 value={debugEntry ?? manifest.tasks[0]?.id}
                 options={manifest.tasks.map(task=>({value:task.id,label:task.name+' · '+task.entry}))}
                 onChange={setDebugEntry}/>
-              <Select placeholder="选择在线设备直接热调试当前草稿" aria-label="草稿热调试设备" value={draftDebugDevice}
+              <Select placeholder="选择在线设备" aria-label="草稿热调试设备" value={draftDebugDevice}
                 onChange={setDraftDebugDevice} options={devices.filter(online).map(d => ({ value: d.id, label: d.name }))} />
               <Space wrap>
                 {['热调试此节点', '热调试草稿'].map((text, index) => <Button key={text} type={index === 0 ? 'primary' : 'default'}
@@ -2875,8 +2895,9 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
                     setDebugStage(''); setEnded(''); setLogs([]); setDebugRun(started);
                   })}>{text}</Button>)}
               </Space>
-              <Typography.Text type="secondary">草稿热调试无需发布版本号，自动保存后直接下发临时签名包试跑。</Typography.Text>
-              <Select placeholder="或选择设备上的已安装任务" aria-label="调试任务" value={chosen?.id}
+              <Typography.Text type="secondary">自动保存后下发临时包，不发布版本。</Typography.Text>
+              </> : <>
+              <Select placeholder="选择已安装任务" aria-label="调试任务" value={chosen?.id}
                 onChange={id => { setDebugTask(id); setAppDevice(undefined); }} options={debugTasks.map(t => {
                   const device = devices.find(d => d.id === t.deviceId)!;
                   return { value: t.id, label: device.name + ' · ' + t.name + ' · ' + device.installed[id] };
@@ -2891,8 +2912,10 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
                     setDebugStage(''); setEnded(''); setLogs([]); setDebugRun(started);
                   })}>{text}</Button>)}
               </Space>
+              </>}
             </Flex>
-          </details>
+          </div>}
+          <div hidden={nodePage !== 'fields'}>
           {step.recognition==='TemplateMatch'&&<TemplateRegression threshold={step.threshold??0.7} roi={step.roi}
             templates={templatesFor(step).map(name=>({name,url:'/api/v1'+imagePath(manifest.id,name)}))}/>}
           <NodeForm appDevice={appDevice ?? chosen?.deviceId} rememberDevice={setAppDevice} uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={activeNodes} devices={devices} disabled={locked}
@@ -2904,6 +2927,7 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
             onCreateSubflow={() => createSubflow()}
             inheritedDefaults={nodeDefaults}
             update={(delta) => updateStep(step.id, delta)} remove={() => removeStep(step.id)} />
+          </div>
         </fieldset>
       </Card>}
       {jsonOpened && jsonGraph && jsonExportKey && <Card size="small" className="workflow-json-card" hidden={mode !== 'json'}>

@@ -1106,6 +1106,8 @@ function Manager({
   }, [pathname]);
 
   const [data, setData] = useState<WorkspaceData>();
+  const currentWorkspace = useRef(data);
+  currentWorkspace.current = data;
   const [login, setLogin] = useState(false);
   const [error, setError] = useState('');
   const [settingsTab, setSettingsTab] = useState('0');
@@ -1236,21 +1238,70 @@ function Manager({
     setDetail(undefined);
     setPreview(undefined);
   }, [pathname]);
+  const previousPage = useRef(pathname);
   useEffect(() => {
-    if (pathname === '/plugins' && !login) void refresh();
-  }, [pathname, refresh, login]);
+    if (previousPage.current !== pathname && pathname === '/plugins' && !login) backgroundRefresh();
+    previousPage.current = pathname;
+  }, [pathname, backgroundRefresh, login]);
 
   useEffect(() => {
     if (!data || login) return;
-    const stream = new EventSource('/api/v1/events');
-    const timer = window.setInterval(backgroundRefresh, 5000);
+    const stream = new EventSource('/api/v1/events?presence=1');
+    let lastRefresh = Date.now();
+    let hasPresence = false;
+    let onlineIds = new Set(currentWorkspace.current?.devices.filter(online).map(d => d.id));
+    const sync = () => {
+      if (document.hidden) return;
+      lastRefresh = Date.now();
+      backgroundRefresh();
+    };
+    stream.addEventListener('presence', (event) => {
+      hasPresence = true;
+      if (document.hidden) return;
+      const rows: Pick<Device, 'id' | 'lastSeen'>[] = JSON.parse((event as MessageEvent).data);
+      const seen = new Map(rows.map(row => [row.id, row.lastSeen]));
+      const devices = currentWorkspace.current?.devices ?? [];
+      if (devices.length !== seen.size || devices.some(d => !seen.has(d.id))) {
+        sync();
+        return;
+      }
+      setData(prev => {
+        if (!prev) return prev;
+        let changed = false;
+        const next = prev.devices.map(device => {
+          const lastSeen = seen.get(device.id);
+          if (!lastSeen || Date.parse(lastSeen) <= Date.parse(device.lastSeen)) return device;
+          changed = true;
+          return {...device, lastSeen};
+        });
+        return changed ? {...prev, devices:next} : prev;
+      });
+    });
+    stream.onerror = () => { hasPresence = false; };
+    const timer = window.setInterval(() => {
+      const live = hasPresence && stream.readyState === EventSource.OPEN;
+      const workspace = currentWorkspace.current;
+      // No new heartbeat arrives when a device goes offline. Invalidate cached
+      // device lists once when the local online threshold is crossed.
+      if (workspace && !document.hidden) {
+        const nextIds = new Set(workspace.devices.filter(online).map(d => d.id));
+        if (live && [...onlineIds].some(id => !nextIds.has(id))) {
+          setData(prev => prev && {...prev, devices: [...prev.devices]});
+        }
+        onlineIds = nextIds;
+      }
+      const running = workspace?.runs.some(run => active(run) && run.status !== 'unconfirmed');
+      const interval = !live || running ? 5000 : 60000;
+      if (Date.now() - lastRefresh >= interval) sync();
+    }, 5000);
+    document.addEventListener('visibilitychange', sync);
     let batch: number | undefined;
     const changed = new Set<string>();
     stream.onmessage = (event) => {
       changed.add((JSON.parse(event.data) as RunEvent).runId);
       batch ??= window.setTimeout(() => {
         batch = undefined;
-        backgroundRefresh();
+        sync();
         refreshHistory.current();
         changed.forEach((id) => reloadEvents.current(id));
         changed.clear();
@@ -1258,6 +1309,7 @@ function Manager({
     };
     return () => {
       stream.close();
+      document.removeEventListener('visibilitychange', sync);
       clearInterval(timer);
       clearTimeout(batch);
     };

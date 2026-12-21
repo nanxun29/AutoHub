@@ -1,4 +1,4 @@
-import {App,Button,Drawer,Flex,Input,Modal,Popconfirm,Segmented,Tag,Typography} from 'antd';
+import {Collapse,Card,App,Button,Drawer,Flex,Input,Modal,Popconfirm,Segmented,Tag,Typography} from 'antd';
 import {useState} from 'react';
 import {api,downloadFile,json,type Workspace} from '../api';
 
@@ -29,12 +29,14 @@ export default function VersionLibrary({versions,refresh,openDraft}:{versions:Re
             const old=earlier.manifest.tasks.find(t=>t.id===key),now=v.manifest.tasks.find(t=>t.id===key);
             return !old?['新增 '+now?.name]:!now?['移除 '+old.name]:JSON.stringify(old)!==JSON.stringify(now)?['调整 '+now.name]:[];
           });
-          return <section key={path(v)} style={{borderBottom:'1px solid var(--ant-color-border-secondary,#8883)',paddingBottom:12}}>
+          return <Card key={path(v)} size="small" styles={{body:{display:'flex',flexDirection:'column',gap:10,overflowWrap:'anywhere'}}}>
+            <Flex align="center" gap={8} wrap>
             <Typography.Text strong>{v.manifest.name} · v{v.version} </Typography.Text>
-            <Tag color={v.shared?'blue':'default'}>{v.shared?'已公开':'私有'}</Tag>
+            <Tag color={v.shared?'blue':'default'}>{v.shared?'已公开':'私有'}</Tag></Flex>
             <div><Typography.Text type="secondary" copyable>{v.pluginId}</Typography.Text> · {new Date(v.createdAt).toLocaleString()}</div>
-            <Typography.Paragraph ellipsis={{rows:2,expandable:true}}>{v.manifest.description}</Typography.Paragraph>
-            {earlier&&<details><summary>与 v{earlier.version} 的任务差异</summary>{diff?.join('、')||'任务清单未变'}</details>}
+            <Typography.Paragraph style={{margin:0}} ellipsis={{rows:2,expandable:true}}>{v.manifest.description}</Typography.Paragraph>
+            {earlier&&<Collapse size="small" items={[{key:'diff',label:'与 v'+earlier.version+' 的任务差异',
+              children:diff?.length ? diff.map((line,i)=><div key={i}>{line}</div>) : '任务清单未变'}]} />}
             <Flex wrap gap={8}>
               {v.shared&&<Button disabled={busy} onClick={()=>{setTarget(v);setId('')}}>引用此版本</Button>}
               <Button disabled={busy} onClick={()=>void run(()=>downloadFile(path(v)+'/download',v.pluginId+'-'+v.version+'.zip'))}>下载 ZIP</Button>
@@ -42,7 +44,7 @@ export default function VersionLibrary({versions,refresh,openDraft}:{versions:Re
                 await api(path(v)+'/sharing',json('PUT',{shared:!v.shared}));await refresh();
               })}><Button disabled={busy}>{v.shared?'撤回公开':'发布到公共流程'}</Button></Popconfirm>
             </Flex>
-          </section>
+          </Card>
         })}
       </Flex>
     </Drawer>

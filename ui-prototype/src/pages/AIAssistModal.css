@@ -90,7 +90,10 @@
 }
 
 .ai-chat-bubble-assistant {
-  padding: 0;
+  background: color-mix(in srgb, var(--ai-chat-user-bg) 6%, var(--ai-chat-card-bg));
+  border: 1px solid color-mix(in srgb, var(--ai-chat-user-bg) 18%, var(--ai-chat-border));
+  border-bottom-left-radius: 3px;
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
 }
@@ -133,15 +136,17 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  opacity: 0.45;
+  opacity: 0;
+  pointer-events: none;
   transition: opacity 0.15s ease;
 }
 
 @media (hover:none), (pointer:coarse) {
-  .workflow-assistant .ai-chat-msg-actions { opacity:1; visibility:visible; flex-wrap:wrap; }
+  .workflow-assistant .ai-chat-msg-actions { opacity:1; pointer-events:auto; visibility:visible; flex-wrap:wrap; }
 }
 .ai-chat-row:hover .ai-chat-msg-actions,
 .ai-chat-row:focus-within .ai-chat-msg-actions {
+  pointer-events: auto;
   opacity: 1;
 }
 

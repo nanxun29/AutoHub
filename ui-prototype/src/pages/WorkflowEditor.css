@@ -407,3 +407,22 @@
 }
 .workflow-fields details details { margin-inline-start: 12px; }
 .workflow-fields details details > summary { font-weight: 500; }
+
+.workflow-subflow-bar { scrollbar-width: none; gap: 8px; }
+.workflow-subflow-bar::-webkit-scrollbar { display: none; }
+.workflow-subflow-bar > * { flex-shrink: 0; }
+.workflow-stage-chip, .workflow-subflow-bar > .workflow-subflow-tab {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--workflow-border);
+  background: var(--workflow-surface);
+  border-radius: 7px;
+}
+.workflow-stage-chip:has(.workflow-subflow-tab-active), .workflow-subflow-bar > .workflow-subflow-tab-active {
+  border-color: var(--workflow-primary);
+  background: color-mix(in srgb, var(--workflow-primary) 9%, var(--workflow-surface));
+}
+.workflow-stage-chip .workflow-subflow-tab { border: none; background: transparent; }
+.workflow-stage-chip .ant-btn { margin-right: 3px; font-size: 18px; }
+.workflow-stage-chip .ant-btn:not(:disabled) { color: var(--workflow-text, inherit); }
+.workflow-node-sidebar .ant-card-body > .ant-segmented { margin-bottom: 10px; }

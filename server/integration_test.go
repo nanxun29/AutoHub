@@ -340,6 +340,33 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	request("DELETE", "/tasks/"+order[0], nil, "", 204)
+	t.Run("device presence on opted-in event stream", func(t *testing.T) {
+		resp, err := client.Get(host.URL + "/api/v1/events?presence=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		scan := bufio.NewScanner(resp.Body)
+		for scan.Scan() {
+			if scan.Text() != "event: presence" {
+				continue
+			}
+			if !scan.Scan() {
+				t.Fatal("missing presence data")
+			}
+			var rows []map[string]string
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(scan.Text(), "data: ")), &rows); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row["id"] == auth.DeviceID && len(row) == 2 && row["lastSeen"] != "" {
+					return
+				}
+			}
+			t.Fatal("expected paired device and last seen only")
+		}
+		t.Fatalf("missing presence event: %v", scan.Err())
+	})
 	stream, err := client.Get(host.URL + "/api/v1/events")
 	if err != nil {
 		t.Fatal(err)

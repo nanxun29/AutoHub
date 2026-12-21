@@ -6,8 +6,8 @@ type Note = { id: string; revision: number; source: string; content: string; upd
 import { applies, type Text, type Compact, type Summary } from './chatSummary';
 export type Usage = { TrimmedMessages?:number; SavedTokens?:number; ReportedInput?:number; Tokens: number; Window: number; ContextVersion?:number; DraftRevision?:number; Estimated: boolean; Breakdown?: Record<string,number>; MemoryReferences?: {id:string;revision:number;source:string;updatedAt:string}[] };
 const signature = (list: Text[]) => JSON.stringify(list.map(m => [m.id,m.role,m.content]));
-export default function AgentContext({plugin, configId, rows, usage, close, busy, compact, update, focus}: {
-  plugin: string; configId?: string; rows: Text[]; usage?: Usage; close: () => void;
+export default function AgentContext({plugin, configId, rows, usage, retries, close, busy, compact, update, focus}: {
+  plugin: string; configId?: string; rows: Text[]; usage?: Usage; retries?: number; close: () => void;
   busy: boolean; compact?: Compact; update: (c?: Compact) => void; focus: string;
 }) {
   const base = '/plugins/' + encodeURIComponent(plugin) + '/memories';
@@ -61,7 +61,7 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
       {key:'context',label:'对话上下文',children:(
     <Flex vertical gap={12}>
       {usage?.Window ? <>
-        <Typography.Text>{usage.Estimated?'预计输入':'上次模型输入'} {usage.Tokens.toLocaleString()} / {usage.Window.toLocaleString()} tokens</Typography.Text>
+        <Typography.Text>{usage.Estimated?'预计输入':'上次模型输入'} {usage.Tokens.toLocaleString()} / {usage.Window.toLocaleString()} tokens{retries ? ' · 重试 '+retries+' 次' : ''}</Typography.Text>
         <Progress showInfo={false} percent={Math.min(100,100*usage.Tokens/usage.Window)} />
         {usage.ContextVersion ? <Typography.Text type="secondary">
           本次任务上下文版本 {usage.ContextVersion}{usage.DraftRevision ? ' · 草稿版本 '+usage.DraftRevision : ''}

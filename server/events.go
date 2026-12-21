@@ -413,6 +413,10 @@ func (s *server) stream(c *gin.Context) {
 	c.Header("X-Accel-Buffering", "no")
 	fmt.Fprintf(c.Writer, "id: %d\n: begin\n\n", cursor)
 	c.Writer.Flush()
+	// Only opted-in clients understand named events alongside replayable run events.
+	presence := c.Query("presence") == "1"
+	var nextPresence time.Time
+	var previous string
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -429,6 +433,23 @@ func (s *server) stream(c *gin.Context) {
 					return
 				}
 				cursor = entry.StreamID
+			}
+			if presence && !time.Now().Before(nextPresence) {
+				nextPresence = time.Now().Add(5 * time.Second)
+				rows := []struct {
+					ID       string    `json:"id"`
+					LastSeen time.Time `json:"lastSeen"`
+				}{}
+				if db.Model(&Device{}).Select("id", "last_seen").Where("revoked = false").Order("id").Find(&rows).Error != nil {
+					return
+				}
+				payload := string(encoded(rows))
+				if payload != previous {
+					if _, err := fmt.Fprintf(c.Writer, "event: presence\ndata: %s\n\n", payload); err != nil {
+						return
+					}
+					previous = payload
+				}
 			}
 			if _, err := fmt.Fprint(c.Writer, ": heartbeat\n\n"); err != nil {
 				return
