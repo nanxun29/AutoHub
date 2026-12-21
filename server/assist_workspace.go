@@ -14,14 +14,17 @@ import (
 )
 
 type assistWorkspace struct {
-	contextVersion                   int
-	memoryReferences                 []memoryReference
-	completed                        []int
-	reviews                          int
-	initialInvalid                   bool
-	run                              *agentRun
-	prior                            *assistSnapshot
-	deviceID, parentID, attachmentID string
+	editTargets                                 []editTarget
+	lockedReadOnly                              bool
+	contextVersion                              int
+	trimmedMessages, savedTokens, reportedInput int
+	memoryReferences                            []memoryReference
+	completed                                   []int
+	reviews                                     int
+	initialInvalid                              bool
+	run                                         *agentRun
+	prior                                       *assistSnapshot
+	deviceID, parentID, attachmentID            string
 
 	cooldown map[string]time.Time
 	db       *gorm.DB

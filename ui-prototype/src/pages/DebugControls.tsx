@@ -1,10 +1,10 @@
-import { App, Button, Card, Flex, Input, Space, Tag, Typography } from 'antd';
+import { App, Button, Card, Flex, AutoComplete, Space, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, json } from '../api';
 
 type DebugState = { status?: string; run: string; token: string; stage: string; paused: boolean };
 
-export default function DebugControls({ id, onEnd, onStage }: { id: string; onEnd?: (status: string) => void; onStage?: (stage: string) => void }) {
+export default function DebugControls({ targets=[], id, onEnd, onStage }: { targets?:{label:string;value:string}[]; id: string; onEnd?: (status: string) => void; onStage?: (stage: string) => void }) {
   const { message } = App.useApp();
   const [state, setState] = useState<DebugState>();
   const [sent, setSent] = useState('');
@@ -50,7 +50,7 @@ export default function DebugControls({ id, onEnd, onStage }: { id: string; onEn
         <Button disabled={busy} onClick={() => void issue(state.paused ? 'resume' : 'pause')}>{state.stage.startsWith('重试识别') ? '重试' : state.paused ? '继续' : '暂停'}</Button>
         {state.stage.includes(' · 批量 ') && <Button disabled={busy || !state.paused} onClick={() => void issue('remaining')}>执行剩余目标</Button>}
       </Space>
-      <Space.Compact><Input placeholder="目标节点 ID" value={target} onChange={e => setTarget(e.target.value)} />
+      <Space.Compact><AutoComplete style={{flex:1,minWidth:110}} placeholder="节点名称或 ID" options={targets} filterOption={(query,opt)=>String(opt?.label).toLowerCase().includes(query.toLowerCase())} value={target} onChange={setTarget} />
         <Button disabled={busy || !state.paused || !target.trim()} onClick={() => void issue('until')}>运行到此处</Button>
       </Space.Compact>
     </Flex>

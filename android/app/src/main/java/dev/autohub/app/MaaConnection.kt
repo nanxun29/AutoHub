@@ -211,6 +211,10 @@ class MaaConnection(private val context: Context) {
         }
     }
 
+    suspend fun localSteps(target:String):String = withContext(Dispatchers.IO) {
+        connect().localSteps(target)
+    }
+
     suspend fun widgetSnapshot(): ByteArray = coroutineScope {
         val runner = connect()
         val (source, destination) = ParcelFileDescriptor.createPipe()

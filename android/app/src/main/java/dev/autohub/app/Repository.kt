@@ -51,7 +51,14 @@ class Repository(private val context: Context) {
     // Durable source remains Room. Rebuild once on startup and drop only the
     // acknowledged sequence, never a newer event appended during an upload.
     private val pendingRuns = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val syncScheduled = AtomicBoolean(false)
     private val recordLock = Mutex()
+    private fun scheduleSync() {
+        if (!connected.value || !syncScheduled.compareAndSet(false,true)) return
+        scope.launch {
+            try { sync() } finally { syncScheduled.set(false) }
+        }
+    }
     private val ready = Mutex(locked = true)
     private val stopRequested = AtomicBoolean(false)
     private val connection = Any()
@@ -67,6 +74,26 @@ class Repository(private val context: Context) {
     val plans = MutableStateFlow<List<JSONObject>>(emptyList())
     val taskCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val notice = MutableStateFlow("")
+    val pendingEvents = MutableStateFlow(0)
+    val syncIssue = MutableStateFlow("")
+    val updateStage = MutableStateFlow("")
+    val lastFailure = MutableStateFlow<JSONObject?>(null)
+    private val unsent = java.util.concurrent.ConcurrentHashMap<String,Int>()
+    fun connectionLabel() = credentials?.let { it.optString("base") + " · " + it.optString("deviceId") }.orEmpty()
+    fun retryUpload() = scheduleSync()
+    private fun trackPending(key: String, run: JSONObject) {
+        val events = run.getJSONArray("events").length()
+        val eligible = credentials != null && (!run.has("owner") || run.optString("owner") == credentials?.optString("deviceId"))
+        val remaining = events - run.optInt("synced")
+        if (eligible && remaining > 0) {
+            unsent[key] = remaining
+            pendingRuns[key] = events
+        } else {
+            unsent.remove(key)
+            pendingRuns.remove(key)
+        }
+        pendingEvents.value = unsent.values.sum()
+    }
 
     init {
         scope.launch {
@@ -75,8 +102,9 @@ class Repository(private val context: Context) {
                 paired.value = credentials != null
                 for (saved in store.list("run:")) {
                     val run = JSONObject(saved.value)
-                    val count = run.getJSONArray("events").length()
-                    if (count > run.optInt("synced")) pendingRuns[saved.key] = count
+                    if (run.has("owner") && run.optString("owner") != credentials?.optString("deviceId")) continue
+                    trackPending(saved.key, run)
+                    if (run.optString("status") == "failed") lastFailure.value = run
                     history.value = listOf(run)
                     if (run.optString("status") == "running") record(run.getString("id"), "failed", run.optInt("currentItem"), run.optInt("progress"), "应用进程已重启，执行已中断")
                 }
@@ -146,6 +174,12 @@ class Repository(private val context: Context) {
             store.put(Record("credentials", secret.toString()))
         }
         credentials = secret
+        pendingRuns.clear()
+        unsent.clear()
+        pendingEvents.value = 0
+        syncIssue.value = ""
+        lastFailure.value = null
+        history.value = emptyList()
         paired.value = true
         notice.value = ""
         startConnection()
@@ -232,6 +266,13 @@ class Repository(private val context: Context) {
                     scope.launch {
                         syncLock.withLock { store.remove("credentials") }
                         runCatching { TestApps(context, secret.getString("deviceId")).revokeAll() }
+                        pendingRuns.clear()
+                        unsent.clear()
+                        pendingEvents.value = 0
+                        syncIssue.value = ""
+                        updateStage.value = ""
+                        lastFailure.value = null
+                        history.value = emptyList()
                         paired.value = false
                         notice.value = "管理端已删除此设备，请使用新的配对码重新绑定"
                     }
@@ -383,7 +424,7 @@ class Repository(private val context: Context) {
     private fun reportHealth() {
         val battery = context.getSystemService(android.os.BatteryManager::class.java) ?: return
         val percentage = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        val health = JSONObject()
+        val health = JSONObject().put("deviceMillis", System.currentTimeMillis())
             .put("battery", if (percentage in 0..100) percentage else -1)
             .put("charging", battery.isCharging)
             .put("freeBytes", context.filesDir.usableSpace)
@@ -418,6 +459,7 @@ class Repository(private val context: Context) {
                     val apkUrl = payload.optString("url").trim()
                     if (apkUrl.isNotEmpty()) {
                         runCatching {
+                            updateStage.value = "正在下载更新"
                             val req = Request.Builder().url(apkUrl).get().build()
                             val apkFile = File(context.cacheDir, "autohub-update.apk")
                             client.newCall(req).execute().use { resp ->
@@ -429,6 +471,7 @@ class Repository(private val context: Context) {
                             check(apkFile.length() > 100_000) { "下载的 APK 文件无效" }
                             val info = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
                             check(info != null && info.packageName == context.packageName) { "安装包与当前客户端不匹配" }
+                            updateStage.value = "安装包已核对 · 目标版本 " + info.versionName
                             ack.put("detail", "安装包已下载，目标版本 " + info.versionName)
                             store.put(Record("command:$id", ack.toString()))
                             send(ack)
@@ -438,10 +481,12 @@ class Repository(private val context: Context) {
                                 "(pm install -r -d '$tmpApk' || pm install -r '$tmpApk'); " +
                                 "rm -f '$tmpApk'; " +
                                 "am start-foreground-service -n ${context.packageName}/dev.autohub.app.ConnectionService || am start -n ${context.packageName}/dev.autohub.app.MainActivity"
-                            notice.value = "正在执行 Root 静默升级，升级完成后将自动重连"
+                            updateStage.value = "正在安装 " + info.versionName + "，安装后将重新连接"
+                            notice.value = updateStage.value
                             ProcessBuilder("su", "-c", "setsid sh -c \"$script\" </dev/null >/dev/null 2>&1 &").start()
                         }.onFailure {
                             notice.value = "远程升级失败：${it.message ?: it.javaClass.simpleName}"
+                            updateStage.value = notice.value
                             ack.put("result", "failed").put("detail", "升级失败，请检查下载地址、安装包和 Root 权限")
                         }
                     }
@@ -682,10 +727,12 @@ class Repository(private val context: Context) {
                 last.isBlank() || reason.startsWith(last) -> reason
                 else -> "$last · $reason"
             }
-            if (!stopped && connected.value) {
-                runCatching { uploadFailureImage(id) }
+            val evidence = when {
+                stopped -> null
+                !connected.value -> "失败时设备离线，未上传截图"
+                else -> runCatching { uploadFailureImage(id) }.getOrDefault("截图采集失败，请检查控制器权限")
             }
-            record(id, if (stopped) "stopped" else "failed", current, progress, message)
+            record(id, if (stopped) "stopped" else "failed", current, progress, message, evidence)
         } finally {
             runLock.withLock { if (activeRun == id) activeRun = null }
         }
@@ -724,19 +771,26 @@ class Repository(private val context: Context) {
         }
     }
 
-    private suspend fun uploadFailureImage(runId: String) {
+    private suspend fun uploadFailureImage(runId: String): String {
+        val binding = credentials ?: return "未配对，未上传截图"
+        val run = store.get("run:$runId")?.let(::JSONObject) ?: return "缺少批次信息"
+        if (run.optString("owner") != binding.optString("deviceId")) return "设备配对已变化，已跳过截图"
         val file = File.createTempFile("autohub-fail-", ".jpg", context.cacheDir)
         try {
             maa.preview(file)
-            if (file.length() in 1..(256 * 1024)) {
-                val request = deviceRequest("/runs/$runId/failure-image")
-                    .put(file.asRequestBody("image/jpeg".toMediaType()))
-                    .build()
-                client.newCall(request).execute().close()
-            }
-        } finally {
-            file.delete()
-        }
+            if (file.length() !in 1L..(256L * 1024)) return "截图为空或超出 256 KB 限制"
+            // Local runs may not exist on the server until their first event is acknowledged.
+            if (run.optInt("synced") == 0) sync("run:$runId")
+            if (!connected.value || credentials !== binding) return "连接已变化，未上传截图"
+            val request = deviceRequest("/runs/$runId/failure-image",binding)
+                .put(file.asRequestBody("image/jpeg".toMediaType())).build()
+            if (credentials !== binding) return "配对已变化，未上传截图"
+            return runCatching {
+                client.newCall(request).execute().use {
+                    if (it.isSuccessful) "失败截图已上传，可在管理端查看" else "截图上传未成功（HTTP " + it.code + "）"
+                }
+            }.getOrDefault("截图上传失败，请检查网络")
+        } finally { file.delete() }
     }
 
     fun stop() {
@@ -766,48 +820,67 @@ class Repository(private val context: Context) {
         }
     }
 
-    private suspend fun record(id: String, status: String, item: Int, progress: Int, message: String) = recordLock.withLock {
+    private suspend fun record(id: String, status: String, item: Int, progress: Int, message: String, evidence: String? = null) = recordLock.withLock {
         val snapshot = database.withTransaction {
             val run = JSONObject(checkNotNull(store.get("run:$id")))
             val events = run.getJSONArray("events")
             events.put(JSONObject().put("sequence", events.length()+1).put("status", status).put("currentItem", item)
                 .put("progress", progress).put("message", message.take(900)).put("time", Instant.now().toString()))
+            if (evidence!=null) run.put("failureEvidence",evidence)
             run.put("status", status).put("currentItem", item).put("progress", progress)
             store.put(Record("run:$id", run.toString()))
             run
         }
-        pendingRuns["run:$id"] = snapshot.getJSONArray("events").length()
+        if (snapshot.has("owner") && snapshot.optString("owner") != credentials?.optString("deviceId").orEmpty()) return@withLock
+        trackPending("run:$id", snapshot)
+        if (status == "failed") lastFailure.value = snapshot
         val active = history.value.firstOrNull { it.optString("status") == "running" && it.optString("id") != id }
         history.value = listOfNotNull(snapshot, active)
-        scope.launch { sync() }
+        scheduleSync()
         Unit
     }
 
-    private suspend fun sync() = syncLock.withLock {
+    private suspend fun sync(only: String? = null) = syncLock.withLock {
         if (!connected.value) return@withLock
-        for (key in pendingRuns.keys.toList()) {
-            while (connected.value) {
-                val run = JSONObject(store.get(key) ?: break)
-                if (run.has("owner") && run.optString("owner") != credentials?.optString("deviceId")) break
+        val binding = credentials ?: return@withLock
+        var issue = ""
+        for (key in (only?.let { listOf(it) } ?: pendingRuns.keys.toList())) {
+            while (connected.value && credentials === binding) {
+                val raw = store.get(key)
+                if (raw == null) { pendingRuns.remove(key); unsent.remove(key); break }
+                val run = JSONObject(raw)
+                if (run.has("owner") && run.optString("owner") != credentials?.optString("deviceId")) {
+                    pendingRuns.remove(key); unsent.remove(key); break
+                }
                 val events = run.getJSONArray("events")
                 val sent = run.optInt("synced")
                 if (sent >= events.length()) {
-                    pendingRuns.remove(key, events.length())
+                    recordLock.withLock { if (pendingRuns.remove(key, events.length())) unsent.remove(key) }
                     break
                 }
                 val chunk = JSONArray()
                 for (i in sent until minOf(sent + 30, events.length())) chunk.put(events.getJSONObject(i))
                 val upload = JSONObject().put("runId", run.getString("id")).put("items", run.items()).put("events", chunk)
-                val request = deviceRequest("/events").post(upload.toString().toRequestBody(JSON_TYPE)).build()
-                val received = runCatching { client.newCall(request).execute().use { JSONObject(body(it)).getInt("sequence") } }.getOrNull() ?: break
-                if (received <= sent || received > events.length()) break
-                database.withTransaction {
-                    val current = JSONObject(checkNotNull(store.get(key)))
-                    current.put("synced", received)
-                    store.put(Record(key, current.toString()))
+                val request = deviceRequest("/events",binding).post(upload.toString().toRequestBody(JSON_TYPE)).build()
+                val received = runCatching { client.newCall(request).execute().use { JSONObject(body(it)).getInt("sequence") } }.getOrNull()
+                if (received == null || received <= sent || received > events.length()) {
+                    issue = "管理端未确认日志，稍后自动重试"
+                    break
                 }
+                recordLock.withLock {
+                    val current = database.withTransaction {
+                        val updated = JSONObject(checkNotNull(store.get(key)))
+                        updated.put("synced", received)
+                        store.put(Record(key, updated.toString()))
+                        updated
+                    }
+                    trackPending(key,current)
+                }
+                if (!pendingRuns.containsKey(key)) break
             }
         }
+        pendingEvents.value = unsent.values.sum()
+        syncIssue.value = if (pendingEvents.value > 0) issue else ""
     }
 
     suspend fun savePlan(id: String, plan: JSONObject) = withContext(Dispatchers.IO) {
@@ -834,8 +907,7 @@ class Repository(private val context: Context) {
         context.startForegroundService(Intent(context, ConnectionService::class.java))
     }
 
-    private fun deviceRequest(path: String): Request.Builder {
-        val secret = checkNotNull(credentials)
+    private fun deviceRequest(path: String, secret: JSONObject = checkNotNull(credentials)): Request.Builder {
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
             .header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")

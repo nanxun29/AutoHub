@@ -19,7 +19,13 @@ class MaaService : IMaaService.Stub() {
     private var active: Pair<Maa, Pointer>? = null
     private var stopped = false
 
-    override fun destroy() { stop() }
+    private val localRecorder=LocalSteps()
+    override fun localSteps(target:String):String {
+        if(target.isBlank())return localRecorder.stop()
+        localRecorder.start(target)
+        return ""
+    }
+    override fun destroy() { localRecorder.stop(); stop() }
 
     override fun stop() {
         synchronized(handles) {
@@ -293,6 +299,7 @@ class MaaService : IMaaService.Stub() {
                 }.getOrDefault(0.toByte())
             }
             val reuseNodes = mutableSetOf<String>()
+            val executionHooks = mutableMapOf<String, org.json.JSONObject>()
             val saveAsRules = mutableMapOf<String, Pair<String, String>>()
             var usesCoordinates = false
             val contextSink = MaaEventSink { context, event, details, _ ->
@@ -333,6 +340,21 @@ class MaaService : IMaaService.Stub() {
                         }
                     }
                     if (context != null && usesCoordinates) runCatching { adaptive.remember(context, event, details) }
+                    if (executionHooks.isNotEmpty() && event.startsWith("Node.Action.")) runCatching {
+                        val node = org.json.JSONObject(details).optString("name")
+                        val hooks = executionHooks[node] ?: return@runCatching
+                        val key = when (event) {
+                            "Node.Action.Starting" -> "before"
+                            "Node.Action.Succeeded" -> "after"
+                            "Node.Action.Failed" -> "failure"
+                            else -> return@runCatching
+                        }
+                        hooks.optString(key).takeIf { it.isNotBlank() }?.let { variables.set(it, node) }
+                        if (key == "after" && hooks.optBoolean("checkpoint")) {
+                            variables.set("last_checkpoint", node)
+                            progress.report("执行检查点 · $node")
+                        }
+                    }
                     val stage = when (event) {
                         "Node.Recognition.Starting" -> "识别前"
                         "Node.Action.Starting" -> "动作前"
@@ -362,6 +384,7 @@ class MaaService : IMaaService.Stub() {
                             if (attach.optBoolean("autohubReuse")) {
                                 reuseNodes.add(k)
                             }
+                            attach.optJSONObject("autohubHooks")?.let { executionHooks[k] = it }
                             val saveAs = attach.optString("autohubSaveAs").trim()
                             if (saveAs.isNotEmpty()) {
                                 saveAsRules[k] = saveAs to attach.optString("autohubSaveRegex")

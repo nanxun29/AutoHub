@@ -80,6 +80,7 @@ type Plugin struct {
 }
 
 type Version struct {
+	Shared    bool      `json:"shared"`
 	PluginID  string    `gorm:"primaryKey" json:"pluginId"`
 	Version   string    `gorm:"primaryKey" json:"version"`
 	Manifest  JSON      `json:"manifest"`

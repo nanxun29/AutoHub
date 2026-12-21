@@ -86,6 +86,8 @@ export default function DeviceHealth({
           { key: 'controller', label: '执行权限', children: h ? `${h.controller} · ${auth[h.authorization] || '权限未知'}` : '未上报' },
           { key: 'battery', label: '电量', children: battery },
           { key: 'space', label: '可用空间', children: h ? formatBytes(h.freeBytes) : '未上报' },
+          {key:'clock',label:'设备时钟',children:!h?.deviceMillis?'未上报':Math.abs(h.clockOffsetSeconds??0)>60?
+            <span style={{color:'var(--ant-color-warning,#d48806)'}}>比服务器{(h.clockOffsetSeconds??0)>0?'快':'慢'}约 {Math.abs(h.clockOffsetSeconds??0)} 秒，建议开启自动校时</span>:'与服务器相差不超过 1 分钟'},
           { key: 'time', label: '状态更新', children: h ? displayTime(h.reportedAt) : '未上报' },
         ]}
       />

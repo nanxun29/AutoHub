@@ -2,7 +2,7 @@ export type Action = { id: string; name: string; entry: string };
 export type Manifest = { budgetSeconds?: number; id: string; name: string; version: string; description: string; tasks: Action[] };
 export type Device = {
   clientVersion?: string; connectedAt?: string; capabilities?: Record<string,boolean>;
-  health?: { battery:number; charging:boolean; freeBytes:number; controller:string; authorization:string; reportedAt:string };
+  health?: { clockOffsetSeconds?:number;deviceMillis?:number;battery:number; charging:boolean; freeBytes:number; controller:string; authorization:string; reportedAt:string };
   id: string; name: string; lastSeen: string; installed: Record<string, string> };
 export type Task = { id: string; deviceId: string; pluginId: string; actionId: string; name: string; configuration: { count: number; rows?: Record<string,string>[]; vars?: Record<string, string> }; position: number };
 export type Run = { id: string; deviceId: string; source: 'web' | 'android'; status: string; currentItem: number; progress: number; hasFailureImage?: boolean; createdAt: string; items: { name: string; pluginId: string; version: string }[] };
@@ -11,7 +11,7 @@ export type Workspace = {
   devices: Device[]; tasks: Task[]; runs: Run[];
   workflowIds: string[];
   plugins: { id: string; draft: Manifest }[];
-  versions: { pluginId: string; version: string; manifest: Manifest }[];
+  versions: { shared?:boolean; createdAt:string; pluginId: string; version: string; manifest: Manifest }[];
 };
 
 export class APIError extends Error {

@@ -318,6 +318,86 @@ func (s *server) convertWorkflow(c *gin.Context) {
 	}
 }
 
+func (s *server) shareVersion(c *gin.Context) {
+	var input struct {
+		Shared *bool `json:"shared"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	if input.Shared == nil {
+		fail(c, 400, "请明确指定发布状态")
+		return
+	}
+	res := s.db.WithContext(c.Request.Context()).Model(&Version{}).Where("plugin_id=? AND version=?", c.Param("id"), c.Param("version")).Update("shared", *input.Shared)
+	if report(c, res.Error) {
+		return
+	}
+	if res.RowsAffected != 1 {
+		fail(c, 404, "版本不存在")
+		return
+	}
+	c.JSON(200, gin.H{"shared": *input.Shared})
+}
+
+func (s *server) forkVersion(c *gin.Context) {
+	var input struct {
+		ID string `json:"id"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	var view workflowView
+	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		id := input.ID
+		var release Version
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&release, "plugin_id=? AND version=? AND shared=true", c.Param("id"), c.Param("version")).Error; err != nil {
+			return err
+		}
+		graph, assets, err := importWorkflow(release.Archive)
+		if err != nil {
+			return err
+		}
+		graph.Manifest.ID = id
+		graph.Manifest.Version = "1.0.0"
+		graph.Manifest.Description = "来源 " + release.PluginID + "@" + release.Version + " · " + graph.Manifest.Description
+		if err := validateDraft(graph); err != nil {
+			return err
+		}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Plugin{ID: id, Draft: encoded(graph.Manifest)})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return workflowConflict("插件标识已存在，请使用新标识")
+		}
+		draft := WorkflowDraft{PluginID: id}
+		if err := persistWorkflow(tx, &draft, graph); err != nil {
+			return err
+		}
+		images := assets.Images
+		for i := range images {
+			images[i].PluginID = id
+		}
+		if len(images) > 0 {
+			if err := tx.CreateInBatches(&images, 8).Error; err != nil {
+				return err
+			}
+		}
+		for i := range assets.Models {
+			assets.Models[i].PluginID = id
+			if err := tx.Create(&assets.Models[i]).Error; err != nil {
+				return err
+			}
+		}
+		view, err = viewWorkflow(tx, draft)
+		return err
+	})
+	if !report(c, err) {
+		c.JSON(201, view)
+	}
+}
+
 func (s *server) getWorkflowImage(c *gin.Context) {
 	var image WorkflowImage
 	err := s.db.WithContext(c.Request.Context()).First(&image, "plugin_id = ? AND name = ?", c.Param("id"), c.Query("name")).Error

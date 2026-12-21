@@ -268,7 +268,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 	if err := read("action", &node.Action); err != nil {
 		return node, err
 	}
-	params := map[string]any{"timeout": &node.Timeout}
+	params := map[string]any{"timeout": &node.Timeout, "post_wait_freezes": &node.StableMs}
 	allowed := append(recoFields, "action", "next", "on_error")
 	if raw, exists := fields["attach"]; exists {
 		attach, parseErr := workflowObject(raw)
@@ -290,6 +290,13 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			}
 			node.ReuseScreen = reuse
 			delete(attach, "autohubReuse")
+		}
+		if flag, ok := attach["autohubHooks"]; ok {
+			obj, err := workflowObject(flag)
+			if err != nil || workflowFields(obj, "before", "after", "failure", "checkpoint") != nil || json.Unmarshal(flag, &node.Hooks) != nil || node.Hooks == nil {
+				return node, fmt.Errorf("执行钩子无效")
+			}
+			delete(attach, "autohubHooks")
 		}
 		if flag, ok := attach["autohubSaveAs"]; ok {
 			var name string

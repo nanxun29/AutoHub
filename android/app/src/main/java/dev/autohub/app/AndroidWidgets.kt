@@ -116,6 +116,16 @@ internal class WidgetTreeSession : Closeable {
     }
 
     @Suppress("DEPRECATION")
+    fun watch(target:String,onEvent: (android.view.accessibility.AccessibilityEvent) -> Unit) {
+        val service=connect()
+        val options=service.serviceInfo
+        options.packageNames=arrayOf(target)
+        options.eventTypes=android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED or
+            android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED
+        service.serviceInfo=options
+        service.setOnAccessibilityEventListener { event -> onEvent(event) }
+    }
+
     private fun activeAppRoot(service: UiAutomation): AccessibilityNodeInfo {
         val windows = service.windows
         try {

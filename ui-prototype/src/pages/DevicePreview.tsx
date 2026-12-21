@@ -1,6 +1,7 @@
 import { Alert, Button, Flex, Input, Modal, Space, Tag, Typography } from 'antd';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { api, json } from '../api';
+import { api, json, type RunEvent } from '../api';
+import PreviewTimeline,{type RecordedGesture} from './PreviewTimeline';
 
 type Intervention = { id: string; runId: string; mode: 'code' | 'manual' | 'notify'; prompt: string; state: string; delivery?: string; expiresAt: string; busy: boolean; result?: string };
 type Interventions = { current: Intervention | null; qr: Intervention | null; recent: Intervention | null };
@@ -43,7 +44,16 @@ export function RunInterventionNotice({ device, runId, open }: { device: string;
 
 const status = (value: string) => ({ pending: '等待人工处理', submitted: '已提交，等待设备确认', applied: '设备已确认处理', failed: '处理失败', expired: '人工请求已超时', cancelled: '人工请求已取消', notified: '二维码可用' }[value] ?? value);
 
-export default function DevicePreview({ device, name, close }: { device: string; name: string; close: () => void }) {
+export default function DevicePreview({ device, name, close, onInsert, events=[] }: {
+  device: string; name: string; close: () => void; events?:RunEvent[]; onInsert?:(actions:RecordedGesture[])=>void;
+}) {
+  const [recording,setRecording]=useState(false);
+  const [actions,setActions]=useState<RecordedGesture[]>([]);
+  const [discard,setDiscard]=useState(false);
+  function dismiss(){
+    if(busy)return;
+    if(actions.length)setDiscard(true);else close();
+  }
   const [session, setSession] = useState('');
   const [generation, retry] = useState(0);
   const [frame, setFrame] = useState<Frame>();
@@ -120,11 +130,21 @@ export default function DevicePreview({ device, name, close }: { device: string;
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); lock.current = false; }
   }
+  const recordingActive=!!onInsert&&recording&&!current&&actions.length<100;
   const controllable = !!session && current?.state === 'pending' && !current.busy && !busy && !!frame && !ended;
-  function sendControl(value: object, source: Frame) {
-    if (!controllable || !current) return;
+  function sendControl(value: {kind:'tap'|'swipe'|'text';x?:number;y?:number;endX?:number;endY?:number;duration?:number;text?:string}, source: Frame) {
+    if ((!controllable && !recordingActive) || busy || ended) return;
     const latest = renderFrame.current;
     if (!latest || latest.geometry !== source.geometry || latest.rotation !== source.rotation) { setError('画面已旋转，请重新操作。'); return; }
+    if(recordingActive&&value.kind!=='text'&&value.x!==undefined&&value.y!==undefined){
+      const [width,height]=source.geometry.split('x').map(Number);
+      const step:RecordedGesture={...value,kind:value.kind,x:value.x,y:value.y,orientation:width>height?'landscape':'portrait',at:Date.now()};
+      void perform(root(device)+'/'+session+'/gesture',{...value,frameId:source.id},()=>{
+        setActions(prev=>[...prev,step]);
+      });
+      return;
+    }
+    if(!current)return;
     void perform(`/interventions/${current.id}/control`, { ...value, previewId: session, frameId: source.id });
   }
   function locate(e: PointerEvent<HTMLDivElement>): Point {
@@ -172,7 +192,7 @@ export default function DevicePreview({ device, name, close }: { device: string;
     } catch (e) { setError((e as Error).message); }
   }
   function pointerDown(e: PointerEvent<HTMLDivElement>) {
-    if (!e.isPrimary || e.button !== 0 || !frame || (!selecting && !controllable)) return;
+    if (!e.isPrimary || e.button !== 0 || !frame || (!selecting && !controllable && !recordingActive)) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const point = locate(e);
     if (selecting) {
@@ -199,7 +219,7 @@ export default function DevicePreview({ device, name, close }: { device: string;
     }
   }
   const last = data?.recent;
-  return <Modal title={`${name} · 实机画面`} open onCancel={close} footer={null} width={790}>
+  return <Modal title={`${name} · 实机画面`} open onCancel={dismiss} footer={null} width={790}>
     <Flex vertical gap="middle">
       {notice && <Alert type={ended ? 'warning' : 'info'} title={notice} action={ended && <Button onClick={() => retry((n) => n + 1)}>重新连接</Button>} />}
       {error && <Alert type="error" title={error} closable onClose={() => setError('')} />}
@@ -218,9 +238,25 @@ export default function DevicePreview({ device, name, close }: { device: string;
       {!current && last && <Tag color={last.state === 'applied' ? 'green' : 'default'}>{status(last.state)}{last.result ? ` · ${last.result}` : ''}</Tag>}
       {data?.qr && <Space wrap><Button onClick={() => setQR(`/api/v1/interventions/${data.qr!.id}/image`)}>查看流程推送的二维码</Button>
         {data.qr.delivery === 'failed' && <Tag color="orange">通知未送达</Tag>}</Space>}
+      {onInsert&&<Flex vertical gap={6}>
+        <Space wrap>
+          <Button danger={recording} disabled={busy||!!current||!frame||ended} onClick={()=>{gesture.current=null;setRecording(!recording);}}>
+            {recording?'暂停操作录制':'录制点击和滑动'}
+          </Button>
+          <Button disabled={busy||!actions.length} onClick={()=>setActions(a=>a.slice(0,-1))}>移除末步</Button>
+          <Button type="primary" disabled={busy||!actions.length} onClick={()=>onInsert(actions)}>插入画布（{actions.length}）</Button>
+        </Space>
+        {actions.length>0&&<details><summary>已记录 {actions.length} / 100 步</summary>
+          <div style={{maxHeight:130,overflow:'auto'}}>{actions.map((a,i)=><div key={i}>
+            {i+1} · {a.kind==='tap'?'点击':'滑动'} ({Math.round(a.x*100)}%, {Math.round(a.y*100)}%)
+          </div>)}</div>
+        </details>}
+        {recording&&<Alert type="warning" title={actions.length>=100?'已达 100 步，请先插入画布':current?'人工接管期间暂停记录':'点击或滑动会直接操作真机，仅记录设备确认的动作。移除记录不会撤销设备操作。'}/>}
+      </Flex>}
+      <PreviewTimeline image={frame?image.current:null} actions={actions} events={events}/>
       {frame && <Flex vertical align="center" gap="small">
-        <Typography.Text type="secondary">{selecting ? '拖动框选完整的二维码' : controllable ? '可点击或拖动滑动；文字将输入设备当前焦点。' : '只读预览；流程等待人工处理时可接管。'}</Typography.Text>
-        <div style={{ display: 'inline-block', maxWidth: '100%', position: 'relative', touchAction: 'none', lineHeight: 0, cursor: selecting ? 'crosshair' : controllable ? 'pointer' : 'default' }}
+        <Typography.Text type="secondary">{selecting ? '拖动框选完整的二维码' : recordingActive ? '操作录制中' : controllable ? '可点击或拖动滑动；文字将输入设备当前焦点。' : '只读预览；流程等待人工处理时可接管。'}</Typography.Text>
+        <div style={{ display: 'inline-block', maxWidth: '100%', position: 'relative', touchAction: 'none', lineHeight: 0, cursor: selecting ? 'crosshair' : controllable || recordingActive ? 'pointer' : 'default' }}
           onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={() => { gesture.current = null; setCrop(undefined); }}
           onPointerMove={(e) => { if (selecting && gesture.current) setCrop({ from: gesture.current.point, to: locate(e) }); }}>
           <img ref={image} src={frame.src} alt="Android 实机画面" draggable={false} style={{ maxWidth: '100%', maxHeight: '54dvh', userSelect: 'none', display: 'block' }} />
@@ -235,6 +271,7 @@ export default function DevicePreview({ device, name, close }: { device: string;
         </Space.Compact>}
       </Flex>}
     </Flex>
+    <Modal open={discard} title="放弃尚未插入的操作记录？" okText="放弃并关闭" cancelText="继续编辑" onOk={close} onCancel={()=>setDiscard(false)} />
     <Modal title="扫码登录" open={!!qr} onCancel={() => setQR('')} footer={null} destroyOnHidden>
       {qr && <img src={qr} alt="登录二维码" onError={() => { setQR(''); setError('二维码已失效，请重新获取。'); }} style={{ display: 'block', margin: '0 auto', width: 'min(100%, 400px)', imageRendering: 'pixelated' }} />}
     </Modal>

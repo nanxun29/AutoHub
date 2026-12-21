@@ -77,6 +77,10 @@ func (s *server) socket(c *gin.Context) {
 					continue
 				}
 				message.Health.ReportedAt = time.Now()
+				message.Health.ClockOffsetSeconds = 0
+				if message.Health.DeviceMillis > 0 {
+					message.Health.ClockOffsetSeconds = message.Health.DeviceMillis/1000 - message.Health.ReportedAt.Unix()
+				}
 				if err := s.db.Model(&Device{}).Where("id=? AND revoked=false AND connected_at=?", id, connected).Update("health", encoded(message.Health)).Error; err != nil {
 					return
 				}

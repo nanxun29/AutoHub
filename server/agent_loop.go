@@ -112,6 +112,10 @@ func runWorkflowAssistAgent(
 	}
 
 	selectedNodeNote := "无"
+	if len(cb.EditTargets) > 0 {
+		cb.CropTemplateImage = nil
+		actionDoc.WriteString("\n仅允许修改以下已有节点，不可增删节点、改动其他节点、资源或任务：" + string(encoded(cb.EditTargets)))
+	}
 	if selID := strings.TrimSpace(cb.SelectedNodeID); selID != "" {
 		selectedNodeNote = fmt.Sprintf(`id=%q`, selID)
 		for _, n := range currentGraph.Nodes {
@@ -293,6 +297,9 @@ func runWorkflowAssistAgent(
 			cb.publish("context", describeContext(roundMessages, toolChars, windowSize(cfg), 0))
 			turn, err = cb.request(ctx, cfg, roundMessages, tools, assistMaxTokens, streaming, onDelta, onReasoning)
 			lastTokens = turn.PromptTokens
+			if cb.Workspace != nil && lastTokens > 0 {
+				cb.Workspace.reportedInput += lastTokens
+			}
 			if lastTokens > 0 {
 				cb.publish("context", describeContext(roundMessages, toolChars, windowSize(cfg), lastTokens))
 			}

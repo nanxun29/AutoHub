@@ -155,7 +155,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz"} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false"} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -251,6 +251,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/notifications/:receiver/clawbot/qr/:qrId", s.clawbotPollQR)
 	admin.DELETE("/notifications/:receiver/clawbot/session", s.clawbotUnbind)
 	admin.POST("/devices/:device/previews", s.startPreview)
+	admin.POST("/devices/:device/previews/:preview/gesture", s.recordPreviewGesture)
 	admin.GET("/devices/:device/previews/:preview", s.readPreview)
 	admin.DELETE("/devices/:device/previews/:preview", s.endPreview)
 	admin.GET("/devices/:device/interventions", s.listInterventions)
@@ -264,6 +265,8 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/plugins/inspect", s.inspectPlugin)
 	admin.POST("/plugins/import", s.importPlugin)
 	admin.POST("/plugins/:id/publish", s.publish)
+	admin.PUT("/plugins/:id/versions/:version/sharing", s.shareVersion)
+	admin.POST("/plugins/:id/versions/:version/fork", s.forkVersion)
 	admin.GET("/plugins/:id/versions/:version/download", s.downloadPluginVersion)
 	admin.POST("/plugins/:id/debug-run", s.startDraftDebugRun)
 	admin.POST("/plugins/:id/ai-assist", s.assistWorkflowWithAI)
@@ -297,6 +300,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/alerts/offline", s.getOfflineAlert)
 	admin.PUT("/alerts/offline", s.saveOfflineAlert)
 	workflow := admin.Group("/plugins/:id/workflow")
+	admin.POST("/workflows/json/snippet", s.readWorkflowSnippet)
 	admin.POST("/workflows/json/export", s.exportWorkflowJSON)
 	admin.POST("/workflows/json/apply", s.applyWorkflowJSON)
 	workflow.GET("", s.getWorkflow)
@@ -352,6 +356,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/runs/:id/debug", s.debugRun)
 	admin.POST("/runs/:id/debug", s.debugRun)
 	admin.GET("/runs/:id/events", s.runEvents)
+	admin.GET("/activity", s.activity)
 	admin.GET("/events", s.stream)
 	s.registerDashboardRoutes(admin)
 	s.registerDiagnosticsRoutes(admin)

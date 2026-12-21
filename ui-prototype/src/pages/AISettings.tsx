@@ -284,6 +284,8 @@ export default function AISettings() {
     });
   };
 
+  const [simple,setSimple]=useState(true);
+  const [modelSearch,setModelSearch]=useState('');
   const defaultModel = configs.find((c) => c.isDefault);
 
   return (
@@ -320,12 +322,16 @@ export default function AISettings() {
             }
           />
         ) : (
+          <><Flex gap={10} wrap style={{marginBottom:12}}>
+            <Input.Search allowClear style={{maxWidth:320}} placeholder="查找配置、模型或服务商" value={modelSearch} onChange={e=>setModelSearch(e.target.value)}/>
+            <Button onClick={()=>setSimple(v=>!v)}>{simple?'显示连接详情':'精简列表'}</Button>
+          </Flex>
           <Table<AIConfigItem>
             rowKey="id"
             loading={loading}
-            pagination={false}
-            dataSource={configs}
-            scroll={{ x: 920 }}
+            pagination={{pageSize:12,hideOnSinglePage:true}}
+            dataSource={configs.filter(c=>[c.name,c.model,c.baseUrl].join(' ').toLowerCase().includes(modelSearch.trim().toLowerCase()))}
+            scroll={{ x: simple?630:920 }}
             columns={[
               {
                 title: '配置名称与状态',
@@ -365,15 +371,15 @@ export default function AISettings() {
                 ),
               },
               {
-                title: '服务商地址',
+                title: '服务商地址', hidden:simple,
                 dataIndex: 'baseUrl',
                 render: (v: string) => <Typography.Text code className="hub-long-text" style={{ fontSize: 12 }}>{v}</Typography.Text>,
               },
               {
-                title: 'API Key',
+                title: 'API Key', hidden:simple,
                 render: (_, r) => r.hasApiKey ? <MetaText value={`已保存（${r.apiKeyHint}）`} /> : <Tag>免密钥</Tag>,
               },
-              { title: '更新时间', dataIndex: 'updatedAt', render: (v: string) => displayTime(v) },
+              { title: '更新时间', hidden:simple, dataIndex: 'updatedAt', render: (v: string) => displayTime(v) },
               {
                 title: '操作',
                 fixed: 'right',
@@ -403,7 +409,7 @@ export default function AISettings() {
                 ),
               },
             ]}
-          />
+          /></>
         )}
       </Card>
 

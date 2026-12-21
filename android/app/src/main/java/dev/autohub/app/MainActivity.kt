@@ -85,6 +85,24 @@ class MainActivity : ComponentActivity() {
         setContent { AutoHub(repository) }
     }
 
+    private fun openPermissionPage(action:String, repository: Repository) {
+        val appUri = android.net.Uri.parse("package:$packageName")
+        val target = Intent(action,appUri)
+        runCatching { startActivity(target) }.recoverCatching {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,appUri))
+        }.onFailure { repository.notice.value = "无法打开系统设置，请在系统应用管理中查看 AutoHub 权限" }
+    }
+
+    private fun copyText(title:String, text:String) {
+        val manager = (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+        val clip = android.content.ClipData.newPlainText(title,text)
+        if (Build.VERSION.SDK_INT>=33) {
+            clip.description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE",true) }
+        }
+        manager.setPrimaryClip(clip)
+        if (Build.VERSION.SDK_INT<33) android.widget.Toast.makeText(this,"已复制"+title,android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     @Composable
     private fun ControllerSettings(repository: Repository, paired: Boolean, running: Boolean) {
         val maa = repository.maa
@@ -117,6 +135,14 @@ class MainActivity : ComponentActivity() {
                     busy = false
                 }
             }) { Text(if (status == ControllerStatus.GRANTED) "检查权限" else if (root) "申请 Root 授权" else "申请 Shizuku 授权") }
+            if (status != ControllerStatus.GRANTED && !root) {
+                TextButton(onClick = {
+                    val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                    if (launch != null) runCatching { startActivity(launch) }.onFailure { repository.notice.value = "请手动打开 Shizuku" }
+                    else repository.notice.value = "请安装并启动 Shizuku，或在已授权设备上切换到 Root"
+                }) { Text("打开 Shizuku") }
+            }
+            TextButton(onClick = { openPermissionPage(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,repository) }) { Text("系统权限设置") }
             if (root) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("开机自启与连接保活", Modifier.weight(1f))
@@ -125,7 +151,7 @@ class MainActivity : ComponentActivity() {
                         repository.enableForegroundConnection()
                     })
                 }
-                Text(if (!paired) "请先绑定设备" else if (!boot && status != ControllerStatus.GRANTED) "授权后可开启自启"
+                Text(if (!paired) "请先配对设备" else if (!boot && status != ControllerStatus.GRANTED) "授权后可开启自启"
                      else "重启解锁后恢复连接，系统回收后尝试重连。可从通知栏断开。")
             }
         }
@@ -141,6 +167,16 @@ class MainActivity : ComponentActivity() {
         val plans by repository.plans.collectAsState()
         val config by repository.taskCounts.collectAsState()
         val notice by repository.notice.collectAsState()
+        val pending by repository.pendingEvents.collectAsState()
+        val syncIssue by repository.syncIssue.collectAsState()
+        val update by repository.updateStage.collectAsState()
+        val failure by repository.lastFailure.collectAsState()
+        val access by repository.maa.status.collectAsState()
+        val granted = access == ControllerStatus.GRANTED
+        var showFailure by remember { mutableStateOf(false) }
+        var stopPending by remember { mutableStateOf(false) }
+        var guideHidden by remember { mutableStateOf(false) }
+        val clientVersion = remember { packageManager.getPackageInfo(packageName,0).versionName.orEmpty() }
         val scope = rememberCoroutineScope()
         var page by remember { mutableIntStateOf(0) }
         var checked by remember { mutableStateOf(setOf<String>()) }
@@ -154,6 +190,32 @@ class MainActivity : ComponentActivity() {
         val preferences = remember { getSharedPreferences("display", MODE_PRIVATE) }
         var dark by remember { mutableStateOf(preferences.getBoolean("dark", false)) }
         LaunchedEffect(dark) { preferences.edit().putBoolean("dark", dark).apply() }
+        var recordPackage by remember { mutableStateOf("") }
+        var recordingLocal by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var localFile by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+        var localExpanded by remember { mutableStateOf(false) }
+        var localBusy by remember { mutableStateOf(false) }
+        val saveSteps=androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
+        ) { uri ->
+            if(uri!=null && localFile.isNotBlank())scope.launch {
+                localBusy=true
+                val data=localFile
+                runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        checkNotNull(contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use { it.write(data) }
+                    }
+                }.onSuccess {localFile="";repository.notice.value="已导出，在画布菜单中选择导入节点片段"}
+                    .onFailure {repository.notice.value="导出失败，请重试"}
+                localBusy=false
+            }
+        }
+        LaunchedEffect(recordingLocal) {
+            if(recordingLocal){
+                delay(300000)
+                repository.notice.value="本地录制已到时，请结束并导出"
+            }
+        }
         var search by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val latest = history.firstOrNull { it.optString("status") == "running" } ?: history.firstOrNull()
@@ -167,11 +229,26 @@ class MainActivity : ComponentActivity() {
             if (!bootEnabled) runCatching { repository.maa.restoreRoot() }.onFailure { repository.notice.value = it.message.orEmpty() }
         }
         LaunchedEffect(paired) { if (paired) repository.enableForegroundConnection() }
-        LaunchedEffect(running) { if (running) showLogs = true }
+        LaunchedEffect(running) { if (running) showLogs = true else stopPending = false }
+        LaunchedEffect(stopPending) {
+            if (stopPending) {
+                delay(8000)
+                if (running) {
+                    repository.notice.value = "停止尚未确认，请检查运行日志或重试"
+                    stopPending = false
+                }
+            }
+        }
+        fun stopCurrent() {
+            if (!stopPending && running) { stopPending = true; repository.stop() }
+        }
 
         MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFA9CDAE)) else lightColorScheme(primary = Color(0xFF176953), background = Color(0xFFFAF9F6))) {
             Scaffold(topBar = { TopAppBar(title = { Text(if (page == 0) "AutoHub" else tabs[page]) }, actions = {
-                Text(if (online) "在线" else if (paired) "离线" else "未绑定", Modifier.padding(end = 18.dp),
+                if (running) TextButton(enabled = !stopPending, onClick = { stopCurrent() }) {
+                    Text(if (stopPending) "停止中" else "停止执行",color = MaterialTheme.colorScheme.error)
+                }
+                Text(if (online) "在线" else if (paired) "离线" else "未配对", Modifier.padding(end = 18.dp),
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }) }, bottomBar = {
                 NavigationBar {
@@ -180,6 +257,18 @@ class MainActivity : ComponentActivity() {
             }) { padding ->
                 when (page) {
                     0 -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!guideHidden && (!paired || !granted || tasks.isEmpty())) item {
+                            Section("开始使用") {
+                                Text(if (paired) "✓  设备已配对" else "1  在管理端生成配对码，填写服务地址和配对码")
+                                Text(if (granted) "✓  控制器已授权" else "2  选择控制器并授权，返回应用查看结果")
+                                Text(if (tasks.isNotEmpty()) "✓  已有可运行任务" else "3  从管理端安装插件，再到任务列表选择任务")
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    if (!paired) Button(onClick={page=3}) { Text("去配对") }
+                                    else if (!granted) Button(onClick={page=3}) { Text("权限设置") }
+                                    TextButton(onClick={guideHidden=true}) { Text("收起引导") }
+                                }
+                            }
+                        }
                         item { Section(android.os.Build.MODEL) {
                             Text(when {
                                 running -> "任务执行中"
@@ -187,12 +276,37 @@ class MainActivity : ComponentActivity() {
                                 !online -> "正在等待连接"
                                 else -> "设备待命"
                             }, style = MaterialTheme.typography.headlineSmall)
-                            if (!paired) Text("在管理端选择「设备管理 → 配对设备」，然后在设置中输入配对码。")
                             if (!paired || !online) OutlinedButton(onClick = { page = 3 }) { Text("打开连接设置") }
-                            if (running) Button(onClick = { repository.stop() }) { Text("停止执行") }
+
+                            if(!running&&!recordingLocal&&localFile.isEmpty()) TextButton(onClick={localExpanded=!localExpanded}) {Text(if(localExpanded)"收起录制设置" else "录制本地操作")}
+                            if((!running&&localExpanded)||recordingLocal||localFile.isNotEmpty()) {
+                                Text("本地操作录制",style=MaterialTheme.typography.titleMedium)
+                                Text("仅记录指定应用的控件点击和滚动方向，不记录输入内容。最多 5 分钟或 100 步。滚动距离为估算值，请在画布核对。",style=MaterialTheme.typography.bodySmall)
+                                if(localFile.isEmpty()){
+                                    if(!recordingLocal) OutlinedTextField(recordPackage,{recordPackage=it.trim()},singleLine=true,
+                                        label={Text("要录制的应用包名")},enabled=!localBusy)
+                                    OutlinedButton(enabled=!localBusy&&(recordingLocal||recordPackage.isNotBlank()),onClick={
+                                        localBusy=true
+                                        scope.launch {
+                                            runCatching {repository.maa.localSteps(if(recordingLocal)"" else recordPackage)}
+                                                .onSuccess { data ->
+                                                    if(recordingLocal){
+                                                        if(runCatching{JSONObject(data).getJSONArray("nodes").length()}.getOrDefault(0)>0) localFile=data
+                                                        else repository.notice.value="未获取到控件操作，可使用网页录制"
+                                                        recordingLocal=false
+                                                    }else recordingLocal=true
+                                                }.onFailure {repository.notice.value="录制不可用，请检查授权或使用网页录制"}
+                                            localBusy=false
+                                        }
+                                    }){Text(if(recordingLocal)"停止录制并取回片段" else "开始本地录制")}
+                                }else Row{
+                                    Button(enabled=!localBusy,onClick={saveSteps.launch("autohub-nodes.json")}){Text("导出节点片段")}
+                                    TextButton(enabled=!localBusy,onClick={localFile=""}){Text("丢弃片段")}
+                                }
+                            }
                             latest?.let {
                                 Text("最近运行 · " + runStatus(it.optString("status")))
-                                if (running) LinearProgressIndicator(progress = { it.optInt("progress") / 100f }, modifier = Modifier.fillMaxWidth())
+                                if (running) RunProgress(it)
                                 it.optJSONArray("events")?.let { events -> events.optJSONObject(events.length() - 1) }?.let { event ->
                                     Text(event.optString("message"), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                                 }
@@ -203,6 +317,24 @@ class MainActivity : ComponentActivity() {
                             }
                         } }
                         if (notice.isNotBlank()) item { Text(notice, color = if (notice.startsWith("正在")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+                        if (paired) item { Section("连接与同步") {
+                            Text(if (online) "在线 · AutoHub " + clientVersion else "离线 · 检查管理端地址、网络与后台运行权限")
+                            if (update.isNotBlank()) Text(update)
+                            Text(if (pending == 0) "没有待补传日志" else "待补传 " + pending + " 条日志")
+                            if (pending > 0 && syncIssue.isNotBlank()) Text(syncIssue,color=MaterialTheme.colorScheme.error)
+                            if (pending > 0 && online) TextButton(onClick={repository.retryUpload()}) { Text("立即补传") }
+                            if (!online) TextButton(onClick={repository.enableForegroundConnection()}) { Text("重新连接") }
+                        } }
+                        failure?.let { failed ->
+                            item { Section("上次失败") {
+                                val report = failureSummary(failed)
+                                Text(report, maxLines = if(showFailure) 12 else 3)
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick={showFailure=!showFailure}) { Text(if(showFailure) "收起" else "查看现场") }
+                                    TextButton(onClick={copyText("失败诊断",report)}) { Text("复制诊断") }
+                                }
+                            } }
+                        }
                         item { ControllerSettings(repository, paired, running) }
                         item { Section("资源") { Text("${installed.size} 个已安装插件"); installed.forEach { Text("${it.getString("name")} ${it.getString("version")}") } } }
 
@@ -218,7 +350,6 @@ class MainActivity : ComponentActivity() {
                         if (showLogs) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (latest == null) Text("暂无运行记录") else {
-                                    val progress = latest.optInt("progress")
                                     val events = latest.getJSONArray("events")
                                     val last = events.optJSONObject(events.length() - 1)
                                     val lastTime = last?.optString("time").orEmpty()
@@ -231,10 +362,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     val elapsed = runCatching { (now - OffsetDateTime.parse(lastTime).toInstant().toEpochMilli()) / 1000 }.getOrDefault(0)
-                                    val total = latest.optJSONArray("items")?.length() ?: 0
-                                    val done = kotlin.math.ceil(progress * total / 100.0).toInt()
-                                    Text("${runStatus(latest.optString("status"))} · 已完成 $done/$total 项任务")
-                                    LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+                                    RunProgress(latest)
                                     if (last != null) {
                                         Text(last.optString("message"), style = MaterialTheme.typography.bodyMedium)
                                         Text("更新于 ${runTime(lastTime)}", style = MaterialTheme.typography.bodySmall)
@@ -258,7 +386,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (notice.isNotBlank()) Text(notice)
                         Button(onClick = {
-                            if (running) repository.stop() else scope.launch {
+                            if (running) stopCurrent() else scope.launch {
                                 val items = selected.map { JSONObject(it.toString()).put("configuration", JSONObject().put("count", config[key(it)] ?: 1)) }
                                 repository.startLocal(items)
                                 showLogs = true
@@ -282,6 +410,17 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     else -> LazyColumn(Modifier.padding(padding).fillMaxSize().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item { ControllerSettings(repository, paired, running) }
+                        item { Section("系统设置") {
+                            Text("AutoHub " + clientVersion)
+                            TextButton(onClick={openPermissionPage(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,repository)}) { Text("悬浮窗权限") }
+                            TextButton(onClick={
+                                runCatching {
+                                    startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,packageName))
+                                }.onFailure { openPermissionPage(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,repository) }
+                            }) { Text("通知权限") }
+                        } }
                         if (paired) item { Section("测试应用") {
                             remember(repository) { repository.testApps() }?.let { TestAppSettings(it, running) }
                         } }
@@ -291,30 +430,44 @@ class MainActivity : ComponentActivity() {
                                 Text("运行时显示悬浮控制栏", Modifier.weight(1f))
                                 Switch(checked = enabled, enabled = !running, onCheckedChange = { value ->
                                     if (value && !android.provider.Settings.canDrawOverlays(this@MainActivity)) {
-                                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            android.net.Uri.parse("package:$packageName")))
+                                        openPermissionPage(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,repository)
                                     } else repository.debugBar.enable(value)
                                 })
                             }
                             Text("授权后请返回开启。调试任务首阶段暂停，普通任务正常运行。悬浮栏可能遮挡识别区域。")
                         } }
                         item { Section("连接与托管") {
-                            Text(if (online) "已连接" else if (paired) "等待重连" else "未绑定")
+                            Text(if (online) "在线" else if (paired) "离线，等待重连" else "未配对")
                             if (paired && !online) OutlinedButton(onClick = { repository.enableForegroundConnection() }) {
                                 Text("重新连接")
                             }
+                            if (paired) {
+                                Text(repository.connectionLabel())
+                                TextButton(onClick={copyText("配对信息",repository.connectionLabel())}) { Text("复制服务地址和设备编号") }
+                            } else {
                             OutlinedTextField(address, { address = it }, label = { Text("服务地址") }, placeholder = { Text("192.168.1.10:8080") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(code, { code = it.filter { digit -> digit in '0'..'9' }.take(6) }, label = { Text("6 位配对码") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                TextButton(onClick={
+                                    val text=(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+                                        ?.takeIf { it.itemCount>0 }?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                                    val matches=Regex("(?<![0-9])[0-9]{6}(?![0-9])").findAll(text).take(2).toList()
+                                    if (matches.size==1) code=matches.first().value
+                                    else repository.notice.value="剪贴板需要包含唯一的 6 位配对码"
+                                }) { Text("粘贴配对码") }
+                                TextButton(enabled=code.length==6,onClick={copyText("配对码",code)}) { Text("复制配对码") }
+                            }
                             OutlinedTextField(name, { name = it }, label = { Text("设备名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Button(enabled = !busy && !paired && address.isNotBlank() && code.length == 6, onClick = {
                                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
                                 busy = true
                                 scope.launch {
-                                    runCatching { repository.pair(address.trim(), code, name) }.onFailure { repository.notice.value = it.message ?: "配对失败" }
+                                    runCatching { repository.pair(address.trim(), code, name) }.onSuccess { code="" }.onFailure { repository.notice.value = it.message ?: "配对失败" }
                                     busy = false
                                 }
-                            }) { Text("绑定设备") }
+                            }) { Text("配对设备") }
+                            }
                         } }
                         item { Section("显示") { Row(verticalAlignment = Alignment.CenterVertically) { Text("深色主题", Modifier.weight(1f)); Switch(dark, { dark = it }) } } }
                         if (notice.isNotBlank()) item { Text(notice, color = MaterialTheme.colorScheme.error) }
@@ -356,6 +509,39 @@ private fun runTime(value: String): String = runCatching { runTimeFormat.format(
 @Composable
 private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(title, style = MaterialTheme.typography.titleMedium); content() } }
+}
+
+@Composable
+private fun RunProgress(run: JSONObject) {
+    val total = run.optJSONArray("items")?.length() ?: 0
+    val current = run.optInt("currentItem").coerceIn(0,total)
+    val percent = run.optInt("progress").coerceIn(0,100)
+    val name = run.optJSONArray("items")?.optJSONObject(current - 1)?.optString("name").orEmpty()
+    val phase = when {
+        run.optString("status")=="done" -> "已完成 " + total + " 项"
+        current==0 -> runStatus(run.optString("status"))
+        else -> runStatus(run.optString("status")) + " · 第 " + current + "/" + total + " 项 " + name
+    }
+    Text(phase + " · " + percent + "%")
+    LinearProgressIndicator(progress={percent/100f}, modifier=Modifier.fillMaxWidth())
+}
+
+private fun failureSummary(run:JSONObject):String {
+    val index=run.optInt("currentItem")-1
+    val task=run.optJSONArray("items")?.optJSONObject(index)
+    val events=run.optJSONArray("events")
+    val last=events?.let { it.optJSONObject(it.length()-1) }
+    val reason=last?.optString("message").orEmpty()
+    val advice=when {
+        reason.contains("权限") -> "检查控制器授权后重试"
+        reason.contains("超时") -> "核对页面状态、识别区域与等待时间"
+        reason.contains("版本") -> "核对插件和设备版本"
+        reason.contains("下载") -> "检查网络及资源地址"
+        else -> "在管理端查看对应批次的运行日志"
+    }
+    return listOfNotNull(task?.optString("name"),task?.optString("version"),reason,
+        last?.let { runTime(it.optString("time")) },advice,"批次 "+run.optString("id"),
+        run.optString("failureEvidence").takeIf { it.isNotBlank() }).joinToString("\n")
 }
 
 private fun runStatus(status: String) = when (status) { "running" -> "执行中"; "done" -> "已完成"; "stopped" -> "已停止"; "failed" -> "执行失败"; else -> "等待执行" }

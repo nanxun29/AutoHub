@@ -4,7 +4,7 @@ import { api, json } from '../api';
 
 type Note = { id: string; revision: number; source: string; content: string; updatedAt: string; expiresAt?:string; expired?:boolean };
 import { applies, type Text, type Compact, type Summary } from './chatSummary';
-export type Usage = { Tokens: number; Window: number; ContextVersion?:number; DraftRevision?:number; Estimated: boolean; Breakdown?: Record<string,number>; MemoryReferences?: {id:string;revision:number;source:string;updatedAt:string}[] };
+export type Usage = { TrimmedMessages?:number; SavedTokens?:number; ReportedInput?:number; Tokens: number; Window: number; ContextVersion?:number; DraftRevision?:number; Estimated: boolean; Breakdown?: Record<string,number>; MemoryReferences?: {id:string;revision:number;source:string;updatedAt:string}[] };
 const signature = (list: Text[]) => JSON.stringify(list.map(m => [m.id,m.role,m.content]));
 export default function AgentContext({plugin, configId, rows, usage, close, busy, compact, update, focus}: {
   plugin: string; configId?: string; rows: Text[]; usage?: Usage; close: () => void;
@@ -63,6 +63,10 @@ export default function AgentContext({plugin, configId, rows, usage, close, busy
         {usage.ContextVersion ? <Typography.Text type="secondary">
           本次任务上下文版本 {usage.ContextVersion}{usage.DraftRevision ? ' · 草稿版本 '+usage.DraftRevision : ''}
         </Typography.Text> : null}
+        <Typography.Paragraph type="secondary">
+          本任务自动裁剪净减少 {usage.TrimmedMessages??0} 条消息，估计节省 {(usage.SavedTokens??0).toLocaleString()} tokens。
+          {usage.ReportedInput?'模型累计报告输入 '+usage.ReportedInput.toLocaleString()+' tokens。':'模型暂未报告实际输入用量。'}
+        </Typography.Paragraph>
         {Object.entries(usage.Breakdown ?? {}).map(([key,n]) =>
           <Flex key={key} justify="space-between"><span>{key}</span><span>约 {n.toLocaleString()}</span></Flex>)}
         <Typography.Text type="secondary">分类按内容长度估算，与模型计费可能不同。输入预算达到 75% 时裁剪，85% 时尝试压缩。</Typography.Text>

@@ -261,7 +261,19 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 			msg := fmt.Sprintf("当前处于 /%s 只读模式，不允许修改画布，请直接向用户输出文字分析或方案。", action)
 			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
 		} else {
-			ok, sum, valid, valErr, llmText := applyWorkflowMutation(&e.graph, call, e.images, e.models)
+			candidate := e.graph
+			if len(cb.EditTargets) > 0 {
+				candidate = cloneWorkflow(e.graph)
+			}
+			ok, sum, valid, valErr, llmText := applyWorkflowMutation(&candidate, call, e.images, e.models)
+			if ok && !withinEditScope(e.graph, candidate, cb.EditTargets) {
+				ok = false
+				sum = "超出节点编辑范围"
+				llmText = "只能修改锁定节点，已拒绝整次修改。请保留其他节点、入口、资源与连线。"
+			}
+			if ok {
+				e.graph = candidate
+			}
 			toolOut = aiToolOutput{OK: ok, Summary: sum, TextForLLM: llmText}
 			if ok {
 				e.mutated = true

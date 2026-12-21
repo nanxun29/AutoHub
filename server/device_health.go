@@ -12,12 +12,14 @@ ALTER TABLE schedules ADD COLUMN IF NOT EXISTS min_battery integer NOT NULL DEFA
 `
 
 type deviceHealth struct {
-	Battery       int       `json:"battery"`
-	Charging      bool      `json:"charging"`
-	FreeBytes     int64     `json:"freeBytes"`
-	Controller    string    `json:"controller"`
-	Authorization string    `json:"authorization"`
-	ReportedAt    time.Time `json:"reportedAt"`
+	DeviceMillis       int64     `json:"deviceMillis,omitempty"`
+	ClockOffsetSeconds int64     `json:"clockOffsetSeconds,omitempty"`
+	Battery            int       `json:"battery"`
+	Charging           bool      `json:"charging"`
+	FreeBytes          int64     `json:"freeBytes"`
+	Controller         string    `json:"controller"`
+	Authorization      string    `json:"authorization"`
+	ReportedAt         time.Time `json:"reportedAt"`
 }
 
 func (h deviceHealth) valid() bool {

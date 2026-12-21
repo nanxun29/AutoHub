@@ -27,7 +27,14 @@ type WorkflowViewport struct {
 	Zoom float64 `json:"zoom"`
 }
 
+type ExecutionHooks struct {
+	Before     string `json:"before,omitempty"`
+	After      string `json:"after,omitempty"`
+	Failure    string `json:"failure,omitempty"`
+	Checkpoint bool   `json:"checkpoint,omitempty"`
+}
 type WorkflowNode struct {
+	Hooks  *ExecutionHooks    `json:"hooks,omitempty"`
 	Policy *RecognitionPolicy `json:"policy,omitempty"`
 	RecognitionOptions
 	ID           string                      `json:"id"`
@@ -54,6 +61,7 @@ type WorkflowNode struct {
 	Duration     *int                        `json:"duration,omitempty"`
 	DurationMax  *int                        `json:"durationMax,omitempty"`
 	Disabled     bool                        `json:"disabled,omitempty"`
+	StableMs     *int                        `json:"stableMs,omitempty"`
 	Timeout      *int                        `json:"timeout,omitempty"`
 	Package      string                      `json:"package,omitempty"`
 	Install      *InstallSource              `json:"install,omitempty"`
@@ -234,8 +242,16 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			return invalid("变量提取正则无效：" + err.Error())
 		}
 	}
-	if n.Policy != nil || len(n.Coordinates) > 0 || n.ReuseScreen || n.SaveAs != "" || n.SaveRegex != "" {
+	if n.Policy != nil || len(n.Coordinates) > 0 || n.ReuseScreen || n.SaveAs != "" || n.SaveRegex != "" || n.Hooks != nil {
 		attach := map[string]any{}
+		if h := n.Hooks; h != nil {
+			for _, key := range []string{h.Before, h.After, h.Failure} {
+				if key != "" && !varNamePattern.MatchString(key) {
+					return invalid("执行钩子的变量名无效")
+				}
+			}
+			attach["autohubHooks"] = h
+		}
 		if n.Policy != nil {
 			if err := validatePolicy(n, incomplete); err != nil {
 				return invalid(err.Error())
@@ -505,6 +521,12 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	}
 	if n.Subflow != nil && n.Action != "CallSubflow" {
 		return invalid("此动作不支持子流程调用参数")
+	}
+	if n.StableMs != nil {
+		if *n.StableMs < 100 || *n.StableMs > 5000 {
+			return invalid("页面稳定等待须在 100 至 5000 毫秒之间")
+		}
+		fields["post_wait_freezes"] = *n.StableMs
 	}
 	if n.Timeout != nil {
 		if *n.Timeout < 0 || *n.Timeout > 120000 {

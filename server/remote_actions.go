@@ -19,20 +19,21 @@ const (
 )
 
 type remoteActionPayload struct {
-	Action     string `json:"action"`
-	X          int    `json:"x,omitempty"`
-	Y          int    `json:"y,omitempty"`
-	EndX       int    `json:"endX,omitempty"`
-	EndY       int    `json:"endY,omitempty"`
-	Text       string `json:"text,omitempty"`
-	KeyCode    int    `json:"keyCode,omitempty"`
-	Package    string `json:"package,omitempty"`
-	DurationMs int    `json:"durationMs,omitempty"`
-	Op         string `json:"op,omitempty"`
-	Selector   string `json:"selector,omitempty"`
-	JS         string `json:"js,omitempty"`
-	Keyword    string `json:"keyword,omitempty"`
-	Index      int    `json:"index,omitempty"`
+	Action     string     `json:"action"`
+	Frame      *frameInfo `json:"frame,omitempty"`
+	X          int        `json:"x"`
+	Y          int        `json:"y"`
+	EndX       int        `json:"endX"`
+	EndY       int        `json:"endY"`
+	Text       string     `json:"text,omitempty"`
+	KeyCode    int        `json:"keyCode,omitempty"`
+	Package    string     `json:"package,omitempty"`
+	DurationMs int        `json:"durationMs,omitempty"`
+	Op         string     `json:"op,omitempty"`
+	Selector   string     `json:"selector,omitempty"`
+	JS         string     `json:"js,omitempty"`
+	Keyword    string     `json:"keyword,omitempty"`
+	Index      int        `json:"index,omitempty"`
 }
 
 type remoteActionResult struct {

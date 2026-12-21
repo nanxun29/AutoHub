@@ -74,6 +74,8 @@ import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
 import ScheduleSettings from './ScheduleSettings';
+import ActivityCenter from './console/ActivityCenter';
+import VersionLibrary from './VersionLibrary';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 import { compactRunEvents, filterRunEvents, nextFollowScrollState, summarizeRunLogs } from './runLogs';
 import { ACTION_ICONS, BrandLogo, IconActionButton, NAV_ICONS, StatusTag } from './console/icons';
@@ -2059,7 +2061,7 @@ function Manager({
         {signIn}
         {commandDialog}
         <GlossaryModal open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
-        <WorkflowEditor key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />
+        <WorkflowEditor workflows={data.workflowIds} key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />
       </>
     );
   }
@@ -2167,6 +2169,7 @@ function Manager({
                   ]
                 : page.path === '/plugins'
                   ? [
+                      <VersionLibrary key="versions" versions={data.versions} refresh={refresh} openDraft={id=>history.push(editorPath(id))}/>,
                       <Button key="upload" icon={ACTION_ICONS.import} onClick={() => openDetailWithSnapshot({ kind: 'publish' })}>
                         上传插件 ZIP
                       </Button>,
@@ -2322,12 +2325,13 @@ function Manager({
 
               {/* /diagnostics Diagnostics & Performance & C12 Success Rate */}
               {page.path === '/diagnostics' && (
+                <><ActivityCenter devices={data.devices} openRun={id=>openDetailWithSnapshot({kind:'run',id})} openDevice={id=>openDetailWithSnapshot({kind:'device',id})} openEditor={id=>history.push(editorPath(id))}/>
                 <DiagnosticsCenter
                   data={data}
                   onOpenRun={(id) => openDetailWithSnapshot({ kind: 'run', id })}
                   onOpenDevice={(id) => openDetailWithSnapshot({ kind: 'device', id })}
                   onOpenPreview={(dev) => setPreview(dev)}
-                />
+                /></>
               )}
 
               {/* /devices */}

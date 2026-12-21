@@ -264,3 +264,54 @@ func parseRotation(value string, prior error) (int, error) {
 	}
 	return n, nil
 }
+
+func (s *server) recordPreviewGesture(c *gin.Context) {
+	noStore(c)
+	var in struct {
+		Frame            string `json:"frameId"`
+		Kind             string `json:"kind"`
+		X, Y, EndX, EndY *float64
+		Duration         int
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2048)
+	unit := func(x *float64) bool { return x != nil && *x >= 0 && *x <= 1 }
+	if c.ShouldBindJSON(&in) != nil || !unit(in.X) || !unit(in.Y) || (in.Kind != "tap" && in.Kind != "swipe") ||
+		in.Kind == "swipe" && (!unit(in.EndX) || !unit(in.EndY) || in.Duration < 100 || in.Duration > 1200) {
+		fail(c, 400, "仅支持有效的点击或滑动操作")
+		return
+	}
+	device := c.Param("device")
+	s.interactive.Lock()
+	peer := s.interactive.peers[device]
+	var frame *frameInfo
+	now := time.Now()
+	if peer != nil && peer.preview != nil && peer.preview.id == c.Param("preview") && now.Before(peer.preview.expires) {
+		latest := peer.preview.latest
+		for _, candidate := range peer.preview.recent {
+			if candidate.ID == in.Frame && now.Sub(candidate.at) <= frameAge && candidate.Width == latest.Width &&
+				candidate.Height == latest.Height && candidate.Rotation == latest.Rotation {
+				match := candidate
+				frame = &match
+				break
+			}
+		}
+	}
+	s.interactive.Unlock()
+	if frame == nil {
+		fail(c, 409, "画面已变化，等待新画面后再操作")
+		return
+	}
+	pixel := func(v float64, n int) int { return min(n-1, int(v*float64(n))) }
+	payload := remoteActionPayload{Action: "click", X: pixel(*in.X, frame.Width), Y: pixel(*in.Y, frame.Height), Frame: frame}
+	if in.Kind == "swipe" {
+		payload.Action = "swipe"
+		payload.EndX = pixel(*in.EndX, frame.Width)
+		payload.EndY = pixel(*in.EndY, frame.Height)
+		payload.DurationMs = in.Duration
+	}
+	if err := s.executeRemoteActionSync(c.Request.Context(), device, payload); err != nil {
+		fail(c, 409, err.Error())
+		return
+	}
+	c.JSON(200, gin.H{"frameId": frame.ID})
+}

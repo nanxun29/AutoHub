@@ -19,7 +19,9 @@ import OCRPreviewPanel from "./OCRPreviewPanel";
 import { Alert, App, Grid, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
+import TemplateRegression from './TemplateRegression';
 import DevicePreview from './DevicePreview';
+import type {RecordedGesture} from './PreviewTimeline';
 import { compactRunEvents } from './runLogs';
 import { APIError, api, online, downloadFile, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
@@ -98,6 +100,8 @@ type Step = RecognitionSpec & {
   duration?: number;
   durationMax?: number;
   disabled?: boolean;
+  hooks?:{before?:string;after?:string;failure?:string;checkpoint?:boolean};
+  stableMs?:number;
   timeout?: number;
   package?: string;
   keyCodes?: number[];
@@ -119,7 +123,7 @@ type Resource = { name: string; width: number; height: number };
 type Draft = { manifest: Manifest; nodes: Step[]; subflows?: SubflowDef[]; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport; defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults> };
 type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes' | 'subflows' | 'defaults' | 'taskDefaults'>;
 type HistoryEntry = WorkflowGraph & { viewport?: Viewport };
-type CanvasNode = Node<{ step: Step; entry: boolean; breaks: string[]; current: boolean; subflowInfo?: { name: string; count: number }; subflowExit?: boolean }, 'workflowStep'>;
+type CanvasNode = Node<{ step: Step; entry: boolean; elapsed?:number; breaks: string[]; current: boolean; subflowInfo?: { name: string; count: number }; subflowExit?: boolean }, 'workflowStep'>;
 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
@@ -342,7 +346,7 @@ function initialDraft(): Draft {
   };
 }
 
-const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, current, subflowInfo, subflowExit }, selected, isConnectable }: NodeProps<CanvasNode>) {
+const StepNode = memo(function StepNode({ id, data: { step, entry, elapsed, breaks, current, subflowInfo, subflowExit }, selected, isConnectable }: NodeProps<CanvasNode>) {
   const terminal = step.action === 'StopTask';
   const isSubflowCall = step.action === 'CallSubflow';
   const app = usesPackage(step.action);
@@ -363,6 +367,9 @@ const StepNode = memo(function StepNode({ id, data: { step, entry, breaks, curre
       {entry && <Tag color="blue">入口</Tag>}
       {isSubflowCall && <Tag color="purple">子流程</Tag>}
       {subflowExit && <Tag color="cyan">返回调用处</Tag>}
+      {elapsed!==undefined&&<Tag color="cyan">{elapsed} ms</Tag>}
+      {step.disabled&&<Tag>停用</Tag>}
+      {!step.disabled&&!step.loop&&!step.policy&&!isSubflowCall&&step.action==='DoNothing'&&step.recognition==='DirectHit'&&!entry&&<Tag color="orange">空节点</Tag>}
       {terminal && <Tag>结束</Tag>}
     </Flex>
     {step.policy?.cases ? <>
@@ -885,6 +892,14 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </>}
     <details><summary>高级设置</summary>
       <Field label="Pipeline 节点标识"><Typography.Text code copyable>{step.id}</Typography.Text></Field>
+      {!cases&&!step.disabled&&<details><summary>执行钩子与检查点</summary>
+        <Typography.Text type="secondary">动作到达指定阶段时，把当前节点编号写入对应变量。留空关闭。</Typography.Text>
+        {(['before','after','failure'] as const).map(key=><Field key={key} label={{before:'动作前',after:'成功后',failure:'失败后'}[key]}>
+          <Input value={step.hooks?.[key]??''} maxLength={48} placeholder="变量名" onChange={e=>update({hooks:{...step.hooks,[key]:e.target.value||undefined}})}/>
+        </Field>)}
+        <Field label="成功后记录执行检查点"><Switch checked={!!step.hooks?.checkpoint} onChange={checkpoint=>update({hooks:{...step.hooks,checkpoint}})}/></Field>
+      </details>}
+      {!cases&&!terminal&&!listener(step)&&<Field label="动作后等待画面稳定（毫秒）"><InputNumber min={100} max={5000} precision={0} placeholder="留空关闭" value={step.stableMs??null} onChange={v=>update({stableMs:v??undefined})}/></Field>}
       {!cases && !terminal && !listener(step) && <Field label="后继识别超时（毫秒）">
         <Flex vertical gap={4}>
           <InputNumber aria-label="后继识别超时" placeholder="继承默认值" min={0} max={120000} precision={0}
@@ -990,10 +1005,16 @@ function clampWidth(width: number) {
   return Math.max(280, Math.min(540, width));
 }
 
-export default function WorkflowEditor({ id, devices, tasks: installedTasks = [] }: { id: string; devices: Device[]; tasks?: Task[] }) {
+export default function WorkflowEditor({ workflows=[], id, devices, tasks: installedTasks = [] }: { workflows?:string[]; id: string; devices: Device[]; tasks?: Task[] }) {
   const [appDevice, setAppDevice] = useState<string>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const nodeDrag = useRef<Partial<Step> | undefined>(undefined);
+  const [recorderDevice,setRecorderDevice]=useState<Device>();
+  const [library,setLibrary]=useState(false);
+  const [recordTarget,setRecordTarget]=useState<string>();
+  const [templateText,setTemplateText]=useState('');
+  const [packageName,setPackageName]=useState('');
+  const [recordWait,setRecordWait]=useState(true);
   const [viewDevice, setViewDevice] = useState<Device>();
   const [debugStage, setDebugStage] = useState('');
   const [ended, setEnded] = useState('');
@@ -1052,6 +1073,16 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   useEffect(()=>{if (aiAssistOpen) setAssistantNotice('');},[aiAssistOpen]);
   const [selectedEdge, setSelectedEdge] = useState<string>();
   const [group, setGroup] = useState<string[]>([]);
+  const [boxSelect,setBoxSelect]=useState(false);
+  const [openTabs,setOpenTabs]=useState<string[]>(()=>{
+    try {const list:unknown=JSON.parse(sessionStorage.getItem('workflow.tabs')||'[]');
+      return Array.isArray(list)?list.filter(x=>workflows.includes(x)):[];}catch{return []}
+  });
+  useEffect(()=>{
+    if(!id)return;
+    setOpenTabs(prev=>prev.includes(id)?prev:[...prev,id]);
+  },[id]);
+  useEffect(()=>{try{sessionStorage.setItem('workflow.tabs',JSON.stringify(openTabs))}catch{}},[openTabs]);
   const [snap, setSnap] = useState(false);
   const [mapVisible, setMapVisible] = useState(() => {
     try { return localStorage.getItem('autohub.workflow.minimap') !== 'off'; } catch { return true; }
@@ -1474,7 +1505,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   function edit(update: (current: Draft) => Draft, includeView = false) {
     if (locked || !draft) return;
     if (trace.length) setTrace([]);
-    undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows, ...(includeView && { viewport: flow.current?.getViewport() }) });
+    undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows, defaults:draft.defaults,taskDefaults:draft.taskDefaults, ...(includeView && { viewport: flow.current?.getViewport() }) });
     if (undo.current.length > 60) undo.current.shift();
     redo.current = [];
     setDraft((current) => current ? update(current) : current);
@@ -1498,6 +1529,17 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   };
 
   const debugNodeId = !ended ? debugStage.split(' · ')[1] ?? '' : '';
+  const timings=useMemo(()=>{
+    const items=new Map<string,{id:string;last:number;count:number;total:number;max:number}>();
+    for(const event of logs){
+      const match=/节点耗时 · (.+?) · (\d+) ms · (成功|失败)/.exec(event.message);
+      if(!match)continue;
+      const [,id,raw]=match,ms=Number(raw);
+      const item=items.get(id)??{id,count:0,total:0,last:0,max:0};
+      item.count++;item.last=ms;item.total+=ms;item.max=Math.max(item.max,ms);items.set(id,item);
+    }
+    return items;
+  },[logs]);
   const baseCanvasNodes = useMemo<CanvasNode[]>(() => activeNodes.map((step) => {
     const isEntry = activeSubflow
       ? activeSubflow.entry === step.id
@@ -1510,7 +1552,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       data: {
         step,
         breaks: breakpoints[step.id] ?? [],
-        current: isCurrent,
+        current: isCurrent,elapsed:timings.get(step.id)?.last,
         entry: isEntry,
         subflowInfo: step.action === 'CallSubflow' && step.subflow?.subflowId ? subflowInfoMap.get(step.subflow.subflowId) : undefined,
         subflowExit: isSubflowExit,
@@ -1520,7 +1562,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       measured: sizes.get(step.id),
       ariaLabel: nodeName(step),
     };
-  }), [activeNodes, activeSubflow, draft?.manifest.tasks, subflowInfoMap, selected, group, sizes, breakpoints, debugNodeId]);
+  }), [activeNodes, activeSubflow, draft?.manifest.tasks, subflowInfoMap, selected, group, sizes, breakpoints, debugNodeId,timings]);
   const canvasNodes = useMemo(() => dragPositions.size ? baseCanvasNodes.map((node) => {
     const position = dragPositions.get(node.id);
     return position ? { ...node, position, dragging: true } : node;
@@ -1733,6 +1775,136 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     });
     if (belowCanvas && nextViewport) void flow.current?.setViewport(nextViewport);
     selectNode(stepId);
+  }
+
+  const [snippet,setSnippet]=useState<string>();
+  const [parsedSnippet,setParsedSnippet]=useState<Step[]>();
+  const stashKey='autohub:stash:'+id;
+  function stashDraft(restore:boolean){
+    if(!id||!draft||locked)return;
+    try{
+      if(!restore){
+        if(sessionStorage.getItem(stashKey)&&!window.confirm('覆盖本标签页中该流程的暂存版本？'))return;
+        const {manifest,nodes,subflows,defaults,taskDefaults,revision}=draft;
+        sessionStorage.setItem(stashKey,JSON.stringify({manifest,nodes,subflows,defaults,taskDefaults,revision,time:new Date().toLocaleString()}));
+        void message.success('已暂存到当前浏览器标签页，关闭标签页后清除');return;
+      }
+      const raw=sessionStorage.getItem(stashKey);
+      if(!raw){void message.info('当前标签页还没有暂存版本');return;}
+      const {manifest,nodes,subflows,defaults,taskDefaults,revision,time}=JSON.parse(raw);
+      if(manifest.id!==draft.manifest.id||!Array.isArray(nodes))throw Error();
+      if(!window.confirm('恢复 '+time+' 的暂存内容？暂存版本 '+revision+'，当前版本 '+draft.revision+'。保留当前图片和模型，恢复后会自动保存，可撤销。'))return;
+      edit(cur=>({...cur,manifest,nodes,subflows,defaults,taskDefaults}));
+      setGroup([]);setSelected(undefined);setSelectedEdge(undefined);setActiveSubflowId(null);
+    }catch{void message.error('暂存不可用，请检查浏览器存储空间或暂存内容');}
+  }
+  function shareNodes(){
+    const ids=new Set(group.length?group:selected?[selected]:[]);
+    const nodes=activeNodes.filter(n=>ids.has(n.id));
+    if(!nodes.length||nodes.length>100){void message.warning('请选择 1 至 100 个节点');return;}
+    if(!window.confirm('文件将包含节点参数、脚本和请求内容，请检查敏感信息后再分享。图片、模型和子流程定义需另行提供。'))return;
+    const url=URL.createObjectURL(new Blob([JSON.stringify({format:'autohub.nodes.v1',nodes},null,2)],{type:'application/json'}));
+    const link=document.createElement('a');link.href=url;link.download='workflow-nodes.json';link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  function importNodes(nodes:Step[]){
+    const prefix='step_'+(globalThis.crypto?.randomUUID?.()??Math.random().toString(36).slice(2))+'_';
+    const ids=new Map(nodes.map((n,i)=>[n.id,prefix+i]));
+    const ref=(key?:string)=>key?ids.get(key):undefined;
+    const left=Math.min(...nodes.map(n=>n.x)),top=Math.min(...nodes.map(n=>n.y));
+    const base=Math.max(0,...activeNodes.map(n=>n.y+300));
+    const missing=new Set<string>();
+    function required(key?:string){
+      if(key&&!ids.has(key))missing.add(key);
+      return ref(key);
+    }
+    function recognitionRefs(spec:RecognitionSpec):RecognitionSpec{
+      return {...spec,roiReference:required(spec.roiReference),conditions:spec.conditions?.map(c=>({
+        ...c,node:required(c.node),inline:c.inline&&recognitionRefs(c.inline)
+      }))};
+    }
+    const anchor=(p:RelativePosition)=>p.mode==='anchor'?{...p,anchor:required(p.anchor)}:p;
+    const placed=nodes.map((n):Step=>({...n,...recognitionRefs(n),id:ids.get(n.id)!,x:40+n.x-left,y:base+n.y-top,
+      coordinates:n.coordinates&&Object.fromEntries(Object.entries(n.coordinates).map(([key,p])=>[key,anchor(p)])),
+      ...assignNext(nextNodes(n).flatMap(k=>ids.has(k)?[ids.get(k)!]:[])),
+      onError:ref(n.onError),returnTo:ref(n.returnTo),breakLoop:ref(n.returnTo)?n.breakLoop:undefined,
+      policy:n.policy&&{...n.policy,onMiss:ref(n.policy.onMiss),cases:n.policy.cases?.map(c=>({...c,target:ref(c.target),spec:c.spec&&recognitionRefs(c.spec)}))},
+      loop:n.loop&&{...n.loop,body:required(n.loop.body),swipe:required(n.loop.swipe),condition:n.loop.condition&&recognitionRefs(n.loop.condition),region:n.loop.region&&anchor(n.loop.region)}
+    }));
+    if(missing.size){
+      void message.error('缺少依赖节点，请将以下节点一起导出：'+[...missing].slice(0,6).join('、'));return;
+    }
+    edit(cur=>patchActiveNodes(cur,prev=>[...prev,...placed]));
+    setParsedSnippet(undefined);setSnippet(undefined);focusNode(placed[0].id,activeSubflowId);
+    void message.success('已导入，请核对入口、跨片段连线和资源引用');
+  }
+  function insertSteps(specs:Preset[],title:string,chain=true){
+    if(!draft||locked||!specs.length)return;
+    const lastY=activeNodes.reduce((max,n)=>Math.max(max,n.y),-240);
+    const prefix='step_'+(globalThis.crypto?.randomUUID?.()??Math.random().toString(36).slice(2))+'_';
+    const placed:Step[]=specs.map((spec,i)=>({
+      recognition:'DirectHit',action:'DoNothing',group:title,...spec,
+      id:prefix+i,x:40+(i%4)*305,y:lastY+320+Math.floor(i/4)*245,
+      ...(chain && i+1<specs.length?{next:prefix+(i+1)}:{})
+    }));
+    const first=placed[0];
+    const placeholder=activeNodes.length===1&&activeNodes[0].id==='Start'&&activeNodes[0].action==='DoNothing'
+      &&activeNodes[0].recognition==='DirectHit'&&!activeNodes[0].next&&!activeNodes[0].policy&&!activeNodes[0].loop;
+    const attach=placeholder&&!listener(first);
+    edit(current=>patchActiveNodes(current,nodes=>[
+      ...nodes.map(n=>attach&&n.id==='Start'?{...n,next:first.id}:n), ...placed
+    ],activeSubflow&&!activeSubflow.entry&&!listener(first)?{entry:first.id}:undefined));
+    setLibrary(false);setRecorderDevice(undefined);
+    focusNode(first.id,activeSubflowId);
+    void message.success(attach?'已接入开始节点，可撤销':listener(first)?'已添加全局监听':'已插入 '+placed.length+' 个节点，请连接入口');
+  }
+
+  function insertRecording(actions:RecordedGesture[]){
+    const specs:Preset[]=[];
+    actions.forEach((item,i)=>{
+      const previous=actions[i-1];
+      if(previous&&recordWait){
+        const gap=Math.min(30000,item.at-previous.at-(previous.duration??0));
+        if(gap>=300)specs.push({label:'等待 '+gap+' 毫秒',action:'Sleep',duration:gap});
+      }
+      const position=(x:number,y:number):RelativePosition=>({mode:'screen',orientation:item.orientation,values:[x,y]});
+      const from=position(item.x,item.y);
+      if(item.kind==='tap')specs.push({label:'点击 '+(i+1),action:'Click',coordinates:{target:from}});
+      else specs.push({label:'滑动 '+(i+1),action:'Swipe',duration:item.duration,coordinates:{begin:from,end:position(item.endX!,item.endY!)}});
+    });
+    insertSteps(specs,'真机录制');
+  }
+
+  function insertRecipe(kind:string) {
+    const text=templateText.trim();
+    const pkg=packageName.trim();
+    const wait:Preset={label:'等待出现 · '+text,recognition:'OCR',expected:[text],action:'DoNothing',
+      policy:{...policyDefaults('step'),attempts:30,intervalMs:500,timeoutMs:15000,miss:'stop'}};
+    const recover:Preset={label:'恢复应用',action:'RestoreApp',package:pkg};
+    switch(kind){
+      case 'stable':insertSteps([{label:'等待页面稳定',stableMs:500}],'页面稳定');break;
+      case 'scroll':{
+        const point=(y:number):RelativePosition=>({mode:'screen',orientation:'portrait',values:[0.5,y]});
+        importNodes([
+          {id:'search',x:0,y:0,label:'滚动查找 · '+text,action:'DoNothing',recognition:'DirectHit',loop:{mode:'recognition',condition:{recognition:'OCR',expected:[text]},limit:10,compare:'match',body:'swipe'},next:'verify'},
+          {id:'swipe',x:320,y:0,label:'向上滑动',recognition:'DirectHit',action:'Swipe',duration:450,stableMs:350,coordinates:{begin:point(0.78),end:point(0.28)},returnTo:'search'},
+          {id:'verify',x:0,y:280,recognition:'OCR',action:'DoNothing',...wait,label:'确认已找到 · '+text}
+        ]);setLibrary(false);break;
+      }
+      case 'hooks':insertSteps([{...wait,label:'执行前 · 检查页面'},{label:'业务动作（请配置）',stableMs:350},{...wait,label:'执行后 · 检查结果'}],'动作前后检查');break;
+      case 'state':insertSteps([{...wait,label:'页面状态 · '+text,recognition:'Or',expected:undefined,conditions:text.split('，').map(v=>v.trim()).filter(Boolean).map(v=>({inline:{recognition:'OCR',expected:[v]}}))}],'页面状态');break;
+      case 'combined':insertSteps([{...wait,label:'组合定位 · '+text,recognition:'And',expected:undefined,conditions:text.split('，').map(v=>v.trim()).filter(Boolean).map(v=>({inline:{recognition:'OCR',expected:[v]}})),boxIndex:0}],'组合定位');break;
+      case 'wait':insertSteps([wait],'动态等待');break;
+      case 'assert':insertSteps([{...wait,label:'断言 · '+text,policy:{...wait.policy!,attempts:1}}],'结果断言');break;
+      case 'popup':insertSteps([{label:'关闭弹窗 · '+text,action:'Click',recognition:'OCR',expected:[text],
+        policy:{...policyDefaults('listener'),maxHits:5,cooldownMs:2000}}],'全局弹窗');break;
+      case 'recovery':insertSteps([{...recover,label:'异常恢复 · '+text,recognition:'OCR',expected:[text],
+        policy:{...policyDefaults('listener'),maxHits:3,cooldownMs:5000}}],'全局恢复');break;
+      case 'navigate':insertSteps([{label:'打开应用',action:'StartApp',package:pkg},wait,
+        {label:'点击目标',recognition:'OCR',expected:[text],action:'Click'}],'页面导航');break;
+      case 'lookup':insertSteps([{...wait,action:'Click',label:'等待并点击 · '+text}],'查找点击');break;
+      case 'confirm':insertSteps([{label:'等待人工核对',action:'WaitForOperator',intervention:{mode:'manual',seconds:180,prompt:text}}],'人工检查点');break;
+    }
   }
 
   function updateTask(index: number, delta: Partial<Action>) {
@@ -2009,7 +2181,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   function restore(back: boolean) {
     const graph = (back ? undo : redo).current.pop();
     if (!draft || !graph) return;
-    (back ? redo : undo).current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows,
+    (back ? redo : undo).current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows, defaults:draft.defaults,taskDefaults:draft.taskDefaults,
       ...(graph.viewport && { viewport: flow.current?.getViewport() }) });
     if (graph.viewport) void flow.current?.setViewport(graph.viewport);
     setGroup([]);
@@ -2073,12 +2245,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (mode !== 'canvas' || locked || event.defaultPrevented || event.isComposing || event.altKey ||
-          document.querySelector('.ant-modal-wrap:not([style*="display: none"]), .ant-popover:not(.ant-popover-hidden)')) return;
+          document.querySelector('.ant-modal-wrap:not([style*="display: none"]), .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-drawer-open.ant-drawer:has(.ant-drawer-mask)')) return;
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],.ant-select,.cm-editor');
       if (editing && !(mod && key === 's')) return;
       if (event.target instanceof Element && event.target.closest('.ant-drawer, .ant-dropdown, .ant-modal, [role="dialog"]')) return;
+      if(key==='escape'&&focus&&!mod){event.preventDefault();setFocus(false);return;}
       if (!mod && event.target instanceof Element && event.target !== document.body && !event.target.closest('.workflow-canvas')) return;
       if (key === 'f' && event.shiftKey && !mod && event.target instanceof Element &&
           (event.target === document.body || event.target.closest('.workflow-canvas'))) {
@@ -2271,6 +2444,14 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
       <Button type="text" title="返回插件中心" aria-label="返回插件中心" icon={<ArrowLeftOutlined />} onClick={() => {
         if (!unsaved || window.confirm('离开编辑器？尚有未保存的更改。')) history.push('/plugins');
       }} />
+      <Popover trigger="click" placement="bottomLeft" title="流程标签" content={<Flex vertical gap={6} style={{maxHeight:'55vh',overflow:'auto'}}>
+        {openTabs.map(key=><Flex key={key} gap={6}>
+          <Button block type={key===id?'primary':'default'} disabled={locked||key===id||unsaved} onClick={()=>history.push(editorPath(key))}>{key}</Button>
+          {key!==id&&<Button aria-label={'关闭标签 '+key} onClick={()=>setOpenTabs(prev=>prev.filter(x=>x!==key))}>×</Button>}
+        </Flex>)}
+        {unsaved&&<Typography.Text type="secondary">保存后可切换流程</Typography.Text>}
+        <Select showSearch placeholder="打开流程" value={undefined} disabled={locked||unsaved} options={workflows.filter(key=>key!==id).map(value=>({value,label:value}))} onChange={key=>history.push(editorPath(key))}/>
+      </Flex>}><Button size="small">标签 {openTabs.length}</Button></Popover>
       <button className="workflow-name" title="编辑插件信息" onClick={() => {
         openPanel('settings');
       }}>{manifest.name || '未命名插件'}</button>
@@ -2327,6 +2508,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             setFocus(!focus); canvas.current?.focus();
           }} />
       </>}
+      {focus&&<Button onClick={()=>setFocus(false)}>退出专注 · Esc</Button>}
       <Segmented<'canvas' | 'json'> value={mode} options={[{ value: 'canvas', label: '画布' }, { value: 'json', label: 'JSON' }]}
         onChange={(value) => {
           setMode(value);
@@ -2367,6 +2549,11 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           onClick={() => setAiAssistOpen(!aiAssistOpen)}>AI 助手{!aiAssistOpen && assistantNotice && <span role="status"> · {assistantNotice}</span>}</Button>
         <Button disabled={locked} onClick={() => void run(async () => { await save(); void message.success('草稿已保存'); })}>保存草稿</Button>
         <Dropdown trigger={['click']} menu={{ items: [
+          {key:'stash',label:'暂存当前流程',disabled:!id||locked,onClick:()=>stashDraft(false)},
+          {key:'restoreStash',label:'恢复暂存',disabled:!id||locked,onClick:()=>stashDraft(true)},
+          {key:'shareNodes',label:'导出所选片段',disabled:!group.length&&!selected,onClick:shareNodes},
+          {key:'importNodes',label:'导入节点片段',disabled:locked,onClick:()=>{setParsedSnippet(undefined);setSnippet('')}},
+          { key: 'library', label: '起始模板与真机录制', onClick: () => setLibrary(true) },
           { key: 'simulate', label: '模拟执行', onClick: () => setAnalysisOpen(true) },
           { key: 'history', label: '草稿历史', disabled: !draft.revision, onClick: ()=>void run(async()=>{
           setArchive(await api(workflowPath(manifest.id)+'/history'));
@@ -2476,22 +2663,25 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           onClick={() => { setTab(undefined); setNodeFullscreen((v) => !v); }}>属性</Button>
       </div>}
       {showTools && <nav className="workflow-floating workflow-rail" aria-label="画布工具">
+        <Button size="small" aria-label="切换框选和平移" aria-pressed={boxSelect} title="切换框选和平移" type={boxSelect?'primary':'default'} onClick={()=>setBoxSelect(!boxSelect)}>{boxSelect?'框选':'平移'}</Button>
+        <small>面板</small>
         {sideTools.map(tool => <Tooltip key={tool.key} title={tab === tool.key ? null : tool.name} placement="right">
           <Button type={tab === tool.key ? 'primary' : 'text'} aria-label={tool.name} aria-expanded={tab === tool.key}
             icon={tool.icon} onClick={() => {
               openPanel(tab === tool.key ? undefined : tool.key);
             }} />
         </Tooltip>)}
-        <hr />
+        <hr /><small>创建</small>
         <Popover trigger="click" placement="right" title="节点库" open={paletteOpen}
           destroyOnHidden onOpenChange={setPaletteOpen}
           content={<div style={{width:'min(325px, 72vw)'}}>
             <NodeLibrary locked={locked} drag={item => {nodeDrag.current = item;}}
               choose={item => addStep(false, undefined, undefined, item)} />
           </div>}><Button type="text" aria-label="节点库" icon={<AppstoreOutlined />} disabled={locked} /></Popover>
+        <Tooltip title="起始模板与真机录制" placement="right"><Button type="text" aria-label="起始模板与真机录制" icon={<PictureOutlined/>} disabled={locked} onClick={()=>setLibrary(true)}/></Tooltip>
         <Tooltip title="添加节点 (N)" placement="right"><Button type="text" icon={<PlusOutlined />} aria-label="添加节点" disabled={locked} onClick={() => addStep()} /></Tooltip>
         <Tooltip title="添加循环" placement="right"><Button type="text" icon={<ReloadOutlined />} aria-label="添加循环" disabled={locked} onClick={() => addStep(true)} /></Tooltip>
-        <hr />
+        <hr /><small>布局</small>
         <Tooltip title="自动整理（可撤销）" placement="right"><Button type="text" aria-label="自动整理" disabled={locked} icon={<DeploymentUnitOutlined />} onClick={tidy} /></Tooltip>
         <Tooltip title="网格吸附" placement="right"><Button type={snap ? 'primary' : 'text'} aria-label="网格吸附" aria-pressed={snap} icon={<BlockOutlined />} onClick={() => setSnap(!snap)} /></Tooltip>
         <Popover trigger="click" placement="right" title="画布操作" content={<Flex vertical gap={6}>
@@ -2559,7 +2749,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
             onNodeContextMenu={(_, node) => { selectNode(node.id); }}
             onEdgeContextMenu={(_, link) => { setSelected(undefined); setSelectedEdge(link.id); }}
             onPaneContextMenu={() => { setSelected(undefined); setSelectedEdge(undefined); }}
-            snapToGrid={snap} snapGrid={[20,20]} selectionKeyCode="Shift"
+            snapToGrid={snap} snapGrid={[20,20]} selectionKeyCode="Shift" selectionOnDrag={boxSelect} panOnDrag={boxSelect?[1,2]:true}
             onSelectionStart={() => { setSelected(undefined); setSelectedEdge(undefined); setGroup([]); }}
             onNodeDragStart={(_, node) => { dragging.current = true; if (!group.includes(node.id) || group.length < 2) selectNode(node.id); }}
             onNodeDragStop={() => { dragging.current = false; }}
@@ -2701,6 +2891,8 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               </Space>
             </Flex>
           </details>
+          {step.recognition==='TemplateMatch'&&<TemplateRegression threshold={step.threshold??0.7} roi={step.roi}
+            templates={templatesFor(step).map(name=>({name,url:'/api/v1'+imagePath(manifest.id,name)}))}/>}
           <NodeForm appDevice={appDevice ?? chosen?.deviceId} rememberDevice={setAppDevice} uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={activeNodes} devices={devices} disabled={locked}
             subflows={subflowSummaries}
             currentSubflowId={activeSubflowId}
@@ -2724,7 +2916,50 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           }} />
       </Card>}
     </div>
-    {viewDevice && <DevicePreview device={viewDevice.id} name={viewDevice.name} close={() => setViewDevice(undefined)} />}
+    <Modal title="导入节点片段" open={snippet!==undefined} onCancel={()=>{setSnippet(undefined);setParsedSnippet(undefined)}} footer={null}>
+      <Flex vertical gap={10}>
+        <Alert type="warning" showIcon title="只导入可信文件。请先核对脚本、网络请求和全局监听，导入后会自动保存。"/>
+        <input type="file" accept=".json" disabled={locked} onChange={e=>{
+          const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(!file)return;
+          setParsedSnippet(undefined);setSnippet('');
+          if(file.size>1024*1024){void message.error('片段不能超过 1 MB');return;}
+          void run(async()=>{
+            const raw=await file.text();
+            const parsed=await api<{nodes:Step[]}>('/workflows/json/snippet',{method:'POST',headers:{'Content-Type':'application/json'},body:raw});
+            setSnippet(prev=>prev===undefined?undefined:raw);setParsedSnippet(parsed.nodes);
+          });
+        }}/>
+        {snippet&&parsedSnippet&&<>
+          <Input.TextArea readOnly rows={10} value={snippet}/>
+          <Button type="primary" disabled={locked} onClick={()=>importNodes(parsedSnippet)}>插入 {parsedSnippet.length} 个节点</Button>
+        </>}
+      </Flex>
+    </Modal>
+    <Modal title="起始模板与真机录制" open={library} onCancel={()=>setLibrary(false)} footer={null}>
+      <Flex vertical gap={12}>
+        <Typography.Text strong>从真机生成流程</Typography.Text>
+        <Select aria-label="录制设备" placeholder="选择在线设备" value={recordTarget} onChange={setRecordTarget}
+          options={devices.filter(online).map(d=>({value:d.id,label:d.name}))}/>
+        <Space wrap>
+          <Switch size="small" checked={recordWait} onChange={setRecordWait} aria-label="保留操作间隔"/>
+          保留操作间隔（最长 30 秒）
+          <Button disabled={locked||!devices.some(d=>d.id===recordTarget&&online(d))}
+            onClick={()=>{const d=devices.find(d=>d.id===recordTarget&&online(d));if(d){setRecorderDevice(d);setLibrary(false);}}}>打开录制窗口</Button>
+        </Space>
+        <Typography.Text strong>插入常用步骤</Typography.Text>
+        <Input aria-label="模板目标文字" value={templateText} onChange={e=>setTemplateText(e.target.value)} placeholder="目标文字或人工核对提示"/>
+        <Typography.Text type="secondary">组合定位和页面状态请用中文逗号分隔多个关键词。滚动查找最多滑动 10 次。</Typography.Text>
+        <Input aria-label="模板应用包名" value={packageName} onChange={e=>setPackageName(e.target.value)} placeholder="应用包名（导航、恢复时填写）"/>
+        <Space wrap>
+          {Object.entries({stable:'等待页面稳定',scroll:'滚动查找（竖屏）',hooks:'执行前后检查',state:'任一文字出现',combined:'多文字同时出现',wait:'等待文字出现',lookup:'等待并点击',assert:'断言文字存在',popup:'全局关闭弹窗',recovery:'全局异常恢复',navigate:'启动并导航',confirm:'人工检查点'}).map(([kind,title])=>
+            <Button key={kind} disabled={locked||(kind!=='stable'&&!templateText.trim())||(['state','combined'].includes(kind)&&templateText.split('，').filter(v=>v.trim()).length<2)||(['navigate','recovery'].includes(kind)&&!packageName.trim())}
+              onClick={()=>insertRecipe(kind)}>{title}</Button>)}
+        </Space>
+        <Typography.Text type="secondary">模板只写入草稿，不会立即执行。全局监听在整个任务中生效，请使用明确的匹配文字。</Typography.Text>
+      </Flex>
+    </Modal>
+    {recorderDevice&&<DevicePreview device={recorderDevice.id} name={recorderDevice.name} close={()=>setRecorderDevice(undefined)} onInsert={insertRecording}/>}
+    {viewDevice && <DevicePreview events={logs} device={viewDevice.id} name={viewDevice.name} close={() => setViewDevice(undefined)} />}
     {showTools && <footer className="workflow-status" aria-label="画布状态">
       <nav aria-label="当前位置">
         <button type="button" disabled={!activeSubflow} onClick={()=>switchCanvas(null)}>主流程</button>
@@ -2758,12 +2993,13 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
           ? { ...current, images, revision } : current)}
       graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows }}
       selectedNodeId={selected}
+      selectedRefs={activeNodes.filter(n=>group.length?group.includes(n.id):n.id===selected).map(n=>({id:n.id,label:n.label||n.id,scope:activeSubflowId}))}
       devices={devices}
       locked={locked}
       onClose={() => setAiAssistOpen(false)}
       onApply={(updated, options) => {
         if (options?.recordUndo !== false) {
-          undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows, viewport: draft.viewport });
+          undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows, defaults:draft.defaults,taskDefaults:draft.taskDefaults, viewport: draft.viewport });
           redo.current = [];
         }
         setDraft((current) => current && ({
@@ -2785,7 +3021,7 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
     {debugRun && <section className="debug-dock">
       <div className="debug-actions">
         {ended ? <Typography.Text strong>调试{statusLabel[ended] ?? ended}</Typography.Text> :
-          <DebugControls id={debugRun.id} onEnd={setEnded} onStage={setDebugStage} />}
+          <DebugControls targets={draft.nodes.map(n=>({label:nodeName(n)+" · "+n.id,value:n.id}))} id={debugRun.id} onEnd={setEnded} onStage={setDebugStage} />}
         <Button size="small" danger={!ended} onClick={() => void run(async () => {
           if (!ended) await api('/runs/' + debugRun.id + '/stop', { method: 'POST' });
           else { setDebugRun(undefined); setDebugStage(''); }
@@ -2799,6 +3035,12 @@ export default function WorkflowEditor({ id, devices, tasks: installedTasks = []
               onClick={() => setViewDevice(devices.find(d => d.id === debugRun.deviceId))}>实机画面</Button>
           </Space>
         </Flex>
+        {timings.size>0&&<details><summary>最近 {logs.length} 条记录中的节点耗时</summary>
+          {[...timings.values()].sort((a,b)=>b.total-a.total).map(t=><div key={t.id}>
+            <Button size="small" type="link" onClick={()=>focusNode(t.id,null)}>{draft.nodes.find(n=>n.id===t.id)?.label||t.id}</Button>
+            {t.count} 次 · 合计 {t.total} ms · 平均 {Math.round(t.total/t.count)} ms · 最慢 {t.max} ms
+          </div>)}
+        </details>}
         {!logs.length && <p>等待设备上报调试状态…</p>}
         {rawDebugLogs
           ? [...logs].reverse().map(event => <div key={event.sequence}><time>{displayTime(event.createdAt)}</time> {event.message}</div>)

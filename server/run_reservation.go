@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"time"
@@ -82,6 +83,28 @@ func promoteWaiting(db *gorm.DB, device string) error {
 				}
 				return tx.Model(&run).Update("status", "stopped").Error
 			}
+		}
+		var dev Device
+		if err := tx.Select("id", "installed").First(&dev, "id=?", device).Error; err != nil {
+			return err
+		}
+		var installed map[string]string
+		var items []Item
+		if err := json.Unmarshal(dev.Installed, &installed); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(run.Items, &items); err != nil {
+			return err
+		}
+		for _, item := range items {
+			if item.PluginID == "" || item.Version == "" || installed[item.PluginID] == item.Version {
+				continue
+			}
+			reason := "排队期间插件版本变化：" + item.PluginID + " 原版本 " + item.Version + "。请恢复原版本或确认后重新运行。"
+			if err := tx.Create(&RunEvent{ServerEvent: true, RunID: run.ID, DeviceID: device, Status: "stopped", Sequence: 1, Message: reason, CreatedAt: time.Now()}).Error; err != nil {
+				return err
+			}
+			return tx.Model(&run).Updates(map[string]any{"status": "stopped", "updated_at": time.Now()}).Error
 		}
 		run.Status = "queued"
 		run.UpdatedAt = time.Now()

@@ -1532,6 +1532,7 @@ type aiToolOutput struct {
 }
 
 type aiAssistCallbacks struct {
+	EditTargets       []editTarget
 	Workspace         *assistWorkspace
 	Action            string
 	ReadOnly          bool
@@ -3298,6 +3299,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		DeviceID           string                `json:"deviceId"`
 		AllowDeviceControl bool                  `json:"allowDeviceControl"`
 		Action             string                `json:"action"`
+		EditTargets        []editTarget          `json:"editTargets"`
 		SelectedNodeID     string                `json:"selectedNodeId"`
 		ReadOnly           bool                  `json:"readOnly"`
 	}
@@ -3307,6 +3309,10 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	}
 	history, err := normalizeAssistHistory(input.Messages, input.Instruction)
 	if report(c, err) {
+		return
+	}
+	if len(input.EditTargets) > 0 && !withinEditScope(input.Graph, input.Graph, input.EditTargets) {
+		fail(c, 400, "锁定节点不存在或过多，请重新选择")
 		return
 	}
 	if input.Graph.Manifest.ID == "" && !isUnsaved {
@@ -3337,6 +3343,16 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		if old.Revision != input.Revision || old.DeviceID != input.DeviceID {
 			fail(c, 409, "草稿版本或设备发生变化，请重新核对")
 			return
+		}
+		if old.LockedReadOnly {
+			input.ReadOnly = true
+		}
+		if len(old.EditTargets) > 0 {
+			if !withinEditScope(input.Graph, input.Graph, old.EditTargets) {
+				fail(c, 409, "原锁定节点已变化，请重新选择范围并新建任务")
+				return
+			}
+			input.EditTargets = old.EditTargets
 		}
 		prior = &old
 		if input.AttachmentID == "" && input.OriginalPNG == "" {
@@ -3384,6 +3400,8 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	}
 	ws.deviceID = deviceID
 	ws.parentID = parentID
+	ws.editTargets = input.EditTargets
+	ws.lockedReadOnly = input.ReadOnly
 	ws.prior = prior
 	if prior != nil {
 		ws.tasks = prior.Tasks
@@ -3496,8 +3514,8 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 			deviceCtx,
 			aiAssistCallbacks{
 				Workspace: ws, Action: input.Action,
-				ReadOnly:          input.ReadOnly,
-				SelectedNodeID:    input.SelectedNodeID,
+				ReadOnly:    input.ReadOnly,
+				EditTargets: input.EditTargets, SelectedNodeID: input.SelectedNodeID,
 				FetchRecentRuns:   fetchRecentRuns,
 				RunDraftDebug:     runDraftDebug,
 				CropTemplateImage: cropTemplateImage,
@@ -3540,8 +3558,8 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 
 	res, err := runWorkflowAssistAgent(c.Request.Context(), cfg, input.Graph, images, models, history, input.ImageBase64, deviceCtx, aiAssistCallbacks{
 		Workspace: ws, Action: input.Action,
-		ReadOnly:          input.ReadOnly,
-		SelectedNodeID:    input.SelectedNodeID,
+		ReadOnly:    input.ReadOnly,
+		EditTargets: input.EditTargets, SelectedNodeID: input.SelectedNodeID,
 		FetchRecentRuns:   fetchRecentRuns,
 		RunDraftDebug:     runDraftDebug,
 		CropTemplateImage: cropTemplateImage,

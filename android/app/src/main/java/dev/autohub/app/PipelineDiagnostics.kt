@@ -87,6 +87,13 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
     @Synchronized
     fun failure(reason: String): String = if (last.isEmpty() || reason == last) reason else "$last · $reason"
 
+    private val started = mutableMapOf<String, Long>()
+    private fun finishTiming(id: String, result: String) {
+        val start = started.remove(id) ?: return
+        val elapsed = (System.nanoTime() - start).coerceAtLeast(0L) / 1_000_000
+        report("节点耗时 · $id · $elapsed ms · $result")
+    }
+
     @Synchronized
     fun native(event: String, json: String, controllerError: () -> String?) {
         val details = runCatching { JSONObject(json) }.getOrNull() ?: return
@@ -106,9 +113,13 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
                 awaiting(name, candidates)
             }
             "Node.NextList.Succeeded" -> hit = true
+            "Node.Recognition.Starting" -> {
+                if (!isInternal(id) && id !in loopHeads && id !in loopStages) started[id] = System.nanoTime()
+            }
             "Node.Action.Starting" -> {
                 hasAction = true
                 if (id in loopStages || isInternal(id) || id in loopHeads) return
+                if (id !in started) started[id] = System.nanoTime()
                 if (id in listenerIds) {
                     if (isDoNothing(id)) stage("全局监听命中「$name」")
                     else stage("全局监听命中「$name」· 正在${action(id)}")
@@ -118,6 +129,7 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
                 }
             }
             "Node.Action.Succeeded" -> {
+                finishTiming(id, "成功")
                 branch = false
                 val loop = loopStages[id]
                 if (loop != null) {
@@ -133,6 +145,7 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
                 }
             }
             "Node.Action.Failed" -> {
+                finishTiming(id, "失败")
                 branch = true
                 val detail = controllerError()?.let { " · $it" }.orEmpty()
                 val prefix = if (id in listenerIds) "全局监听" else "节点"

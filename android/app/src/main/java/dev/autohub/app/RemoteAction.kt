@@ -39,6 +39,11 @@ private fun escapeInputText(raw: String): String {
 internal fun executeRemoteAction(payloadJson: String): String {
     check(Process.myUid() == 2000 || Process.myUid() == 0) { "执行进程未以 shell 或 root 身份运行" }
     val obj = JSONObject(payloadJson)
+    obj.optJSONObject("frame")?.let { frame ->
+        check(currentDisplay()==ScreenGeometry(frame.getInt("width"),frame.getInt("height"),frame.getInt("rotation"))) {
+            "屏幕方向或分辨率已变化，请刷新后重新操作"
+        }
+    }
     val action = obj.optString("action").trim()
     when (action.lowercase()) {
         "click" -> {

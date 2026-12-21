@@ -255,6 +255,28 @@ func placeWorkflowJSONNodes(graph *Workflow, existing int) {
 	}
 }
 
+// Decode shared fragments using the same typed node schema as drafts.
+func (s *server) readWorkflowSnippet(c *gin.Context) {
+	var doc struct {
+		Format string         `json:"format"`
+		Nodes  []WorkflowNode `json:"nodes"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if err := c.ShouldBindJSON(&doc); err != nil || doc.Format != "autohub.nodes.v1" || len(doc.Nodes) == 0 || len(doc.Nodes) > 100 {
+		fail(c, http.StatusBadRequest, "请选择含 1 至 100 个节点的 AutoHub 片段")
+		return
+	}
+	seen := map[string]bool{}
+	for _, n := range doc.Nodes {
+		if n.ID == "" || seen[n.ID] || n.Action == "" || n.Recognition == "" || n.X < -1e6 || n.X > 1e6 || n.Y < -1e6 || n.Y > 1e6 {
+			fail(c, http.StatusBadRequest, "节点编号重复、缺少必要字段或坐标超限")
+			return
+		}
+		seen[n.ID] = true
+	}
+	c.JSON(http.StatusOK, doc)
+}
+
 func (s *server) exportWorkflowJSON(c *gin.Context) {
 	var graph Workflow
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)

@@ -150,7 +150,26 @@ type AssistResponse = {
   question?: ChatQuestion | null;
 };
 
+function nodeChanges(before:WorkflowPayload,after:WorkflowPayload){
+  const index=(g:WorkflowPayload)=>{
+    const map=new Map<string,any>();
+    for(const scope of [{id:'',nodes:g.nodes},...(g.subflows??[])]){
+      for(const n of scope.nodes??[])if(n?.id)map.set(JSON.stringify([scope.id,n.id]),n);
+    }
+    return map;
+  };
+  const old=index(before),next=index(after);
+  const added:string[]=[],removed:string[]=[],changed:string[]=[];
+  for(const [id,n] of next){
+    if(!old.has(id))added.push(n.label||n.id);
+    else if(JSON.stringify(old.get(id))!==JSON.stringify(n))changed.push(n.label||n.id);
+  }
+  for(const [id,n] of old)if(!next.has(id))removed.push(n.label||n.id);
+  return [added,changed,removed].map((list,i)=>list.length?['新增','修改','删除'][i]+' '+list.length+' 个节点 · '+list.slice(0,5).join('、')+(list.length>5?'…':''):'').filter(Boolean);
+}
+
 type ChatProposal = {
+  changes?:string[];
   summary: string;
   workflow: WorkflowPayload;
   valid: boolean;
@@ -576,6 +595,7 @@ type TaskSnapshot = {
   Tokens: number; Window: number; Estimated: boolean; Retries: number;
   DeviceID: string; Summary: string; AttachmentID: string; Inbox?: string[];
   Goal: string; Stage: string; Tasks?: string[]; Reply: string; Error: string;
+  EditTargets?:{id:string;scope:string}[];LockedReadOnly?:boolean;
   Sequence: number; Workflow?: WorkflowPayload; Revision: number; Valid: boolean;
   Question?: ChatQuestion;
   Steps?: { CallID?:string; CallSequence?:number; ResultSequence?:number; ContextVersion?:number; DraftRevision?:number; HasImage?:boolean; Label: string; Summary: string; OK: boolean; Pending: boolean; Unknown: boolean; Elapsed: number }[];
@@ -607,7 +627,7 @@ export default function AIAssistModal({
   pluginId,
   saved = true,
   graph,
-  selectedNodeId,
+  selectedRefs=[],selectedNodeId,
   devices = [],
   locked = false,
   onClose,
@@ -622,6 +642,7 @@ export default function AIAssistModal({
   revision: number;
   onResources: (revision: number, images: { name: string; width: number; height: number }[]) => void;
   graph: WorkflowPayload;
+  selectedRefs?:Array<{id:string;label:string;scope:string|null}>;
   selectedNodeId?: string;
   devices?: Device[];
   locked?: boolean;
@@ -634,12 +655,27 @@ export default function AIAssistModal({
   const [configId, setConfigId] = useState<string | undefined>(undefined);
   const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
   const [allowControl, setAllowControl] = useState(true);
+  const [editTargets,setEditTargets]=useState<typeof selectedRefs>([]);
+  const graphNow=useRef(graph);
+  graphNow.current=graph;
+  function scopedProposal(next:WorkflowPayload):WorkflowPayload{
+    if(!editTargets.length)return next;
+    const current=graphNow.current;
+    function merge(scope:string|null,existing:any[],updated:any[]=[]){
+      const byId=new Map(updated.map(n=>[n.id,n]));
+      return existing.map(n=>editTargets.some(t=>t.scope===scope&&t.id===n.id)?byId.get(n.id)??n:n);
+    }
+    return {...current,nodes:merge(null,current.nodes,next.nodes),subflows:current.subflows?.map(sf=>({
+      ...sf,nodes:merge(sf.id,sf.nodes,next.subflows?.find(x=>x.id===sf.id)?.nodes)
+    }))};
+  }
   const [liveSync, setLiveSync] = useState(true);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => loadPermissionMode());
   const [selectedAction, setSelectedAction] = useState<SlashActionKey | undefined>(undefined);
   const [slashMenuForceOpen, setSlashMenuForceOpen] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(pluginId, saved));
+  const [references,setReferences]=useState<typeof selectedRefs>([]);
   const [input, setInput] = useState('');
   const attachmentVersion = useRef(0);
   const [readingImage,setReadingImage] = useState(false);
@@ -665,6 +701,18 @@ export default function AIAssistModal({
   useEffect(() => {setCompact(undefined);setContextFocus(undefined);}, [memoryPlugin]);
   const [retries, setRetries] = useState(0);
   const [extraInput, setExtraInput] = useState('');
+  const [historySearch,setHistorySearch]=useState('');
+  const [searchOpen,setSearchOpen]=useState(false);
+  const [hitLimit,setHitLimit]=useState(20);
+  const historyHits=useMemo(()=>{
+    const query=historySearch.trim().toLowerCase();
+    if(!searchOpen||!query)return [];
+    return messages.flatMap((m,index)=>{
+      const all=[m.content,m.proposal?.summary,...(m.toolSteps??[]).map(t=>t.label+' '+(t.summary??''))].join(' ');
+      const pos=all.toLowerCase().indexOf(query);
+      return pos===-1?[]:[{index,id:m.id,role:m.role,text:all.slice(Math.max(pos-30,0),pos+query.length+50)}];
+    }).reverse();
+  },[historySearch,searchOpen,messages]);
   const [visibleCount, setVisibleCount] = useState(30);
   const [taskNotice, setTaskNotice] = useState('');
   const busyTask = taskActive(snapshot?.Status);
@@ -1100,6 +1148,7 @@ export default function AIAssistModal({
       const proposal: ChatProposal | undefined = res.workflow
         ? {
             summary: res.summary || '已生成工作流修改方案',
+            changes:nodeChanges(graph,res.workflow),
             workflow: res.workflow,
             valid: res.valid,
             validationError: res.validationError,
@@ -1186,6 +1235,7 @@ export default function AIAssistModal({
           messages: historyPayload,
           graph,
           imageBase64: imageBase64 ?? '',
+          editTargets:editTargets.map(({id,scope})=>({id,scope:scope||''})),
           selectedNodeId: selectedNodeId ?? '',
           readOnly: effectiveReadOnly,
           stream: true,
@@ -1308,7 +1358,7 @@ export default function AIAssistModal({
           receivedAnyData = true;
           const wf = parsed.workflow as WorkflowPayload;
           if (liveSync && !effectiveReadOnly && !readOnlyNow.current) {
-            onApply(wf, { recordUndo: !undoRecordedForTurn });
+            onApply(scopedProposal(wf), { recordUndo: !undoRecordedForTurn });
             undoRecordedForTurn = true;
             syncedLiveThisTurn = true;
           }
@@ -1483,13 +1533,14 @@ export default function AIAssistModal({
     const userMsg: ChatMessage = {
       id: makeMessageId(),
       role: 'user',
-      content: effectiveText,
+      content: references.length?effectiveText+'\n\n引用节点（流程、编号、名称）：'+JSON.stringify(references):effectiveText,
       action: effectiveAction,
       imageBase64: imgToSend,
       createdAt: Date.now(),
     };
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
+    setReferences([]);
     setInput('');
     setExpandedInput(false);
     setAttachedImage(undefined);
@@ -1663,7 +1714,7 @@ export default function AIAssistModal({
 
   const handleApplyProposal = (msgId: string, proposal: ChatProposal) => {
     if (readOnlyNow.current) return;
-    onApply(proposal.workflow, { recordUndo: true });
+    onApply(scopedProposal(proposal.workflow), { recordUndo: true });
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId && m.proposal
@@ -1758,11 +1809,13 @@ export default function AIAssistModal({
             <Button size="small" type="text" aria-label="停靠助手" aria-pressed={docked}
               icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
           </Tooltip>}
-          {configs.length > 0 && (
+          {loading&&<Button danger size="small" aria-label="停止当前回复" onClick={handleStop}><StopOutlined/></Button>}
+          {!loading&&<Button type="link" size="small" href="#/ai" target="_blank" rel="noopener noreferrer">模型配置</Button>}
+          {configs.length > 0 && !loading && (
             <Select
               allowClear
               size="small"
-              placeholder="默认模型"
+              aria-label="本轮模型" placeholder="默认模型"
               style={{ width: 'min(150px, 30vw)' }}
               value={configId}
               onChange={setConfigId}
@@ -1798,6 +1851,12 @@ export default function AIAssistModal({
           </Space>
           <Popover trigger="click" placement="bottomRight" title="操作权限与搜索范围" content={
             <Flex vertical gap={12} style={{width:'min(290px, 74vw)'}}>
+              <Flex align="center" justify="space-between">
+                <span>只改选中的节点</span>
+                <Switch size="small" aria-label="锁定编辑范围" checked={!!editTargets.length}
+                  disabled={loading||busyTask||effectiveReadOnly||(!editTargets.length&&(!selectedRefs.length||selectedRefs.length>100))}
+                  onChange={checked=>setEditTargets(checked?selectedRefs:[])}/>
+              </Flex>
               <Segmented block aria-label="编辑权限" disabled={locked || loading} value={effectiveReadOnly ? 'readonly':'edit'}
                 options={[{value:'readonly',label:'只读'},{value:'edit',label:'允许编辑'}]}
                 onChange={value=>handlePermissionChange(value==='readonly'?'readonly':'edit')} />
@@ -1837,6 +1896,19 @@ export default function AIAssistModal({
             reloadSession(n=>n+1);
           }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
           <Button size="small" type="link" onClick={()=>setContextFocus('')}>上下文与记忆</Button>
+          <Popover open={searchOpen} onOpenChange={setSearchOpen} trigger="click" title="查找当前对话" content={<Flex vertical gap={6} style={{width:'min(320px,80vw)',maxHeight:'50vh',overflowY:'auto'}}>
+            <Input.Search allowClear value={historySearch} placeholder="消息、工具记录、修改摘要" onChange={e=>{setHistorySearch(e.target.value);setHitLimit(20)}}/>
+            {historySearch.trim()&&<span>共 {historyHits.length} 条</span>}
+            {historyHits.slice(0,hitLimit).map(hit=><Button key={hit.id} type="text" style={{height:'auto',whiteSpace:'normal',textAlign:'left',overflowWrap:'anywhere'}} onClick={()=>{
+              setSearchOpen(false);autoScrollRef.current=false;
+              setVisibleCount(n=>Math.max(n,messages.length-hit.index));
+              requestAnimationFrame(()=>{
+                const row=Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-chat-id]')??[]).find(el=>el.dataset.chatId===hit.id);
+                row?.scrollIntoView({block:'center'});row?.animate?.([{background:'rgba(22,119,255,.22)'},{background:'transparent'}],1200);
+              });
+            }}>{hit.role==='user'?'我':'助手'} · {hit.text}</Button>)}
+            {historyHits.length>hitLimit&&<Button onClick={()=>setHitLimit(n=>n+20)}>更多结果</Button>}
+          </Flex>}><Button size="small" type="link">搜索对话</Button></Popover>
           {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
             usage={progress} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} />}
           {reviews.length > 0 && <details open><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
@@ -1884,10 +1956,12 @@ export default function AIAssistModal({
               <Button onClick={() => void controlTask('pause')}>暂停</Button>
               <Button onClick={handleStop}>停止任务</Button>
             </Space> : <>
+              {snapshot.EditTargets?.length?<div>续做沿用原锁定范围 · {snapshot.EditTargets.map(t=>t.id).join('、')}</div>:null}
+              {snapshot.LockedReadOnly&&<div>续做仍为只读任务</div>}
               {snapshot.Revision !== revision && <div>草稿版本已变化，请核对修改后发起新任务。</div>}
               {snapshot.DeviceID && snapshot.DeviceID !== deviceId && <div>续做前请连接原设备 {snapshot.DeviceID}</div>}
               {snapshot.Workflow && <Popconfirm title="用任务检查点替换当前画布？可撤销本次修改。" onConfirm={() => { if (!readOnlyNow.current) onApply(snapshot.Workflow!); }}>
-                <Button disabled={effectiveReadOnly || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
+                <Button disabled={!!editTargets.length || effectiveReadOnly || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
               </Popconfirm>}
               {['interrupted','paused','failed','waiting_user'].includes(snapshot.Status) &&
                 <Popconfirm title="已核对设备、当前画布和结果未知的操作？" description="将使用当前画布和输入框中的补充说明继续，不会自动重放操作。"
@@ -1948,7 +2022,7 @@ export default function AIAssistModal({
               const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && !hasParts;
               return (
                 <div
-                  key={msg.id}
+                  key={msg.id} data-chat-id={msg.id}
                   className={`ai-chat-row ${msg.role === 'user' ? 'ai-chat-row-user' : 'ai-chat-row-assistant'}${isEditing ? ' ai-chat-row-editing' : ''}`}
                 >
                   <div
@@ -2042,11 +2116,12 @@ export default function AIAssistModal({
 
                     {msg.proposal && (
                       msg.proposal.liveSynced ? (
-                        !isStreaming && msg.proposal.validationError ? (
+                        !isStreaming ? (
                           <div className="ai-chat-proposal">
-                            <Typography.Text type="danger" style={{ fontSize: 12 }}>
-                              校验提示：{msg.proposal.validationError}
-                            </Typography.Text>
+                            <Tag color="blue">已写入草稿 · 可撤销</Tag>
+                            <div>{msg.proposal.summary}</div>
+                            {msg.proposal.changes?.map(line=><div key={line}>{line}</div>)}
+                            {msg.proposal.validationError&&<Typography.Text type="danger">校验提示：{msg.proposal.validationError}</Typography.Text>}
                           </div>
                         ) : null
                       ) : (
@@ -2082,6 +2157,7 @@ export default function AIAssistModal({
                             )}
                           </Flex>
                           <Typography.Text style={{ fontSize: 12.5 }}>{msg.proposal.summary}</Typography.Text>
+                          {msg.proposal.changes?.map(line=><div key={line}>{line}</div>)}
                           {msg.proposal.validationError && (
                             <Typography.Text type="danger" style={{ fontSize: 12 }}>
                               校验提示：{msg.proposal.validationError}
@@ -2103,6 +2179,7 @@ export default function AIAssistModal({
                     <div className={`ai-chat-meta ${msg.role === 'user' ? 'ai-chat-meta-user' : ''}`}>
                       {msg.role === 'assistant' && msg.model && <span>{msg.model}</span>}
                       <div className="ai-chat-msg-actions">
+                        <Button size="small" type="text" disabled={loading} onClick={()=>setInput(prev=>[prev,msg.content].filter(Boolean).join('\n'))}>{msg.role==='user'?'复用':'引用回复'}</Button>
                         <Tooltip title="复制内容">
                           <Button
                             size="small"
@@ -2211,6 +2288,15 @@ export default function AIAssistModal({
         </div>
 
         <div className="ai-chat-composer">
+          {editTargets.length>0&&<Typography.Text type="secondary" title={editTargets.map(n=>n.label).join('、')}>编辑范围锁定 · {editTargets.length} 个节点 · {editTargets.slice(0,2).map(n=>n.label).join('、')}</Typography.Text>}
+          {(references.length>0||selectedRefs.length>0)&&<Flex gap={4} wrap align="center" style={{maxHeight:88,overflow:'auto'}}>
+            {selectedRefs.length>0&&<Button type="link" size="small" disabled={loading} onClick={()=>{
+              const combined=new Map([...references,...selectedRefs].map(n=>[JSON.stringify([n.scope,n.id]),n]));
+              if(combined.size>24){message.warning('一次最多引用 24 个节点');return}
+              setReferences([...combined.values()]);
+            }}>引用选中节点 ({selectedRefs.length})</Button>}
+            {references.map(n=><Tag key={JSON.stringify([n.scope,n.id])} closable onClose={e=>{e.preventDefault();setReferences(prev=>prev.filter(x=>x!==n))}} title={(n.scope||'主流程')+' · '+n.id}>{n.label}</Tag>)}
+          </Flex>}
           {slashMenuOpen && filteredActions.length > 0 && (
             <div className="ai-slash-menu" role="listbox" aria-label="快捷指令">
               {filteredActions.map((act, idx) => (

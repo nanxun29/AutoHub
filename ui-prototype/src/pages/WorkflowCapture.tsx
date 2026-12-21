@@ -2,6 +2,7 @@ import { Alert, Button, Flex, Modal, Segmented, Select, Space, Typography, Uploa
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { api, online, type Device } from '../api';
 import './WorkflowCapture.css';
+import CaptureInspector from './CaptureInspector';
 
 export type RelativePosition = {
   mode: 'screen' | 'anchor';
@@ -41,6 +42,8 @@ export function WorkflowCapture({ kind, devices, anchors, close, apply, fixedMod
   const [mode, setMode] = useState<Mode>(fixedMode ?? 'pixel');
   const [device, setDevice] = useState(() => devices.find(online)?.id);
   const [anchor, setAnchor] = useState<string>();
+  const [picture,setPicture]=useState<HTMLImageElement|null>(null);
+  const [overlayCanvas,setOverlayCanvas]=useState<HTMLCanvasElement|null>(null);
   const [frame, setFrame] = useState<Frame>();
   const [anchorBox, setAnchorBox] = useState<Mark>();
   const [drawingAnchor, setDrawingAnchor] = useState(true);
@@ -225,7 +228,8 @@ export function WorkflowCapture({ kind, devices, anchors, close, apply, fixedMod
               setDrawingAnchor(false);
             } else setMark(next);
           }} onPointerCancel={() => { dragging.current = undefined; setGesture(undefined); }}>
-            <img src={frame.url} alt="用于取点的手机截图" draggable={false} />
+            <img ref={setPicture} src={frame.url} alt="用于取点的手机截图" draggable={false} />
+            <canvas ref={setOverlayCanvas} style={{position:'absolute',inset:0,width:'100%',height:'100%',pointerEvents:'none'}} aria-hidden />
             {mode === 'anchor' && (drawingReference ? gesture ?? anchorBox : anchorBox) && <div
               className="workflow-capture-box workflow-capture-anchor" style={overlay((drawingReference ? gesture ?? anchorBox : anchorBox)!)} />}
             {!drawingReference && preview && (kind === 'roi' ? <div className="workflow-capture-box" style={overlay(preview)} /> :
@@ -238,6 +242,7 @@ export function WorkflowCapture({ kind, devices, anchors, close, apply, fixedMod
               </>)}
           </div>
         </div>
+        <CaptureInspector frame={frame} image={picture} layer={overlayCanvas}/>
         {chosen && <Typography.Text>{chosen.map((value) => Array.isArray(value) ? value.join(', ') : describeCoordinates(value, anchors)).join(' → ')}</Typography.Text>}
         {!chosen && mark && mode === 'anchor' && !drawingReference && <Typography.Text type="danger">请在参照框内取点</Typography.Text>}
       </> : <Typography.Text type="secondary">获取设备截图或上传手机原始截图</Typography.Text>}

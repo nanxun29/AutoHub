@@ -21,24 +21,27 @@ CREATE INDEX ai_assist_tasks_expiry ON ai_assist_tasks(updated_at)`
 var activeAssistTasks sync.Map
 
 type assistSnapshot struct {
-	ContextVersion                            int               `json:",omitempty"`
-	DraftRevision                             int64             `json:",omitempty"`
-	MemoryReferences                          []memoryReference `json:",omitempty"`
-	Completed                                 []int
-	Breakdown                                 map[string]int
-	DeviceID, ParentID, AttachmentID, Summary string
-	Instructions, Inbox                       []string
-	Tokens, Window, Retries                   int
-	Estimated                                 bool
-	Goal                                      string
-	Revision                                  int64
-	Sequence                                  int
-	Status, Stage, Reply, Error               string
-	Tasks                                     []string
-	Steps                                     []assistProgress
-	Workflow                                  *Workflow
-	Question                                  *aiUserQuestion
-	Valid                                     bool
+	EditTargets                                 []editTarget
+	LockedReadOnly                              bool
+	ContextVersion                              int               `json:",omitempty"`
+	DraftRevision                               int64             `json:",omitempty"`
+	MemoryReferences                            []memoryReference `json:",omitempty"`
+	Completed                                   []int
+	Breakdown                                   map[string]int
+	DeviceID, ParentID, AttachmentID, Summary   string
+	Instructions, Inbox                         []string
+	Tokens, Window, Retries                     int
+	TrimmedMessages, SavedTokens, ReportedInput int
+	Estimated                                   bool
+	Goal                                        string
+	Revision                                    int64
+	Sequence                                    int
+	Status, Stage, Reply, Error                 string
+	Tasks                                       []string
+	Steps                                       []assistProgress
+	Workflow                                    *Workflow
+	Question                                    *aiUserQuestion
+	Valid                                       bool
 }
 type assistProgress struct {
 	CallID                                       string `json:",omitempty"`
@@ -62,6 +65,9 @@ func (snap *assistSnapshot) update(event string, payload any, rev int64) {
 		snap.ContextVersion = info.ContextVersion
 		snap.DraftRevision = info.DraftRevision
 		snap.Tokens = info.Tokens
+		snap.TrimmedMessages = info.TrimmedMessages
+		snap.SavedTokens = info.SavedTokens
+		snap.ReportedInput = info.ReportedInput
 		snap.Window = info.Window
 		snap.Estimated = info.Estimated
 	case "ask_user":
@@ -180,7 +186,7 @@ func (w *assistWorkspace) track(c *gin.Context, id, goal string, graph Workflow)
 			cancel()
 			return nil, nil, badRequest("无效任务或草稿版本")
 		}
-		r := &agentRun{db: w.db, plugin: w.plugin, id: id, cancel: cancel, snap: assistSnapshot{Workflow: &graph, Valid: !w.initialInvalid, Goal: goal, DeviceID: w.deviceID, ParentID: w.parentID, Status: "queued", Revision: w.revision}}
+		r := &agentRun{db: w.db, plugin: w.plugin, id: id, cancel: cancel, snap: assistSnapshot{EditTargets: w.editTargets, LockedReadOnly: w.lockedReadOnly, Workflow: &graph, Valid: !w.initialInvalid, Goal: goal, DeviceID: w.deviceID, ParentID: w.parentID, Status: "queued", Revision: w.revision}}
 		if w.prior != nil {
 			r.snap.Goal = w.prior.Goal
 			r.snap.Tasks = w.prior.Tasks

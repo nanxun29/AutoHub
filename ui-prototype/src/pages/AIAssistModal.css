@@ -137,6 +137,9 @@
   transition: opacity 0.15s ease;
 }
 
+@media (hover:none), (pointer:coarse) {
+  .workflow-assistant .ai-chat-msg-actions { opacity:1; visibility:visible; flex-wrap:wrap; }
+}
 .ai-chat-row:hover .ai-chat-msg-actions,
 .ai-chat-row:focus-within .ai-chat-msg-actions {
   opacity: 1;

@@ -11,12 +11,13 @@ import (
 )
 
 type contextUsage struct {
-	ContextVersion   int               `json:",omitempty"`
-	DraftRevision    int64             `json:",omitempty"`
-	MemoryReferences []memoryReference `json:",omitempty"`
-	Breakdown        map[string]int
-	Tokens, Window   int
-	Estimated        bool
+	TrimmedMessages, SavedTokens, ReportedInput int
+	ContextVersion                              int               `json:",omitempty"`
+	DraftRevision                               int64             `json:",omitempty"`
+	MemoryReferences                            []memoryReference `json:",omitempty"`
+	Breakdown                                   map[string]int
+	Tokens, Window                              int
+	Estimated                                   bool
 }
 
 type modelHTTPError struct {
@@ -52,6 +53,9 @@ func (cb aiAssistCallbacks) publish(kind string, data any) {
 		if usage, ok := data.(contextUsage); kind == "context" && ok {
 			usage.MemoryReferences = cb.Workspace.memoryReferences
 			usage.ContextVersion = cb.Workspace.contextVersion
+			usage.TrimmedMessages = cb.Workspace.trimmedMessages
+			usage.SavedTokens = cb.Workspace.savedTokens
+			usage.ReportedInput = cb.Workspace.reportedInput
 			usage.DraftRevision = cb.Workspace.revision
 			data = usage
 		}
@@ -189,6 +193,7 @@ func (cb aiAssistCallbacks) condenseHistory(ctx context.Context, cfg AIConfig, m
 func (cb aiAssistCallbacks) manageContext(ctx context.Context, cfg AIConfig, m []aiChatMessage, output, actual int, toolChars int) []aiChatMessage {
 	window := windowSize(cfg)
 	tokens := (estimateMessagesChars(m) + toolChars + 1) / 2
+	beforeTokens, beforeCount := tokens, len(m)
 	if actual > 0 {
 		tokens = max(tokens, actual)
 	}
@@ -210,6 +215,10 @@ func (cb aiAssistCallbacks) manageContext(ctx context.Context, cfg AIConfig, m [
 		if shorter, ok := cb.condense(ctx, cfg, m); ok {
 			m = shorter
 		}
+	}
+	if ws := cb.Workspace; ws != nil {
+		ws.trimmedMessages += max(0, beforeCount-len(m))
+		ws.savedTokens += max(0, beforeTokens-(estimateMessagesChars(m)+toolChars+1)/2)
 	}
 	return m
 }
