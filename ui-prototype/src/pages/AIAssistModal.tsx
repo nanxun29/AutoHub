@@ -1,9 +1,11 @@
 import {
-  UpOutlined, CaretRightFilled, HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
+  CaretRightFilled, HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
   ArrowDownOutlined, ArrowUpOutlined,
   BugOutlined,
+  CheckCircleFilled,
   CheckCircleOutlined,
+  ClockCircleOutlined,
   CloseCircleOutlined,
   CloseOutlined,
   CompassOutlined,
@@ -13,6 +15,7 @@ import {
   EditOutlined,
   EyeOutlined,
   FileTextOutlined,
+  LoadingOutlined,
   MobileOutlined,
   PictureOutlined,
   QuestionCircleOutlined,
@@ -601,7 +604,6 @@ type TaskSnapshot = {
 };
 
 type TaskRow = { ID: string; Status: string; Goal: string; UpdatedAt: string };
-type TaskEvent = { Seq: number; Kind: string; CreatedAt: string; Payload: Record<string, unknown> };
 const taskLabels: Record<string, string> = {
   queued: '等待执行', running: '执行中', waiting_user: '等待输入', paused: '已暂停',
   pausing: '暂停中', canceling: '停止中', canceled: '已取消', interrupted: '异常中断',
@@ -688,7 +690,6 @@ export default function AIAssistModal({
   const [loading, setLoading] = useState(false);
   const [globalSearch, setGlobalSearch] = useState(false);
   const original = useRef<{preview: string; png: string} | undefined>(undefined);
-  const [reviews, setReviews] = useState<{id:string;question:string;status:string;millis:number;tokens:number;estimated:boolean;result:string}[]>([]);
   const [completed,setCompleted] = useState<number[]>([]);
   const [tasks, setTasks] = useState<string[]>([]);
   const [snapshot, setSnapshot] = useState<TaskSnapshot>();
@@ -709,7 +710,6 @@ export default function AIAssistModal({
     return Array.from(groups, ([label, options]) => ({label, options}));
   }, [taskRows]);
   const [selectedTask, setSelectedTask] = useState('');
-  const [eventLog, setEventLog] = useState<TaskEvent[]>([]);
   const [progress, setProgress] = useState<Usage>();
   const [contextFocus, setContextFocus] = useState<string>();
   const [contextTab, setContextTab] = useState<'context'|'compact'>('context');
@@ -747,9 +747,9 @@ export default function AIAssistModal({
     wasBusy.current=active;
   },[open,loading,busyTask,snapshot?.Status,outcome,onBackground,message]);
   useEffect(() => {
-    setSnapshot(undefined); setReviews([]); setTasks([]); setTaskRows([]); setSelectedTask('');
+    setSnapshot(undefined); setTasks([]); setCompleted([]); setTaskRows([]); setSelectedTask('');
     setGlobalSearch(false); setProgress(undefined); setRetries(0); setTaskNotice('');
-    setEventLog([]); setVisibleCount(30);
+    setVisibleCount(30);
     removeAttachment();
     activeTask.current = '';
   }, [taskKey]);
@@ -759,13 +759,14 @@ export default function AIAssistModal({
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
-    let after = 0;
+    let loadedHistory = false;
     let id = selectedTask || sessionStorage.getItem(taskKey) || '';
     const poll = async () => {
       try {
-        if (!after) {
+        if (!loadedHistory) {
           const history = await api<{ tasks: TaskRow[] }>(taskURL.slice(0, -1));
           if (disposed) return;
+          loadedHistory = true;
           const rows = history.tasks ?? [];
           setTaskRows(rows);
           if (!id) id = rows.find(row => taskActive(row.Status))?.ID ?? '';
@@ -775,20 +776,12 @@ export default function AIAssistModal({
         const state = await api<TaskSnapshot>(path);
         if (disposed) return;
         activeTask.current = id;
-        if (!after) setEventLog([]);
         setSnapshot(state);
         setTasks(state.Tasks ?? []);setCompleted(state.Completed ?? []);
         setProgress(state); setRetries(state.Retries);
-        const data = await api<{ events: TaskEvent[] }>(path + '/events?after=' + after);
-        if (disposed) return;
-        const events = data.events ?? [];
-        if (events.length) {
-          after = events[events.length - 1].Seq;
-          setEventLog(prev => [...prev, ...events].slice(-200));
-        }
         failures = 0;
         setTaskNotice('');
-        if (taskActive(state.Status) || events.length === 100) timer = setTimeout(poll, events.length === 100 ? 20 : 1800);
+        if (taskActive(state.Status)) timer = setTimeout(poll, 1800);
       } catch (err) {
         if (disposed) return;
         if ((err as {status?: number}).status === 404) {
@@ -809,7 +802,7 @@ export default function AIAssistModal({
     setError('');
     sessionStorage.removeItem(taskKey);
     activeTask.current = '';
-    setSelectedTask(''); setEventLog([]); setSnapshot(undefined);
+    setSelectedTask(''); setSnapshot(undefined);
   };
   const generating = loading || busyTask;
   const canAppend = generating && saved && (busyTask || revision > 0) &&
@@ -893,14 +886,9 @@ export default function AIAssistModal({
 
   const slashMenuOpen = open && !generating && commandsOpen;
   const commandList = useRef<HTMLDivElement>(null);
-  const [taskPopup, setTaskPopup] = useState(false);
   useEffect(() => {
     setCommandsOpen(false);
-    setTaskPopup(false);
   }, [open, pluginId, selectedTask]);
-  useEffect(() => {
-    if (!loading && !busyTask) setTaskPopup(false);
-  }, [loading, busyTask]);
 
   const filteredActions = useMemo(() => {
     if (!slashQuery) return SLASH_ACTIONS;
@@ -1075,7 +1063,7 @@ export default function AIAssistModal({
     if (el) {
       applyProgrammaticScroll(el, false);
     }
-  }, [open, messages, loading, streamingStage, tasks.length > 0, !!snapshot, !!error, reviews.length > 0]);
+  }, [open, messages, loading, streamingStage, tasks.length > 0, !!snapshot, !!error]);
 
   const disengageAutoScroll = () => {
     const el = listRef.current;
@@ -1152,7 +1140,7 @@ export default function AIAssistModal({
     const taskId = saved && revision > 0 ? assistantId : '';
     const lastUser = [...historyMessages].reverse().find(m => m.role === 'user');
     const freshPNG = !lastUser?.attachmentId && imageBase64 && original.current?.preview === imageBase64 ? original.current.png : '';
-    setSelectedTask(''); setReviews([]); setEventLog([]); setProgress(undefined); setRetries(0); setTaskNotice('');
+    setSelectedTask(''); setProgress(undefined); setRetries(0); setTaskNotice('');
     activeTask.current = taskId;
     if (taskId) sessionStorage.setItem(taskKey, taskId);
     setSnapshot(undefined);
@@ -1343,7 +1331,7 @@ export default function AIAssistModal({
         if (eventName !== 'delta') flushText();
         if (eventName === 'context') { setProgress(parsed); return; }
         if (eventName === 'retry') { setRetries(n => n + 1); return; }
-        if (eventName === 'review') {setReviews(prev=>[...prev.filter(r=>r.id!==parsed.id),parsed]);return;}
+        if (eventName === 'review') return;
         if (eventName === 'tasks') { setTasks(parsed.tasks ?? []);setCompleted(parsed.completed ?? []);return; }
         if (eventName === 'resources') { onResources(parsed.revision, parsed.images); return; }
         if (eventName === 'reasoning') reasoningStart ??= performance.now();
@@ -1631,12 +1619,6 @@ export default function AIAssistModal({
     if (activeTask.current === id) setError('停止请求未确认，请检查任务状态');
   };
 
-  const handleRetry = () => {
-    if (loading || messages.length === 0) return;
-    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-    void sendHistory(messages, lastUser?.action, lastUser?.imageBase64);
-  };
-
   const handleClear = () => {
     if (loading || busyTask) return;
     forgetTask(); setTasks([]); removeAttachment();
@@ -1888,55 +1870,8 @@ export default function AIAssistModal({
 
   // The plan supplies one-based completed indices, but no active index.
   const currentIndex = tasks.findIndex((_, i) => !completed.includes(i + 1));
-  const showQueue = !!(snapshot || tasks.length || reviews.length || error);
-  const queueState = snapshot?.Status ?? (error ? 'failed' : loading ? 'running' : 'completed');
-  const queueLabel = taskLabels[queueState] ?? queueState;
-  const currentTitle = tasks[currentIndex] || snapshot?.Stage || snapshot?.Goal ||
-    (reviews.length ? '并行分析' : queueLabel);
-  const queueTitle = queueState === 'running' ? currentTitle : queueLabel;
-  const queueColor = queueState === 'failed' || queueState === 'interrupted' ? token.colorError :
-    queueState === 'completed' ? token.colorSuccess : generating ? token.colorPrimary : token.colorWarning;
-  const taskDetails = snapshot && <div key={selectedTask} className="ai-task-snapshot">
-            <Flex align="center" gap={6}><Tag>{taskLabels[snapshot.Status]} {busyTask && snapshot.Stage}</Tag>
-            <Typography.Paragraph ellipsis={{rows:1, expandable:true, symbol:'展开'}} style={{margin:0}}>{snapshot.Goal}</Typography.Paragraph></Flex>
-            {snapshot.Error && <Typography.Text type="danger">{snapshot.Error}</Typography.Text>}
-            {snapshot.Steps?.some(step=>step.Unknown) && <div>存在结果未知的步骤，请展开核实。</div>}
-            {(snapshot.Summary || eventLog.length > 0 || !!snapshot.Steps?.length || snapshot.Reply) && <details>
-            <summary>任务详情{snapshot.Steps?.length ? ' · '+snapshot.Steps.length+' 步' : ''}</summary>
-            {snapshot.Summary && <details><summary>上下文摘要</summary><pre style={{whiteSpace:'pre-wrap'}}>{snapshot.Summary}</pre></details>}
-            {eventLog.length > 0 && <details><summary>执行记录 · 最近 {eventLog.length} 条</summary>
-              {eventLog.map(event => <div key={event.Seq}>#{event.Seq} {new Date(event.CreatedAt).toLocaleTimeString()} {event.Kind} {String(event.Payload?.label ?? event.Payload?.stage ?? event.Payload?.status ?? '')}</div>)}
-            </details>}
-            {!!snapshot.Steps?.length && <details>
-              <summary>执行步骤 · {snapshot.Steps.length} 项 · {snapshot.Steps.filter(step=>!step.OK && !step.Unknown && !step.Pending).length} 失败</summary>
-              {snapshot.Steps.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}
-              {step.CallSequence ? <details>
-                <summary>调用记录 #{step.CallSequence}{step.ResultSequence ? ' → #'+step.ResultSequence : ''}</summary>
-                <Typography.Text type="secondary">
-                  上下文版本 {step.ContextVersion || '—'} · 草稿版本 {step.DraftRevision || '—'}{step.HasImage?' · 返回过图片':''}
-                </Typography.Text>
-                {step.CallID && <div><Typography.Text copyable>{step.CallID}</Typography.Text></div>}
-              </details> : null}
-            </div>)}
-            </details>}
-            {snapshot.Reply && <details><summary>任务回复</summary><MarkdownView content={snapshot.Reply} /></details>}
-            </details>}
-            {snapshot.Inbox?.map((v,i) => <div key={i}>待处理 · {v}</div>)}
-            {!busyTask && <Flex wrap gap={8} align="center">
-              {snapshot.EditTargets?.length?<div>续做沿用原锁定范围 · {snapshot.EditTargets.map(t=>t.id).join('、')}</div>:null}
-              {snapshot.LockedReadOnly&&<div>续做仍为只读任务</div>}
-              {snapshot.Revision !== revision && <div>草稿版本已变化，请核对修改后发起新任务。</div>}
-              {snapshot.DeviceID && snapshot.DeviceID !== deviceId && <div>续做前请连接原设备 {snapshot.DeviceID}</div>}
-              {snapshot.Workflow && <Popconfirm title="用任务检查点替换当前画布？可撤销本次修改。" onConfirm={() => { if (!readOnlyNow.current) onApply(snapshot.Workflow!); }}>
-                <Button disabled={!!editTargets.length || effectiveReadOnly || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
-              </Popconfirm>}
-              <Button onClick={() => {
-                setMessages(prev => [...prev, {id: makeMessageId(), role:'assistant',
-                  content: snapshot.Reply || snapshot.Error || snapshot.Goal, question: snapshot.Question, createdAt:Date.now()}]);
-                setTaskPopup(false); forgetTask();
-              }}>收回对话</Button>
-            </Flex>}
-          </div>;
+  const showQueue = tasks.length > 0;
+  const failure = error || snapshot?.Error || '';
 
   return (
     <Drawer
@@ -1945,7 +1880,7 @@ export default function AIAssistModal({
       size={docked ? 500 : responsiveDrawer.width}
       rootClassName={responsiveDrawer.fullscreen ? 'workflow-assistant ai-drawer-fullscreen' : 'workflow-assistant'}
       mask={responsiveDrawer.fullscreen}
-      keyboard={!slashMenuOpen && !taskPopup}
+      keyboard={!slashMenuOpen}
       onClose={onClose}
       title={
         <Space size={6}>
@@ -2005,7 +1940,7 @@ export default function AIAssistModal({
             usage={progress} nextModel={nextModel?.name} nextWindow={nextWindow} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} initialTab={contextTab} />}
           {taskNotice && <div>{taskNotice}</div>}
         </div>
-        <div className={showQueue ? "ai-chat-messages-wrap has-queue" : "ai-chat-messages-wrap"}>
+        <div className="ai-chat-messages-wrap">
         <div
           className="ai-chat-messages"
           ref={listRef}
@@ -2246,41 +2181,24 @@ export default function AIAssistModal({
               );
             })
           )}
+          {failure && <div className="ai-chat-row ai-chat-row-assistant" role="alert">
+            <div className="ai-chat-bubble ai-chat-bubble-assistant"><div className="ai-reply ai-chat-error">{failure}</div></div>
+          </div>}
         </div>
           {showQueue &&
-            <div className="ai-plan-bar">
-              <Popover trigger="click" placement="top" arrow={false} destroyOnHidden
-                open={taskPopup} onOpenChange={setTaskPopup}
-                content={<div className="ai-plan-content" style={themeVars}>
-                  {!!tasks.length && <ol>
-                    {tasks.map((task, i) => {
-                      const done = completed.includes(i + 1);
-                      const current = i === currentIndex && queueState !== 'completed';
-                      return <li key={i} aria-current={current ? 'step' : undefined}>
-                        <span className="ai-step-state" style={{color:done ? token.colorSuccess : current ? queueColor : token.colorTextSecondary}}>
-                          {done ? '已完成' : current ? queueLabel : '待处理'}
-                        </span>
-                        <span>{task}</span>
-                      </li>;
-                    })}
-                  </ol>}
-          {reviews.length > 0 && <details><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
-            {reviews.map(r=><details key={r.id}><summary>{r.status} · {r.question}</summary>
-              {r.result && <div>{r.result}<br />耗时 {r.millis} ms · 输入 {r.estimated?'约 ':''}{r.tokens} tokens</div>}
-            </details>)}</details>}
-                  {taskDetails}
-                  {error && !snapshot?.Error && <Flex vertical gap={6}>
-                    <Typography.Text type="danger">{error}</Typography.Text>
-                    {!snapshot && <Button size="small" onClick={handleRetry} disabled={generating}>重试</Button>}
-                  </Flex>}
-                </div>}>
-                <Button className="ai-queue-trigger" shape="round" aria-label={`任务队列 · ${queueTitle}`}
-                  title={queueTitle} aria-expanded={taskPopup}>
-                  <span className="ai-queue-dot" style={{background:queueColor}} />
-                  <span className="ai-queue-title">{queueTitle}</span>
-                  {taskPopup ? <DownOutlined /> : <UpOutlined />}
-                </Button>
-              </Popover>
+            <div className="ai-plan-bar" style={themeVars}>
+              <ol>
+                {tasks.map((task, i) => {
+                  const done = completed.includes(i + 1);
+                  const current = i === currentIndex;
+                  return <li key={i} aria-current={current ? 'step' : undefined}>
+                    {done ? <CheckCircleFilled style={{color:token.colorSuccess}} />
+                      : current && generating ? <LoadingOutlined style={{color:token.colorPrimary}} />
+                      : <ClockCircleOutlined style={{color:token.colorTextQuaternary}} />}
+                    <span title={task}>{task}</span>
+                  </li>;
+                })}
+              </ol>
             </div>}
         {showScrollBottom && (
           <Button
