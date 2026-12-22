@@ -2188,16 +2188,24 @@ export default function AIAssistModal({
           {showQueue &&
             <div className="ai-plan-bar" style={themeVars}>
               <ol>
-                {tasks.map((task, i) => {
-                  const done = completed.includes(i + 1);
-                  const current = i === currentIndex;
-                  return <li key={i} aria-current={current ? 'step' : undefined}>
-                    {done ? <CheckCircleFilled style={{color:token.colorSuccess}} />
-                      : current && generating ? <LoadingOutlined style={{color:token.colorPrimary}} />
-                      : <ClockCircleOutlined style={{color:token.colorTextQuaternary}} />}
-                    <span title={task}>{task}</span>
-                  </li>;
-                })}
+                {(() => {
+                  // Long queues: fold older finished items into one line, keep the latest one for context.
+                  const doneCount = tasks.filter((_, i) => completed.includes(i + 1)).length;
+                  const fold = tasks.length > 4 && doneCount > 1;
+                  let skipped = 0;
+                  const rows = tasks.map((task, i) => {
+                    const done = completed.includes(i + 1);
+                    if (fold && done && skipped < doneCount - 1) { skipped++; return null; }
+                    const current = i === currentIndex;
+                    return <li key={i} aria-current={current ? 'step' : undefined}>
+                      {done ? <CheckCircleFilled style={{color:token.colorSuccess}} />
+                        : current && generating ? <LoadingOutlined style={{color:token.colorPrimary}} />
+                        : <ClockCircleOutlined style={{color:token.colorTextQuaternary}} />}
+                      <span title={task} className={done ? 'ai-plan-done' : undefined}>{task}</span>
+                    </li>;
+                  });
+                  return [fold && <li key="folded" className="ai-plan-done"><CheckCircleFilled style={{color:token.colorSuccess}} /><span>已完成 {doneCount - 1} 项</span></li>, ...rows];
+                })()}
               </ol>
             </div>}
         {showScrollBottom && (

@@ -646,16 +646,34 @@
 .ai-task-strip details[open] { padding-inline-start: 8px; border-inline-start: 2px solid var(--ai-chat-border); }
 .ai-task-strip > div > details + button { margin-top: 4px; }
 
+/* Assistant turn: flat, document-like flow. Only user messages keep a bubble. */
+.ai-chat-bubble-assistant .ai-chat-segments { gap: 8px; }
 .ai-chat-bubble-assistant .ai-progress,
 .ai-chat-bubble-assistant .ai-reply {
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--ai-chat-border);
-  background: color-mix(in srgb, var(--ai-chat-user-bg) 6%, var(--ai-chat-card-bg));
-  color: inherit;
-  font-size: 13.5px;
+  padding: 0; border: 0; background: transparent; color: inherit; font-size: 13.5px;
 }
-.ai-chat-bubble-assistant .ai-progress { border-left: 1px solid var(--ai-chat-border); color: var(--ai-chat-muted); }
+.ai-chat-bubble-assistant .ai-progress { color: var(--ai-chat-muted); }
+.ai-chat-bubble-assistant .ai-chat-error { color: #ff4d4f; }
 .ai-chat-bubble-assistant .ai-chat-proposal,
 .ai-chat-bubble-assistant .ai-chat-question { margin-top: 8px; }
 .ai-chat-bubble-editing { padding: 10px 12px; }
+/* Tool group: one quiet inline line, details indented under a thin rule. */
+.ai-tool-toggle { width: auto; max-width: 100%; padding: 2px 6px 2px 0; gap: 6px; }
+.ai-tool-toggle:hover, .ai-tool-toggle[aria-expanded=true] { background: transparent; color: inherit; }
+.ai-tool-time { margin-left: 2px; }
+.ai-tool-time::before { content: '· '; }
+.ai-tool-group .ai-chat-tools { margin: 4px 0 0 5px; padding-left: 12px; border-left: 1px solid var(--ai-chat-border); gap: 2px; }
+.ai-tool-group .ai-chat-tool-item { border: 0; background: transparent; padding: 2px 0; }
+.ai-tool-group .ai-tool-title .ai-tool-time { margin-left: auto; }
+.ai-tool-group .ai-tool-title .ai-tool-time::before { content: ''; }
+/* Task queue: compact flat strip */
+.ai-plan-bar { margin: 0 12px 4px; padding: 4px 10px; box-shadow: none; border-radius: 8px; font-size: 12px; }
+.ai-plan-bar li { line-height: 18px; padding: 0; }
+.ai-plan-bar li > .anticon { margin-top: 3px; }
+.ai-plan-bar .ai-plan-done { color: var(--ai-chat-muted); }
+/* Task queue as a shrink-wrapped pill: width follows the longest title. */
+.ai-plan-bar { align-self: flex-start; width: fit-content; max-width: calc(100% - 24px); border-radius: 14px; padding: 5px 12px; }
+.ai-plan-bar li > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-tool-toggle { gap: 6px; }
+.ai-tool-toggle .ai-tool-time { margin-left: -2px; }
+.ai-chat-bubble-assistant .ai-progress { color: color-mix(in srgb, var(--ai-chat-muted) 75%, #000); }
