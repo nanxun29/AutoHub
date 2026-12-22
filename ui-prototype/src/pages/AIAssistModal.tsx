@@ -1,5 +1,5 @@
 import {
-  HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
+  UpOutlined, CaretRightFilled, HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
   ArrowDownOutlined, ArrowUpOutlined,
   BugOutlined,
@@ -21,7 +21,6 @@ import {
   RobotOutlined,
   RollbackOutlined,
   SendOutlined,
-  StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
@@ -672,7 +671,7 @@ export default function AIAssistModal({
   const [liveSync, setLiveSync] = useState(true);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => loadPermissionMode());
   const [selectedAction, setSelectedAction] = useState<SlashActionKey | undefined>(undefined);
-  const [slashMenuForceOpen, setSlashMenuForceOpen] = useState(false);
+  const [commandsOpen, setCommandsOpen] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(pluginId, saved));
   const [references,setReferences]=useState<typeof selectedRefs>([]);
@@ -718,7 +717,7 @@ export default function AIAssistModal({
   const memoryPlugin = saved ? pluginId.trim() : '';
   useEffect(() => {setCompact(undefined);setContextFocus(undefined);}, [memoryPlugin]);
   const [retries, setRetries] = useState(0);
-  const [extraInput, setExtraInput] = useState('');
+  const [appending, setAppending] = useState(false);
   const [historySearch,setHistorySearch]=useState('');
   const [searchOpen,setSearchOpen]=useState(false);
   const [hitLimit,setHitLimit]=useState(20);
@@ -750,7 +749,7 @@ export default function AIAssistModal({
   useEffect(() => {
     setSnapshot(undefined); setReviews([]); setTasks([]); setTaskRows([]); setSelectedTask('');
     setGlobalSearch(false); setProgress(undefined); setRetries(0); setTaskNotice('');
-    setEventLog([]); setExtraInput(''); setVisibleCount(30);
+    setEventLog([]); setVisibleCount(30);
     removeAttachment();
     activeTask.current = '';
   }, [taskKey]);
@@ -807,17 +806,29 @@ export default function AIAssistModal({
     return () => { disposed = true; clearTimeout(timer); };
   }, [saved, monitoring, loading, taskKey, taskURL, selectedTask]);
   const forgetTask = () => {
+    setError('');
     sessionStorage.removeItem(taskKey);
     activeTask.current = '';
     setSelectedTask(''); setEventLog([]); setSnapshot(undefined);
   };
+  const generating = loading || busyTask;
+  const canAppend = generating && saved && (busyTask || revision > 0) &&
+    !['pausing','canceling'].includes(snapshot?.Status ?? '');
   const controlTask = async (op: 'input' | 'pause') => {
-    if (!activeTask.current) return;
+    const id = activeTask.current;
+    const text = input.trim();
+    if (!id || (op === 'input' && (!text || appending))) return;
+    if (op === 'input' && text.length > 4000) return message.warning('追加指令最多 4000 字');
+    if (op === 'input') setAppending(true);
     try {
-      await api(taskURL + encodeURIComponent(activeTask.current) + '/' + op, json('POST', { text: extraInput.trim() }));
-      if (op === 'input') { setExtraInput(''); message.success('指令已排队，将在下一步处理'); }
-      else message.info('正在暂停，等待当前操作结束');
+      await api(taskURL + encodeURIComponent(id) + '/' + op, json('POST', { text: op === 'input' ? text : '' }));
+      if (op === 'input') {
+        setInput(prev => prev === input ? '' : prev);
+        inputHistory.current = null;
+        message.success('指令已排队，将在下一步处理');
+      } else message.info('正在暂停，等待当前操作结束');
     } catch (err) { message.error((err as Error).message); }
+    finally { if (op === 'input') setAppending(false); }
   };
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [streamingStage, setStreamingStage] = useState('');
@@ -880,7 +891,16 @@ export default function AIAssistModal({
     return match ? match[1].toLowerCase() : null;
   }, [input]);
 
-  const slashMenuOpen = !loading && (slashMenuForceOpen || slashQuery !== null);
+  const slashMenuOpen = open && !generating && commandsOpen;
+  const commandList = useRef<HTMLDivElement>(null);
+  const [taskPopup, setTaskPopup] = useState(false);
+  useEffect(() => {
+    setCommandsOpen(false);
+    setTaskPopup(false);
+  }, [open, pluginId, selectedTask]);
+  useEffect(() => {
+    if (!loading && !busyTask) setTaskPopup(false);
+  }, [loading, busyTask]);
 
   const filteredActions = useMemo(() => {
     if (!slashQuery) return SLASH_ACTIONS;
@@ -892,6 +912,9 @@ export default function AIAssistModal({
   useEffect(() => {
     setSlashActiveIdx(0);
   }, [slashQuery, slashMenuOpen]);
+  useEffect(() => {
+    if (slashMenuOpen) commandList.current?.children[slashActiveIdx]?.scrollIntoView({block:'nearest'});
+  }, [slashActiveIdx, slashMenuOpen]);
 
   useEffect(() => {
     if (deviceId && !onlineDevices.some((d) => d.id === deviceId)) {
@@ -999,12 +1022,26 @@ export default function AIAssistModal({
     };
   }, []);
 
+  const contextVisible = contextFocus !== undefined;
   useEffect(() => {
     if (!open) return;
-    api<{ configs: AIConfigItem[] }>('/ai/configs')
-      .then((res) => setConfigs(res.configs ?? []))
-      .catch(() => setConfigs([]));
-  }, [open]);
+    let generation = 0;
+    const refresh = async () => {
+      const request = ++generation;
+      try {
+        const res = await api<{ configs: AIConfigItem[] }>('/ai/configs');
+        if (request === generation) setConfigs(res.configs ?? []);
+      } catch {
+        // Keep the last known selection on a transient network failure.
+      }
+    };
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      generation++;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [open, contextVisible]);
 
   const applyProgrammaticScroll = (el: HTMLDivElement, smooth = false) => {
     programmaticScrollRef.current = true;
@@ -1038,7 +1075,7 @@ export default function AIAssistModal({
     if (el) {
       applyProgrammaticScroll(el, false);
     }
-  }, [open, messages, loading, streamingStage]);
+  }, [open, messages, loading, streamingStage, tasks.length > 0, !!snapshot, !!error, reviews.length > 0]);
 
   const disengageAutoScroll = () => {
     const el = listRef.current;
@@ -1472,10 +1509,10 @@ export default function AIAssistModal({
 
   const selectSlashAction = (actionKey: SlashActionKey) => {
     if (actionKey === 'compact' || actionKey === 'context') {
-      setContextTab(actionKey);setContextFocus('');setInput('');setSlashMenuForceOpen(false);return;
+      setContextTab(actionKey);setContextFocus('');setInput('');setCommandsOpen(false);return;
     }
     setSelectedAction(actionKey);
-    setSlashMenuForceOpen(false);
+    setCommandsOpen(false);
     if (slashQuery !== null) {
       setInput('');
     }
@@ -1533,7 +1570,19 @@ export default function AIAssistModal({
     }
   };
 
+  const resume = !generating && snapshot && ['interrupted','paused','failed','waiting_user'].includes(snapshot.Status) && !attachedImage && !selectedAction;
+  const [confirmResume, setConfirmResume] = useState(false);
+  useEffect(() => setConfirmResume(false), [selectedTask, generating, open]);
+  const resumeDisabled = locked || snapshot?.Revision !== revision || (snapshot?.DeviceID || '') !== (deviceId || '');
   const handleSend = async () => {
+    if (generating) {
+      if (canAppend) await controlTask('input');
+      return;
+    }
+    if (resume && !/^\/(compact|context)(?:\s|$)/.test(input.trim())) {
+      if (!resumeDisabled) setConfirmResume(true);
+      return;
+    }
     if (readingImage) return;
     const rawText = input.trim();
     const local = /^\/(compact|context)(?:\s+(.*))?$/s.exec(rawText);
@@ -1563,7 +1612,7 @@ export default function AIAssistModal({
     inputHistory.current = null;
     setAttachedImage(undefined);
     setSelectedAction(undefined);
-    setSlashMenuForceOpen(false);
+    setCommandsOpen(false);
     await sendHistory(nextMessages, effectiveAction, imgToSend);
   };
 
@@ -1776,12 +1825,13 @@ export default function AIAssistModal({
       }
       if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
         e.preventDefault();
-        selectSlashAction(filteredActions[slashActiveIdx].key);
+        selectSlashAction((filteredActions[slashActiveIdx] ?? filteredActions[0]).key);
         return;
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        setSlashMenuForceOpen(false);
+        e.stopPropagation();
+        setCommandsOpen(false);
         return;
       }
     }
@@ -1818,7 +1868,12 @@ export default function AIAssistModal({
     ? SLASH_ACTIONS.find((a) => a.key === selectedAction)
     : undefined;
 
-  const usagePercent = progress?.Window ? Math.min(100, Math.round(100 * progress.Tokens / progress.Window)) : undefined;
+  // listAIConfigs is ordered by default, then updated_at, as in resolveAIConfig.
+  const nextModel = configId ? configs.find(c => c.id === configId)
+    : ((deviceId || attachedImage) && configs.find(c => c.vision)) || configs[0];
+  const nextWindow = nextModel ? nextModel.contextWindow || 65536 : undefined;
+  const usageWindow = generating ? progress?.Window : nextWindow ?? progress?.Window;
+  const usagePercent = progress?.Window && usageWindow ? Math.min(100, Math.round(100 * progress.Tokens / usageWindow)) : undefined;
   const responsiveDrawer = useResponsiveAIDrawer();
   const themeVars = {
     '--ai-chat-user-bg': token.colorPrimary,
@@ -1831,6 +1886,58 @@ export default function AIAssistModal({
     '--ai-kb-inset': `${responsiveDrawer.keyboardInset}px`,
   } as CSSProperties;
 
+  // The plan supplies one-based completed indices, but no active index.
+  const currentIndex = tasks.findIndex((_, i) => !completed.includes(i + 1));
+  const showQueue = !!(snapshot || tasks.length || reviews.length || error);
+  const queueState = snapshot?.Status ?? (error ? 'failed' : loading ? 'running' : 'completed');
+  const queueLabel = taskLabels[queueState] ?? queueState;
+  const currentTitle = tasks[currentIndex] || snapshot?.Stage || snapshot?.Goal ||
+    (reviews.length ? '并行分析' : queueLabel);
+  const queueTitle = queueState === 'running' ? currentTitle : queueLabel;
+  const queueColor = queueState === 'failed' || queueState === 'interrupted' ? token.colorError :
+    queueState === 'completed' ? token.colorSuccess : generating ? token.colorPrimary : token.colorWarning;
+  const taskDetails = snapshot && <div key={selectedTask} className="ai-task-snapshot">
+            <Flex align="center" gap={6}><Tag>{taskLabels[snapshot.Status]} {busyTask && snapshot.Stage}</Tag>
+            <Typography.Paragraph ellipsis={{rows:1, expandable:true, symbol:'展开'}} style={{margin:0}}>{snapshot.Goal}</Typography.Paragraph></Flex>
+            {snapshot.Error && <Typography.Text type="danger">{snapshot.Error}</Typography.Text>}
+            {snapshot.Steps?.some(step=>step.Unknown) && <div>存在结果未知的步骤，请展开核实。</div>}
+            {(snapshot.Summary || eventLog.length > 0 || !!snapshot.Steps?.length || snapshot.Reply) && <details>
+            <summary>任务详情{snapshot.Steps?.length ? ' · '+snapshot.Steps.length+' 步' : ''}</summary>
+            {snapshot.Summary && <details><summary>上下文摘要</summary><pre style={{whiteSpace:'pre-wrap'}}>{snapshot.Summary}</pre></details>}
+            {eventLog.length > 0 && <details><summary>执行记录 · 最近 {eventLog.length} 条</summary>
+              {eventLog.map(event => <div key={event.Seq}>#{event.Seq} {new Date(event.CreatedAt).toLocaleTimeString()} {event.Kind} {String(event.Payload?.label ?? event.Payload?.stage ?? event.Payload?.status ?? '')}</div>)}
+            </details>}
+            {!!snapshot.Steps?.length && <details>
+              <summary>执行步骤 · {snapshot.Steps.length} 项 · {snapshot.Steps.filter(step=>!step.OK && !step.Unknown && !step.Pending).length} 失败</summary>
+              {snapshot.Steps.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}
+              {step.CallSequence ? <details>
+                <summary>调用记录 #{step.CallSequence}{step.ResultSequence ? ' → #'+step.ResultSequence : ''}</summary>
+                <Typography.Text type="secondary">
+                  上下文版本 {step.ContextVersion || '—'} · 草稿版本 {step.DraftRevision || '—'}{step.HasImage?' · 返回过图片':''}
+                </Typography.Text>
+                {step.CallID && <div><Typography.Text copyable>{step.CallID}</Typography.Text></div>}
+              </details> : null}
+            </div>)}
+            </details>}
+            {snapshot.Reply && <details><summary>任务回复</summary><MarkdownView content={snapshot.Reply} /></details>}
+            </details>}
+            {snapshot.Inbox?.map((v,i) => <div key={i}>待处理 · {v}</div>)}
+            {!busyTask && <Flex wrap gap={8} align="center">
+              {snapshot.EditTargets?.length?<div>续做沿用原锁定范围 · {snapshot.EditTargets.map(t=>t.id).join('、')}</div>:null}
+              {snapshot.LockedReadOnly&&<div>续做仍为只读任务</div>}
+              {snapshot.Revision !== revision && <div>草稿版本已变化，请核对修改后发起新任务。</div>}
+              {snapshot.DeviceID && snapshot.DeviceID !== deviceId && <div>续做前请连接原设备 {snapshot.DeviceID}</div>}
+              {snapshot.Workflow && <Popconfirm title="用任务检查点替换当前画布？可撤销本次修改。" onConfirm={() => { if (!readOnlyNow.current) onApply(snapshot.Workflow!); }}>
+                <Button disabled={!!editTargets.length || effectiveReadOnly || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
+              </Popconfirm>}
+              <Button onClick={() => {
+                setMessages(prev => [...prev, {id: makeMessageId(), role:'assistant',
+                  content: snapshot.Reply || snapshot.Error || snapshot.Goal, question: snapshot.Question, createdAt:Date.now()}]);
+                setTaskPopup(false); forgetTask();
+              }}>收回对话</Button>
+            </Flex>}
+          </div>;
+
   return (
     <Drawer
       open={open}
@@ -1838,6 +1945,7 @@ export default function AIAssistModal({
       size={docked ? 500 : responsiveDrawer.width}
       rootClassName={responsiveDrawer.fullscreen ? 'workflow-assistant ai-drawer-fullscreen' : 'workflow-assistant'}
       mask={responsiveDrawer.fullscreen}
+      keyboard={!slashMenuOpen && !taskPopup}
       onClose={onClose}
       title={
         <Space size={6}>
@@ -1874,7 +1982,7 @@ export default function AIAssistModal({
             <Button size="small" type="text" aria-label="停靠助手" aria-pressed={docked}
               icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
           </Tooltip>}
-          {loading&&<Button danger size="small" aria-label="停止当前回复" onClick={handleStop}><StopOutlined/></Button>}
+
           {messages.length > 0 && (
             <Popconfirm title="清空当前插件的对话记录？" okText="清空" cancelText="取消" onConfirm={handleClear}>
               <Tooltip title="清空对话">
@@ -1894,78 +2002,10 @@ export default function AIAssistModal({
             reloadSession(n=>n+1);
           }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
           {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
-            usage={progress} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} initialTab={contextTab} />}
-          {reviews.length > 0 && <details><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
-            {reviews.map(r=><details key={r.id}><summary>{r.status} · {r.question}</summary>
-              {r.result && <div>{r.result}<br />耗时 {r.millis} ms · 输入 {r.estimated?'约 ':''}{r.tokens} tokens</div>}
-            </details>)}</details>}
-          {tasks.length > 0 && <details><summary>任务进度 · {completed.length}/{tasks.length}</summary>
-            {tasks.map((t,i) => <div key={i}>{completed.includes(i+1)?'已完成':'待处理'} · {t}</div>)}</details>}
-          {saved && loading && <Button size="small" onClick={() => void controlTask('pause')}>暂停</Button>}
+            usage={progress} nextModel={nextModel?.name} nextWindow={nextWindow} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} initialTab={contextTab} />}
           {taskNotice && <div>{taskNotice}</div>}
-          {saved && (loading || busyTask) && <Space.Compact block style={{ marginTop: 6 }}>
-            <Input size="small" value={extraInput} maxLength={4000} placeholder="给执行中的任务追加指令"
-              onChange={e => setExtraInput(e.target.value)} />
-            <Button size="small" disabled={!extraInput.trim()} onClick={() => void controlTask('input')}>追加</Button>
-          </Space.Compact>}
-          {snapshot && <div key={selectedTask} className="ai-task-snapshot">
-            <Flex align="center" gap={6}><Tag>{taskLabels[snapshot.Status]} {busyTask && snapshot.Stage}</Tag>
-            <Typography.Paragraph ellipsis={{rows:1, expandable:true, symbol:'展开'}} style={{margin:0}}>{snapshot.Goal}</Typography.Paragraph></Flex>
-            {snapshot.Error && <Typography.Text type="danger">{snapshot.Error}</Typography.Text>}
-            {snapshot.Steps?.some(step=>step.Unknown) && <div>存在结果未知的步骤，请展开核实。</div>}
-            {(snapshot.Summary || eventLog.length > 0 || !!snapshot.Steps?.length || snapshot.Reply) && <details>
-            <summary>任务详情{snapshot.Steps?.length ? ' · '+snapshot.Steps.length+' 步' : ''}</summary>
-            {snapshot.Summary && <details><summary>上下文摘要</summary><pre style={{whiteSpace:'pre-wrap'}}>{snapshot.Summary}</pre></details>}
-            {eventLog.length > 0 && <details><summary>执行记录 · 最近 {eventLog.length} 条</summary>
-              {eventLog.map(event => <div key={event.Seq}>#{event.Seq} {new Date(event.CreatedAt).toLocaleTimeString()} {event.Kind} {String(event.Payload?.label ?? event.Payload?.stage ?? event.Payload?.status ?? '')}</div>)}
-            </details>}
-            {!!snapshot.Steps?.length && <details>
-              <summary>执行步骤 · {snapshot.Steps.length} 项 · {snapshot.Steps.filter(step=>!step.OK && !step.Unknown && !step.Pending).length} 失败</summary>
-              {snapshot.Steps.map((step,i) => <div key={i}>{step.Unknown ? '结果未知，请核实' : step.Pending ? '进行中' : step.OK ? '✓' : '失败'} {step.Label} · {step.Elapsed} ms {step.Summary}
-              {step.CallSequence ? <details>
-                <summary>调用记录 #{step.CallSequence}{step.ResultSequence ? ' → #'+step.ResultSequence : ''}</summary>
-                <Typography.Text type="secondary">
-                  上下文版本 {step.ContextVersion || '—'} · 草稿版本 {step.DraftRevision || '—'}{step.HasImage?' · 返回过图片':''}
-                </Typography.Text>
-                {step.CallID && <div><Typography.Text copyable>{step.CallID}</Typography.Text></div>}
-              </details> : null}
-            </div>)}
-            </details>}
-            {snapshot.Reply && <details><summary>任务回复</summary><MarkdownView content={snapshot.Reply} /></details>}
-            </details>}
-            {snapshot.Inbox?.map((v,i) => <div key={i}>待处理 · {v}</div>)}
-            <Flex wrap gap={8} align="center">
-            {busyTask ? <Space>
-              <Button onClick={() => void controlTask('pause')}>暂停</Button>
-              <Button onClick={handleStop}>停止任务</Button>
-            </Space> : <>
-              {snapshot.EditTargets?.length?<div>续做沿用原锁定范围 · {snapshot.EditTargets.map(t=>t.id).join('、')}</div>:null}
-              {snapshot.LockedReadOnly&&<div>续做仍为只读任务</div>}
-              {snapshot.Revision !== revision && <div>草稿版本已变化，请核对修改后发起新任务。</div>}
-              {snapshot.DeviceID && snapshot.DeviceID !== deviceId && <div>续做前请连接原设备 {snapshot.DeviceID}</div>}
-              {snapshot.Workflow && <Popconfirm title="用任务检查点替换当前画布？可撤销本次修改。" onConfirm={() => { if (!readOnlyNow.current) onApply(snapshot.Workflow!); }}>
-                <Button disabled={!!editTargets.length || effectiveReadOnly || snapshot.Revision !== revision || !snapshot.Valid}>应用检查点</Button>
-              </Popconfirm>}
-              {['interrupted','paused','failed','waiting_user'].includes(snapshot.Status) &&
-                <Popconfirm title="已核对设备、当前画布和结果未知的操作？" description="将使用当前画布和输入框中的补充说明继续，不会自动重放操作。"
-                  onConfirm={() => {
-                    const m:ChatMessage = {id:makeMessageId(),role:'user',content:input.trim() || '已核对当前状态，请从未完成步骤继续。',createdAt:Date.now()};
-                    const parent = activeTask.current;
-                    setMessages(prev => [...prev,m]); setInput('');
-                    void sendHistory([m],undefined,undefined,parent);
-                  }}>
-                  <Button disabled={locked || snapshot.Revision !== revision || (snapshot.DeviceID || '') !== (deviceId || '')}>核对后续做</Button>
-                </Popconfirm>}
-              <Button onClick={() => {
-                setMessages(prev => [...prev, {id: makeMessageId(), role:'assistant',
-                  content: snapshot.Reply || snapshot.Error || snapshot.Goal, question: snapshot.Question, createdAt:Date.now()}]);
-                forgetTask();
-              }}>收回对话</Button>
-            </>}
-            </Flex>
-          </div>}
         </div>
-        <div className="ai-chat-messages-wrap">
+        <div className={showQueue ? "ai-chat-messages-wrap has-queue" : "ai-chat-messages-wrap"}>
         <div
           className="ai-chat-messages"
           ref={listRef}
@@ -2206,28 +2246,52 @@ export default function AIAssistModal({
               );
             })
           )}
-          {error && (
-            <Alert
-              showIcon
-              type="error"
-              message={error}
-              action={
-                <Button size="small" onClick={handleRetry} disabled={loading}>
-                  重试
-                </Button>
-              }
-            />
-          )}
         </div>
+          {showQueue &&
+            <div className="ai-plan-bar">
+              <Popover trigger="click" placement="top" arrow={false} destroyOnHidden
+                open={taskPopup} onOpenChange={setTaskPopup}
+                content={<div className="ai-plan-content" style={themeVars}>
+                  {!!tasks.length && <ol>
+                    {tasks.map((task, i) => {
+                      const done = completed.includes(i + 1);
+                      const current = i === currentIndex && queueState !== 'completed';
+                      return <li key={i} aria-current={current ? 'step' : undefined}>
+                        <span className="ai-step-state" style={{color:done ? token.colorSuccess : current ? queueColor : token.colorTextSecondary}}>
+                          {done ? '已完成' : current ? queueLabel : '待处理'}
+                        </span>
+                        <span>{task}</span>
+                      </li>;
+                    })}
+                  </ol>}
+          {reviews.length > 0 && <details><summary>并行分析 · {reviews.filter(r=>r.status==='完成').length}/{reviews.length}</summary>
+            {reviews.map(r=><details key={r.id}><summary>{r.status} · {r.question}</summary>
+              {r.result && <div>{r.result}<br />耗时 {r.millis} ms · 输入 {r.estimated?'约 ':''}{r.tokens} tokens</div>}
+            </details>)}</details>}
+                  {taskDetails}
+                  {error && !snapshot?.Error && <Flex vertical gap={6}>
+                    <Typography.Text type="danger">{error}</Typography.Text>
+                    {!snapshot && <Button size="small" onClick={handleRetry} disabled={generating}>重试</Button>}
+                  </Flex>}
+                </div>}>
+                <Button className="ai-queue-trigger" shape="round" aria-label={`任务队列 · ${queueTitle}`}
+                  title={queueTitle} aria-expanded={taskPopup}>
+                  <span className="ai-queue-dot" style={{background:queueColor}} />
+                  <span className="ai-queue-title">{queueTitle}</span>
+                  {taskPopup ? <DownOutlined /> : <UpOutlined />}
+                </Button>
+              </Popover>
+            </div>}
         {showScrollBottom && (
           <Button
             className="ai-scroll-bottom-btn"
-            size="small"
-            shape="round"
+            aria-label="回到底部" title="回到底部"
+            size={showQueue ? 'middle' : 'small'}
+            shape={showQueue ? 'circle' : 'round'}
             icon={<ArrowDownOutlined />}
             onClick={() => scrollToBottom(true)}
           >
-            {loading ? '新内容 · 回到底部' : '回到底部'}
+            {!showQueue && (loading ? '新内容 · 回到底部' : '回到底部')}
           </Button>
         )}
         </div>
@@ -2242,29 +2306,6 @@ export default function AIAssistModal({
             }}>引用选中节点 ({selectedRefs.length})</Button>}
             {references.map(n=><Tag key={JSON.stringify([n.scope,n.id])} closable onClose={e=>{e.preventDefault();setReferences(prev=>prev.filter(x=>x!==n))}} title={(n.scope||'主流程')+' · '+n.id}>{n.label}</Tag>)}
           </Flex>}
-          {slashMenuOpen && filteredActions.length > 0 && (
-            <div className="ai-slash-menu" role="listbox" aria-label="快捷指令">
-              {filteredActions.map((act, idx) => (
-                <button
-                  key={act.key}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === slashActiveIdx}
-                  className={`ai-slash-item ${idx === slashActiveIdx ? 'ai-slash-item-active' : ''}`}
-                  onMouseEnter={() => setSlashActiveIdx(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    selectSlashAction(act.key);
-                  }}
-                >
-                  {act.icon}
-                  <span className="ai-slash-name">/{act.key}</span>
-                  <span className="ai-slash-desc">{act.desc}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
           {(activeActionMeta || attachedImage || readingImage) && (
             <Flex align="center" gap={8} wrap>
               {activeActionMeta && (
@@ -2320,37 +2361,58 @@ export default function AIAssistModal({
         </div>
           <Input.TextArea variant="borderless"
             autoSize={{minRows:2,maxRows:5}}
-            aria-label="助手消息" placeholder="输入问题、粘贴截图或输入 / 选择指令"
+            aria-label="助手消息" placeholder={canAppend ? '给当前任务追加指令' : '输入问题、粘贴截图或输入 / 选择指令'}
             value={input}
-            disabled={loading}
+            disabled={generating && !canAppend}
             onChange={(e) => {
               inputHistory.current = null;
               setInput(e.target.value);
-              if (!e.target.value.startsWith('/')) {
-                setSlashMenuForceOpen(false);
-              }
+              setCommandsOpen(!generating && /^\/[a-z]*$/i.test(e.target.value));
             }}
-            onPaste={handlePaste}
+            onPaste={generating ? undefined : handlePaste}
             onKeyDown={handleKeyDown}
           />
           <div className="ai-chat-composer-footer">
             <div className="ai-composer-controls">
-              <Tooltip title={`快捷指令（/） · 画布 ${graph.nodes?.length ?? 0} 节点${selectedNodeLabel ? " · 选中 "+selectedNodeLabel : ""}`}>
-                <Button
-                  size="small"
-                  icon={<AppstoreOutlined />}
-                  type={slashMenuOpen ? 'primary' : 'text'}
-                  disabled={loading}
-                  aria-label="快捷指令"
-                  onClick={() => setSlashMenuForceOpen((prev) => !prev)}
-                />
-              </Tooltip>
+              <Popover trigger="click" placement="topLeft" arrow={false} destroyOnHidden
+                open={slashMenuOpen && filteredActions.length > 0}
+                onOpenChange={shown=>{
+                  setCommandsOpen(shown);
+                  if (shown) fileInputRef.current?.closest('.ai-chat-composer')?.querySelector('textarea')?.focus();
+                }}
+                styles={{container:{padding:5}}}
+                content={
+            <div ref={commandList} style={themeVars} className="ai-slash-menu" role="listbox" aria-label="快捷指令">
+              {filteredActions.map((act, idx) => (
+                <button
+                  key={act.key}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === slashActiveIdx}
+                  className={`ai-slash-item ${idx === slashActiveIdx ? 'ai-slash-item-active' : ''}`}
+                  onMouseEnter={() => setSlashActiveIdx(idx)}
+                  onMouseDown={e=>e.preventDefault()}
+                  onClick={()=>selectSlashAction(act.key)}
+                >
+                  {act.icon}
+                  <span className="ai-slash-name">/{act.key}</span>
+                  <span className="ai-slash-desc">{act.desc}</span>
+                </button>
+              ))}
+            </div>
+                }>
+                <Button size="small" icon={<AppstoreOutlined />}
+                  type={slashMenuOpen && filteredActions.length ? 'primary' : 'text'}
+                  disabled={generating} aria-label="快捷指令" aria-haspopup="listbox"
+                  aria-expanded={slashMenuOpen && filteredActions.length > 0}
+                  title={`快捷指令（/） · 画布 ${graph.nodes?.length ?? 0} 节点${selectedNodeLabel ? " · 选中 "+selectedNodeLabel : ""}`} />
+              </Popover>
               <Tooltip title="上传或直接 Ctrl+V 粘贴截图">
                 <Button
                   size="small"
                   icon={<PictureOutlined />}
                   type={attachedImage ? 'primary' : 'text'}
-                  disabled={loading}
+                  disabled={generating}
                   aria-label="上传截图"
                   onClick={() => fileInputRef.current?.click()}
                 />
@@ -2379,7 +2441,7 @@ export default function AIAssistModal({
               </Flex>
               <Flex justify="space-between" align="center">
                 <span>搜索所有插件</span>
-                <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={loading} onChange={setGlobalSearch}/>
+                <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={generating} onChange={setGlobalSearch}/>
               </Flex>
               <Typography.Text type="secondary">{effectiveReadOnly ? '仅分析和只读采集，不修改画布或操控设备。' :
                 liveSync ? '修改会自动写入草稿，可撤销本轮改动。' : '修改需要手动应用到画布。'}</Typography.Text>
@@ -2392,9 +2454,9 @@ export default function AIAssistModal({
             </div>
           {configs.length > 0 && (
             <Select
-              allowClear disabled={loading} variant="borderless"
+              allowClear disabled={generating} variant="borderless"
               size="small"
-              aria-label="本轮模型" placeholder="默认模型"
+              aria-label="本轮模型" placeholder={nextModel?.name || "默认模型"}
               className="ai-chat-model" popupMatchSelectWidth={false} optionLabelProp="name"
               styles={{popup:{root:{maxWidth:'85vw'}}}}
               value={configId}
@@ -2403,14 +2465,35 @@ export default function AIAssistModal({
             />
           )}
             <div className="ai-send-controls">
-              <Tooltip title={usagePercent == null ? '上下文用量待统计' : `上下文已用 ${usagePercent}%`}>
+              <Tooltip title={usagePercent == null ? '上下文用量待统计' : `${generating ? '上下文已用' : '上次用量占当前窗口'} ${usagePercent}%`}>
                 <Button size="small" type="text" aria-label="上下文与记忆" onClick={()=>{setContextTab('context');setContextFocus('');}}
                   icon={<Progress type="circle" size={19} strokeWidth={14} showInfo={false}
                     strokeColor={usagePercent != null && usagePercent >= 85 ? token.colorWarning : token.colorPrimary}
                     railColor={token.colorTextQuaternary} percent={usagePercent ?? 0} />} />
               </Tooltip>
-            {loading ? (
-              <Button shape="circle" danger aria-label="停止生成" title="停止生成" icon={<StopOutlined />} onClick={handleStop} />
+            {generating ? (
+              <Dropdown trigger={canAppend ? ['contextMenu'] : []}
+                menu={{items:[{key:'pause',label:'暂停任务'},{key:'stop',label:'停止生成',danger:true}],
+                  onClick:({key})=>void (key==='pause'?controlTask('pause'):handleStop())}}>
+                {canAppend && input.trim() ? (
+                  <Button type="primary" shape="circle" aria-label="追加指令" title="追加指令"
+                    loading={appending} icon={<ArrowUpOutlined />} onClick={()=>void handleSend()} />
+                ) : (
+                  <Button type="text" shape="circle" aria-label="停止生成" title="停止生成"
+                    icon={<span style={{width:14,height:14,borderRadius:3,background:'currentColor',display:'block'}} />} onClick={handleStop} />
+                )}
+              </Dropdown>
+            ) : resume ? (
+              <Popconfirm title="已核对设备、当前画布和结果未知的操作？"
+                description="将使用当前画布和输入框中的补充说明继续，不会自动重放操作。"
+                open={confirmResume} onOpenChange={setConfirmResume} disabled={resumeDisabled}
+                onConfirm={()=>{
+                  const m:ChatMessage = {id:makeMessageId(),role:'user',content:input.trim() || '已核对当前状态，请从未完成步骤继续。',createdAt:Date.now()};
+                  setMessages(prev=>[...prev,m]); setInput('');
+                  void sendHistory([m],undefined,undefined,activeTask.current);
+                }}>
+                <Button type="primary" shape="circle" disabled={resumeDisabled} aria-label="继续任务" title="继续任务" icon={<CaretRightFilled />} />
+              </Popconfirm>
             ) : (
               <Button
                 type="primary"

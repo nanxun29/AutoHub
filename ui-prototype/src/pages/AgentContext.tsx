@@ -6,11 +6,13 @@ type Note = { id: string; revision: number; source: string; content: string; upd
 import { applies, type Text, type Compact, type Summary } from './chatSummary';
 export type Usage = { TrimmedMessages?:number; SavedTokens?:number; ReportedInput?:number; Tokens: number; Window: number; ContextVersion?:number; DraftRevision?:number; Estimated: boolean; Breakdown?: Record<string,number>; MemoryReferences?: {id:string;revision:number;source:string;updatedAt:string}[] };
 const signature = (list: Text[]) => JSON.stringify(list.map(m => [m.id,m.role,m.content]));
-export default function AgentContext({plugin, configId, rows, usage, retries, close, busy, compact, update, focus, initialTab}: {
-  plugin: string; configId?: string; rows: Text[]; usage?: Usage; retries?: number; close: () => void;
+export default function AgentContext({plugin, configId, rows, usage, nextModel, nextWindow, retries, close, busy, compact, update, focus, initialTab}: {
+  plugin: string; configId?: string; rows: Text[]; usage?: Usage; nextModel?: string; nextWindow?: number; retries?: number; close: () => void;
   busy: boolean; compact?: Compact; update: (c?: Compact) => void; focus: string; initialTab: 'context'|'compact';
 }) {
   const { token } = theme.useToken();
+  const capacity = (!busy && nextWindow) || usage?.Window;
+
   const base = '/plugins/' + encodeURIComponent(plugin) + '/memories';
   const [notes,setNotes] = useState<Note[]>([]);
   const [note,setNote] = useState<Note>();
@@ -61,12 +63,15 @@ export default function AgentContext({plugin, configId, rows, usage, retries, cl
     <Tabs defaultActiveKey={initialTab} items={[
       {key:'context',label:'上下文用量',children:(
         <Flex vertical gap={16}>
-          {usage?.Window ? <>
+          {nextWindow && <Typography.Text type="secondary">
+            {busy ? '下轮' : '当前'}模型 · {nextModel} · {nextWindow.toLocaleString()} tokens
+          </Typography.Text>}
+          {usage?.Window && capacity ? <>
             <Flex align="center" gap={16} wrap>
-              <Progress type="circle" size={80} strokeColor={usage.Tokens/usage.Window >= 0.85 ? token.colorWarning : token.colorPrimary} percent={Math.min(100, Math.round(100*usage.Tokens/usage.Window))}/>
+              <Progress type="circle" size={80} strokeColor={usage.Tokens/capacity >= 0.85 ? token.colorWarning : token.colorPrimary} percent={Math.min(100, Math.round(100*usage.Tokens/capacity))}/>
               <Flex vertical gap={4}>
-                <Typography.Text strong>{usage.Estimated?'预计已用':'已用'} {usage.Tokens.toLocaleString()} / {usage.Window.toLocaleString()} tokens</Typography.Text>
-                <Typography.Text type="secondary">剩余 {Math.max(0, usage.Window-usage.Tokens).toLocaleString()} tokens</Typography.Text>
+                <Typography.Text strong>{!busy && '上次'}{usage.Estimated?'预计已用':'已用'} {usage.Tokens.toLocaleString()} / {capacity.toLocaleString()} tokens</Typography.Text>
+                <Typography.Text type="secondary">{!busy && '按上次用量估算'}{usage.Tokens > capacity ? '超出' : '剩余'} {Math.abs(capacity-usage.Tokens).toLocaleString()} tokens</Typography.Text>
               </Flex>
             </Flex>
             {Object.entries(usage.Breakdown ?? {}).map(([key,n]) =>

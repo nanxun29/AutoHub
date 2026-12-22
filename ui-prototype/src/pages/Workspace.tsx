@@ -126,7 +126,7 @@ import {
   PairingGuidePanel,
   RunPreviewModal,
 } from './console/TaskRunHelpers';
-import { buildConfirmCopy, formatDuration, sanitizeSensitiveText } from './console/terminology';
+import { buildConfirmCopy, classifyErrorAdvice, formatDuration, sanitizeSensitiveText } from './console/terminology';
 
 // Q01 & W08: Grouped navigation routes preserving all existing direct paths.
 const NAV_ICON_BY_PATH: Record<string, React.ReactNode> = {
@@ -1202,8 +1202,15 @@ function Manager({
         setLogin(true);
         setError('');
       } else {
-        setError((failure as Error).message);
-        pushError('workspace', (failure as Error).message, true);
+        const reason = (failure as Error).message;
+        const status = failure instanceof APIError ? failure.status : undefined;
+        if (classifyErrorAdvice(reason, status).transient) {
+          // Keep the loaded workspace in place during a connection outage.
+          if (!currentWorkspace.current) setError('网络连接暂时不可用');
+          return;
+        }
+        setError(reason);
+        pushError('workspace', reason);
       }
     }
   }, [pushError]);
@@ -1215,6 +1222,12 @@ function Manager({
       });
     }
   }, [refresh]);
+
+  useEffect(() => {
+    if (login) return;
+    window.addEventListener('online', backgroundRefresh);
+    return () => window.removeEventListener('online', backgroundRefresh);
+  }, [backgroundRefresh, login]);
 
   const renewal = useActiveSession(!!data && !login, refresh);
   const logout = async () => {

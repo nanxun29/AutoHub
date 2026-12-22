@@ -154,6 +154,15 @@ export function UnifiedErrorPanel({
 }) {
   const { message } = App.useApp();
   const advice = classifyErrorAdvice(error, status);
+  if (advice.transient) {
+    return (
+      <Flex role="status" wrap align="center" gap={8}>
+        <span>{advice.title}</span>
+        {onRetry && <Button size="small" type="link" onClick={onRetry}>重试</Button>}
+        {onDismiss && <Button size="small" type="text" onClick={onDismiss}>关闭</Button>}
+      </Flex>
+    );
+  }
   const copyDetails = () => {
     const payload = [
       `错误摘要：${advice.title}`,
@@ -170,7 +179,7 @@ export function UnifiedErrorPanel({
 
   return (
     <Alert
-      type={advice.transient ? 'warning' : 'error'}
+      type="error"
       showIcon
       closable={!!onDismiss}
       onClose={onDismiss}
@@ -178,7 +187,6 @@ export function UnifiedErrorPanel({
         <Space wrap size={6}>
           <span>{advice.title}</span>
           {count && count > 1 ? <Tag color="red">重复 {count} 次</Tag> : null}
-          {advice.transient && <Tag color="orange">临时故障</Tag>}
         </Space>
       }
       description={

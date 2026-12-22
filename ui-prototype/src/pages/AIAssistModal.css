@@ -253,22 +253,57 @@
   background: var(--ai-chat-card-bg);
 }
 
-.ai-slash-menu {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: calc(100% + 6px);
-  border: 1px solid var(--ai-chat-border);
-  border-radius: 10px;
-  background: var(--ai-chat-card-bg);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  padding: 4px;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.ai-slash-menu, .ai-plan-content {
+  width: min(390px, calc(100vw - 56px));
+  max-height: min(360px, 48dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
 }
-
+.has-queue .ai-chat-messages { padding-bottom: 56px; }
+.has-queue .ai-scroll-bottom-btn {
+  left: auto;
+  right: 12px;
+  transform: none;
+}
+.ai-plan-bar {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 104px);
+  z-index: 5;
+}
+.ai-plan-bar .ai-queue-trigger {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 8px;
+  box-shadow: 0 3px 12px rgba(0,0,0,.11);
+}
+.ai-queue-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.ai-queue-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-queue-trigger .anticon { font-size: 11px; }
+.ai-plan-content ol { margin: 0; padding: 0; list-style: none; }
+.ai-plan-content li {
+  display: grid;
+  grid-template-columns: 4.2em minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px;
+  line-height: 20px;
+}
+.ai-plan-content li[aria-current] {
+  background: var(--ai-chat-assistant-bg);
+  border-radius: 7px;
+  font-weight: 500;
+}
+.ai-step-state { font-size: 12px; white-space: nowrap; }
+.ai-plan-content .ai-task-snapshot { margin-top: 8px; }
+.ai-plan-content summary { cursor: pointer; }
+.ai-plan-content pre { white-space: pre-wrap; }
+.ai-slash-menu { display: grid; gap: 2px; }
 .ai-slash-item {
   width: 100%;
   border: 0;
@@ -276,12 +311,13 @@
   color: inherit;
   border-radius: 6px;
   padding: 7px 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 16px 66px minmax(0,1fr);
+  gap: 6px;
+  align-items: baseline;
   cursor: pointer;
   text-align: left;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .ai-slash-item:hover,
@@ -297,9 +333,8 @@
 .ai-slash-desc {
   color: var(--ai-chat-muted);
   font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  white-space: normal;
 }
 
 

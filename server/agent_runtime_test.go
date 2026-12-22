@@ -354,3 +354,16 @@ func TestSwipeChecksActualPage(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentDistinctFailuresAllowRecovery(t *testing.T) {
+	var g assistGuard
+	for i := 0; i < 8; i++ {
+		if err := g.before(t.Context(), "capture_widgets", "{}"); err != nil {
+			t.Fatal(err)
+		}
+		g.record(aiToolOutput{OK: false, TextForLLM: fmt.Sprintf("failure %d", i)})
+	}
+	if err := g.before(t.Context(), "capture_screen", "{}"); err != nil {
+		t.Fatal(err)
+	}
+}

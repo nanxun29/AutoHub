@@ -349,7 +349,7 @@ export function classifyErrorAdvice(rawMessage: string, status?: number): ErrorA
       transient: false,
     };
   }
-  if (/network|failed to fetch|timeout|超时|连接|aborted|502|503|504/.test(lower) || (status !== undefined && status >= 500)) {
+  if (/network|failed to fetch|load failed|网络不可用|timeout|超时|连接|aborted|502|503|504/.test(lower) || (status !== undefined && status >= 500)) {
     return {
       title: '网络或服务暂时不可用',
       cause: '与服务端通信超时、网络波动或服务正在重启。',

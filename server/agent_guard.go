@@ -13,13 +13,13 @@ import (
 var errAssistPause = errors.New("任务已暂停")
 
 type assistGuard struct {
-	screen          [32]byte
-	haveScreen      bool
-	observation     [32]byte
-	calls, failures int
-	history         [][32]byte
-	key             [32]byte
-	warn, stuck     bool
+	screen      [32]byte
+	haveScreen  bool
+	observation [32]byte
+	calls       int
+	history     [][32]byte
+	key         [32]byte
+	warn, stuck bool
 }
 
 func (g *assistGuard) before(ctx context.Context, name, args string) error {
@@ -39,11 +39,6 @@ func (g *assistGuard) before(ctx context.Context, name, args string) error {
 }
 
 func (g *assistGuard) record(out aiToolOutput) {
-	if out.OK {
-		g.failures = 0
-	} else {
-		g.failures++
-	}
 	// Compare observations as well as the requested action. A changing page is progress.
 	h := sha256.New()
 	h.Write(g.key[:])
@@ -171,8 +166,6 @@ func (g *assistGuard) limit() error {
 	switch {
 	case g.stuck:
 		return fmt.Errorf("%w：工具序列重复五次且未观察到进展", errAssistPause)
-	case g.failures >= 4:
-		return fmt.Errorf("%w：连续四次工具调用失败", errAssistPause)
 	case g.calls >= 120:
 		return fmt.Errorf("%w：已达到 120 次工具调用上限", errAssistPause)
 	}
