@@ -132,14 +132,44 @@ internal fun executeRemoteAction(payloadJson: String): String {
         "shell" -> {
             val command = obj.optString("command").trim()
             check(command.isNotEmpty() && command.length <= 2000) { "Shell 命令不能为空且不超过 2000 字符" }
-            val timeoutSec = obj.optInt("timeoutSec", 10).coerceIn(1, 30).toLong()
+            val timeoutSec = obj.optInt("timeoutSec", 0)
             val process = ProcessBuilder("/system/bin/sh", "-c", command).redirectErrorStream(true).start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            if (!process.waitFor(timeoutSec, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                error("Shell 命令执行超时（${timeoutSec}s）")
+            val outBuf = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().use { br ->
+                        val buf = CharArray(4096)
+                        while (true) {
+                            val n = br.read(buf)
+                            if (n < 0) break
+                            synchronized(outBuf) {
+                                if (outBuf.length < 16384) {
+                                    outBuf.append(buf, 0, minOf(n, 16384 - outBuf.length))
+                                }
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val finished = if (timeoutSec > 0) {
+                process.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)
+            } else {
+                process.waitFor()
+                true
             }
-            val trimmed = if (output.length > 16384) output.take(16384) + "\n...(输出已截断)" else output
+            if (!finished) {
+                process.destroyForcibly()
+                reader.join(500)
+                val partial = synchronized(outBuf) { outBuf.toString() }
+                return JSONObject()
+                    .put("exitCode", -1)
+                    .put("timedOut", true)
+                    .put("output", if (partial.isNotEmpty()) "$partial\n...(命令执行超过 ${timeoutSec}s 已中止)" else "命令执行超过 ${timeoutSec}s 已中止")
+                    .toString()
+            }
+            reader.join(2000)
+            val output = synchronized(outBuf) { outBuf.toString() }
+            val trimmed = if (output.length >= 16384) "$output\n...(输出已截断)" else output
             return JSONObject().put("exitCode", process.exitValue()).put("output", trimmed).toString()
         }
         else -> error("不支持的远程操作类型：$action")

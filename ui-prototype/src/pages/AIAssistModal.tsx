@@ -406,12 +406,27 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
   const stopped = !streaming && steps.some(step => step.status === 'running');
   const [expanded, setExpanded] = useState<boolean>();
   const open = expanded ?? Boolean(running);
-  const [limit,setLimit] = useState(12);
-  const [failuresOnly,setFailuresOnly] = useState(false);
-  const filtered = failuresOnly && failed ? steps.filter(s => s.status === 'done' && s.ok === false) : steps;
-  const hidden = Math.max(0,filtered.length - limit);
+  const [limit, setLimit] = useState(12);
+  const hidden = Math.max(0, steps.length - limit);
   const total = steps.every(s => s.durationMs != null)
     ? steps.reduce((sum, s) => sum + s.durationMs!, 0) : undefined;
+  const single = steps.length === 1 ? steps[0] : undefined;
+  const renderStepDetail = (step: ToolStep, indented: boolean) => (
+    <>
+      {step.summary && (
+        <div className={indented ? 'ai-chat-tool-summary ai-chat-tool-summary-indented' : 'ai-chat-tool-summary'}>
+          {step.summary.length > 160 || /[\r\n]|^\s*[[{]/.test(step.summary)
+            ? <details><summary>查看输出</summary><pre>{step.summary.length > 6000 ? step.summary.slice(0, 6000) + '…' : step.summary}</pre></details>
+            : step.summary}
+        </div>
+      )}
+      {step.imageBase64 && (
+        <div className={indented ? 'ai-chat-tool-thumb ai-chat-tool-summary-indented' : 'ai-chat-tool-thumb'}>
+          <Image loading="lazy" src={imageDataSrc(step.imageBase64)} width={84} alt="真机画面" />
+        </div>
+      )}
+    </>
+  );
   return (
     <div className="ai-tool-group">
       <button className="ai-tool-toggle" type="button" aria-expanded={open} onClick={() => setExpanded(!open)}>
@@ -419,39 +434,42 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
         {running ? <Spin size="small" /> : failed || stopped
           ? <CloseCircleOutlined style={{ color: token.colorError }} />
           : <CheckCircleOutlined style={{ color: token.colorSuccess }} />}
-        <span>{running ? running.label + '…' : steps.length === 1 ? steps[0].label : `${steps.length} 次工具调用`}</span>
-        {stopped && <span>已停止</span>}
+        <span className="ai-tool-toggle-label">{running ? running.label + '…' : single ? single.label : `${steps.length} 次工具调用`}</span>
+        {stopped && <span className="ai-tool-stopped">已停止</span>}
         <span className="ai-tool-time">{elapsed(total)}</span>
       </button>
-      {open && <div className="ai-chat-tools">
-        {(failed > 0 || hidden > 0 || limit > 12) && <Flex wrap gap={4}>
-          {failed > 0 && <Button size="small" type={failuresOnly?'primary':'text'} aria-pressed={failuresOnly}
-            onClick={()=>{setFailuresOnly(!failuresOnly);setLimit(12);}}>
-            {failuresOnly?'显示全部调用':'只看失败'}
-          </Button>}
-          {hidden > 0 && <Button type="link" size="small" onClick={()=>setLimit(n=>n+12)}>查看较早调用（剩余 {hidden}）</Button>}
-          {limit > 12 && filtered.length > 12 && <Button size="small" type="text" onClick={()=>setLimit(12)}>只看最近 12 条</Button>}
-        </Flex>}
-        {filtered.slice(hidden).map(step => (
-          <div key={step.id} className="ai-chat-tool-item">
-            <div className="ai-tool-title">
-              {step.status === 'running' && streaming ? <Spin size="small" /> : step.ok
-                ? <CheckCircleOutlined style={{ color: token.colorSuccess }} />
-                : <CloseCircleOutlined style={{ color: token.colorError }} />}
-              <span>{step.label}</span>
-              <span className="ai-tool-time">{elapsed(step.durationMs)}</span>
-            </div>
-            {step.summary && <div className="ai-chat-tool-summary">
-              {step.summary.length > 160 || /[\r\n]|^\s*[[{]/.test(step.summary)
-                ? <details><summary>查看输出</summary><pre>{step.summary.length > 6000 ? step.summary.slice(0, 6000) + '…' : step.summary}</pre></details>
-                : step.summary}
-            </div>}
-            {step.imageBase64 && <div className="ai-chat-tool-thumb">
-              <Image loading="lazy" src={imageDataSrc(step.imageBase64)} width={84} alt="真机画面" />
-            </div>}
-          </div>
-        ))}
-      </div>}
+      {open && (
+        <div className="ai-chat-tools">
+          {single ? (
+            single.summary || single.imageBase64 ? (
+              renderStepDetail(single, false)
+            ) : (
+              <div className="ai-chat-tool-summary">无附加输出</div>
+            )
+          ) : (
+            <>
+              {(hidden > 0 || limit > 12) && (
+                <div className="ai-tool-pager">
+                  {hidden > 0 && <Button type="link" size="small" onClick={() => setLimit(n => n + 12)}>查看较早调用（剩余 {hidden}）</Button>}
+                  {limit > 12 && steps.length > 12 && <Button size="small" type="text" onClick={() => setLimit(12)}>只看最近 12 条</Button>}
+                </div>
+              )}
+              {steps.slice(hidden).map(step => (
+                <div key={step.id} className="ai-chat-tool-item">
+                  <div className="ai-tool-title">
+                    {step.status === 'running' && streaming ? <Spin size="small" /> : step.ok
+                      ? <CheckCircleOutlined style={{ color: token.colorSuccess }} />
+                      : <CloseCircleOutlined style={{ color: token.colorError }} />}
+                    <span className="ai-tool-title-label">{step.label}</span>
+                    <span className="ai-tool-time">{elapsed(step.durationMs)}</span>
+                  </div>
+                  {renderStepDetail(step, true)}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -2131,7 +2149,7 @@ export default function AIAssistModal({
 
   // The plan supplies one-based completed indices, but no active index.
   const currentIndex = tasks.findIndex((_, i) => !completed.includes(i + 1));
-  const showQueue = tasks.length > 0;
+  const showQueue = generating && tasks.length > 0;
   const failure = error;
 
   const displayModeMenu: MenuProps = {
@@ -2358,11 +2376,15 @@ export default function AIAssistModal({
                     {msg.proposal && (
                       msg.proposal.liveSynced ? (
                         !isStreaming ? (
-                          <div className="ai-chat-proposal">
-                            <Tag color="blue">已写入草稿 · 可撤销</Tag>
-                            <div>{msg.proposal.summary}</div>
-                            {msg.proposal.changes?.map(line=><div key={line}>{line}</div>)}
-                            {msg.proposal.validationError&&<Typography.Text type="danger">校验提示：{msg.proposal.validationError}</Typography.Text>}
+                          <div className="ai-chat-proposal ai-chat-proposal-synced">
+                            <div className="ai-chat-proposal-head">
+                              <CheckCircleFilled style={{ color: token.colorSuccess, fontSize: 13 }} />
+                              <span className="ai-chat-proposal-title">已写入草稿</span>
+                              <span className="ai-chat-proposal-hint">可撤销</span>
+                            </div>
+                            <div className="ai-chat-proposal-summary">{msg.proposal.summary}</div>
+                            {msg.proposal.changes?.map(line => <div key={line} className="ai-chat-proposal-change">{line}</div>)}
+                            {msg.proposal.validationError && <Typography.Text type="danger" style={{ fontSize: 12 }}>校验提示：{msg.proposal.validationError}</Typography.Text>}
                           </div>
                         ) : null
                       ) : (
@@ -2568,7 +2590,8 @@ export default function AIAssistModal({
               <Select
                 mode="multiple"
                 allowClear
-                maxTagCount="responsive"
+                maxTagCount={1}
+                maxTagPlaceholder={(omitted) => `+${omitted.length}`}
                 size="small"
                 variant="filled"
                 aria-label="操作插件"

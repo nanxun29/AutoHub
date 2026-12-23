@@ -1443,7 +1443,7 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 						"type": "object",
 						"properties": map[string]any{
 							"command":    map[string]any{"type": "string", "description": "要执行的 Shell 命令（不超过 2000 字符）"},
-							"timeoutSec": map[string]any{"type": "integer", "description": "超时时间（秒），默认 10，最大 30"},
+							"timeoutSec": map[string]any{"type": "integer", "description": "可选超时时间（秒），不传则不限超时"},
 						},
 						"required": []string{"command"},
 					},
@@ -1502,7 +1502,7 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 						"properties": map[string]any{
 							"entry":      map[string]any{"type": "string", "description": "可选入口节点 id（留空则使用 manifest.tasks[0].entry）"},
 							"debugNode":  map[string]any{"type": "string", "description": "可选仅调试单个节点或从指定节点开始调试的节点 id"},
-							"timeoutSec": map[string]any{"type": "integer", "description": "最长等待秒数（15-300，默认 90）"},
+							"timeoutSec": map[string]any{"type": "integer", "description": "可选超时时间（秒），不传则不限超时"},
 						},
 					},
 				},
@@ -2303,7 +2303,7 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allo
 			}
 			data, err := s.executeRemoteActionWithData(ctx, deviceID, payload)
 			if err != nil {
-				return aiToolOutput{Unknown: true, OK: false, Summary: err.Error(), TextForLLM: "WebView 操作失败：" + err.Error()}
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "WebView 操作失败：" + err.Error()}
 			}
 			summary := "执行成功"
 			if strings.TrimSpace(data) != "" {
@@ -2335,7 +2335,7 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allo
 				DurationMs: call.DurationMs,
 			}
 			if err := s.executeRemoteActionSync(ctx, deviceID, payload); err != nil {
-				return aiToolOutput{Unknown: true, OK: false, Summary: err.Error(), TextForLLM: "真机操作失败：" + err.Error()}
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "真机操作失败：" + err.Error()}
 			}
 			return aiToolOutput{
 				OK:         true,
@@ -2355,7 +2355,7 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allo
 			}
 			data, err := s.executeRemoteActionWithData(ctx, deviceID, payload)
 			if err != nil {
-				return aiToolOutput{Unknown: true, OK: false, Summary: err.Error(), TextForLLM: "真机 Shell 执行失败：" + err.Error()}
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "真机 Shell 执行失败：" + err.Error()}
 			}
 			var res struct {
 				ExitCode int    `json:"exitCode"`
@@ -2769,16 +2769,10 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			return aiToolOutput{OK: false, Summary: "下发试跑失败", TextForLLM: "无法启动草稿试跑：" + err.Error()}
 		}
 
-		if timeoutSec <= 0 {
-			timeoutSec = 90
+		var deadline time.Time
+		if timeoutSec > 0 {
+			deadline = time.Now().Add(time.Duration(timeoutSec) * time.Second)
 		}
-		if timeoutSec < 15 {
-			timeoutSec = 15
-		}
-		if timeoutSec > 300 {
-			timeoutSec = 300
-		}
-		deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
 		ticker := time.NewTicker(1200 * time.Millisecond)
 		defer ticker.Stop()
 
@@ -2791,7 +2785,7 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 					break
 				}
 			}
-			if time.Now().After(deadline) {
+			if !deadline.IsZero() && time.Now().After(deadline) {
 				timedOut = true
 				break
 			}

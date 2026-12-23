@@ -78,7 +78,7 @@ import NotificationSettings from './NotificationSettings';
 import ScheduleSettings from './ScheduleSettings';
 import ActivityCenter from './console/ActivityCenter';
 import VersionLibrary from './VersionLibrary';
-import { RobotOutlined } from '@ant-design/icons';
+import { ColumnHeightOutlined, HistoryOutlined, LogoutOutlined, RobotOutlined } from '@ant-design/icons';
 import AIAssistModal from './AIAssistModal';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 import { compactRunEvents, filterRunEvents, nextFollowScrollState, summarizeRunLogs } from './runLogs';
@@ -1087,6 +1087,25 @@ function Manager({
 
   const [globalAiOpen, setGlobalAiOpen] = useState(false);
   const [globalAiNotice, setGlobalAiNotice] = useState('');
+  const [aiFabPos, setAiFabPos] = useState<{ x: number; y: number }>(() => {
+    try {
+      const raw = localStorage.getItem('autohub:ai-fab-pos');
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (Number.isFinite(p?.x) && Number.isFinite(p?.y)) {
+          return {
+            x: Math.max(12, Math.min(p.x, Math.max(12, window.innerWidth - 56))),
+            y: Math.max(12, Math.min(p.y, Math.max(12, window.innerHeight - 56))),
+          };
+        }
+      }
+    } catch { /* ignore */ }
+    return {
+      x: Math.max(16, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 68),
+      y: Math.max(16, (typeof window !== 'undefined' ? window.innerHeight : 800) - 84),
+    };
+  });
+  const aiFabDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
   const editingWorkflow = pathname === '/plugin-editor';
   const workflowId = new URLSearchParams(search).get('id') ?? '';
   const page = findRouteMeta(pathname);
@@ -2208,17 +2227,6 @@ function Manager({
           }}
           actionsRender={() => [
             <IconActionButton
-              key="ai"
-              type="text"
-              label="AI 助手"
-              tooltip="AI 流程助手"
-              icon={<Badge dot={Boolean(globalAiNotice)} size="small"><RobotOutlined /></Badge>}
-              onClick={() => {
-                setGlobalAiOpen(true);
-                setGlobalAiNotice('');
-              }}
-            />,
-            <IconActionButton
               key="commands"
               type="text"
               label="命令面板"
@@ -2234,12 +2242,6 @@ function Manager({
               icon={ACTION_ICONS.help}
               onClick={() => setGlossaryOpen(true)}
             />,
-            <span key="online" style={{ whiteSpace: 'nowrap' }}>
-              <Badge
-                status={data.devices.some(online) ? 'success' : 'default'}
-                text={`${data.devices.filter(online).length} 台在线`}
-              />
-            </span>,
             <Dropdown
               key="account"
               trigger={['click']}
@@ -2264,6 +2266,7 @@ function Manager({
                         {
                           key: 'recent',
                           label: '最近访问',
+                          icon: <HistoryOutlined />,
                           children: [
                             ...recentVisits.map((r) => ({
                               key: r.id,
@@ -2299,11 +2302,12 @@ function Manager({
                   {
                     key: 'density',
                     label: compact ? '切换标准间距' : '切换紧凑间距',
+                    icon: <ColumnHeightOutlined />,
                     onClick: () => setCompact(!compact),
                   },
                   { key: 'glossary', label: '术语表', icon: ACTION_ICONS.help, onClick: () => setGlossaryOpen(true) },
                   { type: 'divider' },
-                  { key: 'logout', label: '退出登录', onClick: () => void logout() },
+                  { key: 'logout', label: '退出登录', icon: <LogoutOutlined />, onClick: () => void logout() },
                 ],
               }}
             >
@@ -3276,6 +3280,57 @@ function Manager({
             </Modal>
           </PageContainer>
         </ProLayout>
+        {!globalAiOpen && (
+          <Tooltip title="AI 流程助手（可拖动位置）">
+            <button
+              type="button"
+              className="ai-global-fab"
+              aria-label="AI 流程助手"
+              style={{ left: aiFabPos.x, top: aiFabPos.y }}
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                aiFabDragRef.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: aiFabPos.x,
+                  origY: aiFabPos.y,
+                  moved: false,
+                };
+              }}
+              onPointerMove={(e) => {
+                const drag = aiFabDragRef.current;
+                if (!drag) return;
+                const dx = e.clientX - drag.startX;
+                const dy = e.clientY - drag.startY;
+                if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+                drag.moved = true;
+                const nx = Math.max(12, Math.min(window.innerWidth - 56, drag.origX + dx));
+                const ny = Math.max(12, Math.min(window.innerHeight - 56, drag.origY + dy));
+                setAiFabPos({ x: nx, y: ny });
+              }}
+              onPointerUp={(e) => {
+                const drag = aiFabDragRef.current;
+                aiFabDragRef.current = null;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                if (!drag) return;
+                if (drag.moved) {
+                  const nx = Math.max(12, Math.min(window.innerWidth - 56, drag.origX + (e.clientX - drag.startX)));
+                  const ny = Math.max(12, Math.min(window.innerHeight - 56, drag.origY + (e.clientY - drag.startY)));
+                  try { localStorage.setItem('autohub:ai-fab-pos', JSON.stringify({ x: nx, y: ny })); } catch { /* ignore */ }
+                } else {
+                  setGlobalAiOpen(true);
+                  setGlobalAiNotice('');
+                }
+              }}
+            >
+              <Badge dot={Boolean(globalAiNotice)} size="small">
+                <RobotOutlined style={{ fontSize: 20, color: '#fff' }} />
+              </Badge>
+            </button>
+          </Tooltip>
+        )}
         <AIAssistModal
           open={globalAiOpen}
           docked={false}

@@ -760,23 +760,77 @@
 }
 .ai-tool-group .ai-chat-tools {
   margin: 5px 0 3px;
-  padding: 6px 0 0;
+  padding: 6px 0 2px;
   border-top: 1px solid var(--ai-chat-border);
   border-left: 0;
-  gap: 4px;
+  gap: 6px;
 }
 .ai-tool-group .ai-chat-tool-item {
   border: 0;
   background: transparent;
   padding: 2px 0;
+  gap: 2px;
+}
+.ai-tool-toggle-label,
+.ai-tool-title-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ai-tool-stopped {
+  font-size: 11.5px;
+  color: var(--ai-chat-muted);
+}
+.ai-tool-pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-chat-tool-summary-indented {
+  padding-left: 20px;
+}
+
+/* Compact draft-written proposal card */
+.ai-chat-proposal-synced {
+  background: var(--ai-chat-assistant-bg);
+  border: 1px solid var(--ai-chat-border);
+  border-radius: 8px;
+  padding: 8px 11px;
+  gap: 4px;
+}
+.ai-chat-proposal-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.ai-chat-proposal-title {
+  font-weight: 600;
+  color: inherit;
+}
+.ai-chat-proposal-hint {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ai-chat-muted);
+}
+.ai-chat-proposal-summary {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: inherit;
+}
+.ai-chat-proposal-change {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ai-chat-muted);
 }
 
 /* Plugin multi-select next to device selector */
 .ai-chat-plugin-select {
   flex: 0 1 auto;
-  width: fit-content;
-  min-width: 100px;
-  max-width: 260px;
+  width: auto;
+  min-width: 108px;
+  max-width: 220px;
 }
 .ai-chat-plugin-select.ant-select {
   height: auto;
@@ -786,6 +840,7 @@
   background: transparent !important;
   border: 0 !important;
   padding-inline-start: 0 !important;
+  max-width: 150px;
 }
 
 /* Inline @node mention popup */

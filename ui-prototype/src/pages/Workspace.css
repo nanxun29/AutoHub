@@ -25,3 +25,34 @@
   .task-actions { grid-template-columns: minmax(0, 1fr) auto; }
   .task-actions > span > button { width: 100%; }
 }
+
+.ai-global-fab {
+  position: fixed;
+  z-index: 950;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 0;
+  background: #176953;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  box-shadow: 0 6px 20px rgba(23, 105, 83, 0.34), 0 2px 6px rgba(0, 0, 0, 0.14);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.hub-workspace[data-theme="dark"] .ai-global-fab {
+  background: #2b8a6f;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.ai-global-fab:hover {
+  transform: scale(1.06);
+}
+.ai-global-fab:active {
+  cursor: grabbing;
+  transform: scale(0.98);
+}
+

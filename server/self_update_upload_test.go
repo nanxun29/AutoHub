@@ -7,12 +7,16 @@ import (
 )
 
 func TestValidateRemoteActionShell(t *testing.T) {
-	a := remoteActionPayload{Action: "shell", Command: "  dumpsys window  ", TimeoutSec: 60}
+	a := remoteActionPayload{Action: "shell", Command: "  dumpsys window  ", TimeoutSec: 600}
 	if err := validateRemoteAction(&a); err != nil {
 		t.Fatalf("expected valid shell action, got %v", err)
 	}
-	if a.Command != "dumpsys window" || a.TimeoutSec != 30 {
+	if a.Command != "dumpsys window" || a.TimeoutSec != 600 {
 		t.Fatalf("unexpected normalized shell action: %+v", a)
+	}
+	noLimit := remoteActionPayload{Action: "shell", Command: "id"}
+	if err := validateRemoteAction(&noLimit); err != nil || noLimit.TimeoutSec != 0 {
+		t.Fatalf("expected no default timeout, got %+v err=%v", noLimit, err)
 	}
 	empty := remoteActionPayload{Action: "shell", Command: "   "}
 	if err := validateRemoteAction(&empty); err == nil {

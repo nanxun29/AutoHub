@@ -173,10 +173,9 @@ func validateRemoteAction(a *remoteActionPayload) error {
 		if a.Command == "" || len(a.Command) > 2000 {
 			return badRequest("Shell 命令不能为空且不超过 2000 字符")
 		}
-		if a.TimeoutSec <= 0 {
-			a.TimeoutSec = 10
+		if a.TimeoutSec < 0 {
+			a.TimeoutSec = 0
 		}
-		a.TimeoutSec = clampInt(a.TimeoutSec, 1, 30)
 	default:
 		return badRequest(fmt.Sprintf("不支持的远程操作类型：%s", a.Action))
 	}
@@ -205,7 +204,6 @@ func (s *remoteActionStore) dispatch(ctx context.Context, device string, action 
 	}
 	peer.pending = req
 	peer.mu.Unlock()
-
 	defer func() {
 		peer.mu.Lock()
 		if peer.pending == req {
@@ -215,12 +213,18 @@ func (s *remoteActionStore) dispatch(ctx context.Context, device string, action 
 	}()
 
 	env := remoteActionEnvelope{ID: req.id, Action: action}
-	timeout := remoteActionTimeout
-	if action.Action == "shell" && action.TimeoutSec > 0 {
-		timeout = time.Duration(action.TimeoutSec+5) * time.Second
+	var timeoutCh <-chan time.Time
+	if action.Action == "shell" {
+		if action.TimeoutSec > 0 {
+			timer := time.NewTimer(time.Duration(action.TimeoutSec+10) * time.Second)
+			defer timer.Stop()
+			timeoutCh = timer.C
+		}
+	} else {
+		timer := time.NewTimer(remoteActionTimeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
 
 	sendCh := peer.send
 	for {
@@ -233,7 +237,7 @@ func (s *remoteActionStore) dispatch(ctx context.Context, device string, action 
 			return remoteActionResult{}, ctx.Err()
 		case <-peer.done:
 			return remoteActionResult{}, errors.New("设备连接已断开")
-		case <-timer.C:
+		case <-timeoutCh:
 			return remoteActionResult{}, errors.New("等待真机执行操作超时")
 		}
 	}

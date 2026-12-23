@@ -13,11 +13,15 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.DeadObjectException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,6 +39,8 @@ class MaaConnection(private val context: Context) {
     val boot = MutableStateFlow(context.bootEnabled)
     val status = MutableStateFlow(if (root.value) ControllerStatus.DISCONNECTED else shizukuStatus())
     private val binding = Mutex()
+    private val reconnectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var reconnectJob: Job? = null
     private var connection: ServiceConnection? = null
     private val name get() = if (root.value) "Root" else "Shizuku"
 
@@ -77,6 +83,7 @@ class MaaConnection(private val context: Context) {
     fun selectRoot(enabled: Boolean) {
         if (root.value == enabled) return
         check(!binding.isLocked) { "正在连接执行服务" }
+        reconnectJob?.cancel()
         disconnect()
         root.value = enabled
         prefs.edit().putBoolean("root", enabled).remove("approved").apply()
@@ -109,12 +116,31 @@ class MaaConnection(private val context: Context) {
         else check(shizukuStatus() == ControllerStatus.GRANTED) { "Shizuku 未连接或未授权" }
     }
 
+    private fun ensureRootShell(): Boolean {
+        val cached = Shell.getCachedShell()
+        if (cached != null) {
+            if (cached.isAlive && cached.isRoot) return true
+            runCatching { cached.close() }
+        }
+        val fresh = Shell.getShell()
+        return fresh.isRoot.also { if (!it) runCatching { fresh.close() } }
+    }
+
+    private fun scheduleRootReconnect() {
+        if (!root.value || !prefs.getBoolean("approved", false)) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = reconnectScope.launch {
+            delay(1500)
+            runCatching { restoreRoot() }
+        }
+    }
+
     suspend fun restoreRoot() {
         if (!root.value || !prefs.getBoolean("approved", false)) return
         var lastError: Exception? = null
         repeat(3) { attempt ->
             try {
-                connect(userRequest = false, keepApprovedOnFailure = true)
+                connect(userRequest = false)
                 return
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -126,7 +152,7 @@ class MaaConnection(private val context: Context) {
         lastError?.let { throw it }
     }
 
-    private suspend fun connect(userRequest: Boolean = false, keepApprovedOnFailure: Boolean = false): IMaaService = withContext(Dispatchers.Main.immediate) {
+    private suspend fun connect(userRequest: Boolean = false): IMaaService = withContext(Dispatchers.Main.immediate) {
         binding.withLock {
             if (!root.value) check(shizukuStatus() == ControllerStatus.GRANTED) { "Shizuku 未连接或未授权" }
             service?.takeIf { it.asBinder().isBinderAlive }?.let { return@withLock it }
@@ -145,6 +171,7 @@ class MaaConnection(private val context: Context) {
                     service = null
                     status.value = ControllerStatus.DISCONNECTED
                     ready.completeExceptionally(IllegalStateException("$name 服务已断开"))
+                    scheduleRootReconnect()
                 }
             }
             try {
@@ -152,10 +179,7 @@ class MaaConnection(private val context: Context) {
                     if (root.value) {
                         check(userRequest || prefs.getBoolean("approved", false)) { "请先在首页申请 Root 授权" }
                         status.value = ControllerStatus.WAITING
-                        val granted = withContext(Dispatchers.IO) {
-                            val shell = Shell.getShell()
-                            shell.isRoot.also { if (!it) shell.close() }
-                        }
+                        val granted = withContext(Dispatchers.IO) { ensureRootShell() }
                         check(granted) { "Root 未授权或设备不支持 Root" }
                     }
                     connection = client
@@ -168,12 +192,24 @@ class MaaConnection(private val context: Context) {
             } catch (e: Exception) {
                 disconnect()
                 if (root.value) {
-                    if (!keepApprovedOnFailure) prefs.edit().remove("approved").apply()
+                    // Never wipe `approved` on transient background disconnects/timeouts;
+                    // only user switching back to Shizuku clears it.
                     status.value = if (e is TimeoutCancellationException) ControllerStatus.TIMEOUT else ControllerStatus.FAILED
                 }
                 if (e is TimeoutCancellationException) error("连接 $name 执行服务超时")
                 throw e
             }
+        }
+    }
+
+    private suspend fun <T> withService(block: suspend (IMaaService) -> T): T {
+        val runner = connect()
+        return try {
+            block(runner)
+        } catch (_: DeadObjectException) {
+            if (service === runner) service = null
+            val reconnected = connect()
+            block(reconnected)
         }
     }
 
@@ -193,6 +229,7 @@ class MaaConnection(private val context: Context) {
                     runner.execute(file, ocr, entry, context.applicationInfo.nativeLibraryDir, labels, progress, intervention)
                 } catch (_: DeadObjectException) {
                     if (service === runner) service = null
+                    scheduleRootReconnect()
                     error("$name 执行服务已断开")
                 }
                 check(error.isEmpty()) { error }
@@ -202,49 +239,49 @@ class MaaConnection(private val context: Context) {
 
     fun stop() { service?.stop() }
 
-    suspend fun preview(destination: File): org.json.JSONObject {
-        val runner = connect()
-        return ParcelFileDescriptor.open(destination, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {
+    suspend fun preview(destination: File): org.json.JSONObject = withService { runner ->
+        ParcelFileDescriptor.open(destination, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {
             val info = runner.preview(it)
             check(info.isNotEmpty()) { "无法抓取设备画面" }
             org.json.JSONObject(info)
         }
     }
 
-    suspend fun localSteps(target:String):String = withContext(Dispatchers.IO) {
-        connect().localSteps(target)
+    suspend fun localSteps(target: String): String = withContext(Dispatchers.IO) {
+        withService { it.localSteps(target) }
     }
 
-    suspend fun widgetSnapshot(): ByteArray = coroutineScope {
-        val runner = connect()
-        val (source, destination) = ParcelFileDescriptor.createPipe()
-        val result = async(Dispatchers.IO) {
-            ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
-                input.readSnapshot("控件")
+    suspend fun widgetSnapshot(): ByteArray = withService { runner ->
+        coroutineScope {
+            val (source, destination) = ParcelFileDescriptor.createPipe()
+            val result = async(Dispatchers.IO) {
+                ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
+                    input.readSnapshot("控件")
+                }
             }
+            val error = destination.use { runner.widgetSnapshot(it) }
+            check(error.isEmpty()) { error }
+            result.await()
         }
-        val error = destination.use { runner.widgetSnapshot(it) }
-        check(error.isEmpty()) { error }
-        result.await()
     }
 
-    suspend fun ocrSnapshot(): ByteArray = coroutineScope {
-        val runner = connect()
-        val (source, destination) = ParcelFileDescriptor.createPipe()
-        val result = async(Dispatchers.IO) {
-            ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
-                input.readSnapshot("OCR ")
+    suspend fun ocrSnapshot(): ByteArray = withService { runner ->
+        coroutineScope {
+            val (source, destination) = ParcelFileDescriptor.createPipe()
+            val result = async(Dispatchers.IO) {
+                ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
+                    input.readSnapshot("OCR ")
+                }
             }
+            val error = context.assets.openFd("maa-ocr/zh-cn.ocrpack").use { ocr ->
+                destination.use { runner.ocrSnapshot(it, ocr, context.applicationInfo.nativeLibraryDir) }
+            }
+            check(error.isEmpty()) { error }
+            result.await()
         }
-        val error = context.assets.openFd("maa-ocr/zh-cn.ocrpack").use { ocr ->
-            destination.use { runner.ocrSnapshot(it, ocr, context.applicationInfo.nativeLibraryDir) }
-        }
-        check(error.isEmpty()) { error }
-        result.await()
     }
 
-    suspend fun screenshot(destination: File) {
-        val runner = connect()
+    suspend fun screenshot(destination: File) = withService { runner ->
         ParcelFileDescriptor.open(destination, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {
             val error = runner.screenshot(it)
             check(error.isEmpty()) { error }
@@ -252,10 +289,11 @@ class MaaConnection(private val context: Context) {
     }
 
     suspend fun remoteAction(payloadJson: String): String = withContext(Dispatchers.IO) {
-        val runner = connect()
-        val resp = runner.remoteAction(payloadJson)
-        if (resp.isEmpty()) return@withContext ""
-        if (resp.startsWith("OK:")) return@withContext resp.substring(3)
-        error(resp)
+        withService { runner ->
+            val resp = runner.remoteAction(payloadJson)
+            if (resp.isEmpty()) ""
+            else if (resp.startsWith("OK:")) resp.substring(3)
+            else error(resp)
+        }
     }
 }
