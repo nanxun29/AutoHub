@@ -155,7 +155,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false"} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -286,6 +286,12 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/plugins/:id/ai-session", s.getAIChatSession)
 	admin.PUT("/plugins/:id/ai-session", s.saveAIChatSession)
 	admin.DELETE("/plugins/:id/ai-session", s.deleteAIChatSession)
+	admin.GET("/plugins/:id/ai-sessions", s.listAIChatThreads)
+	admin.POST("/plugins/:id/ai-sessions", s.createAIChatThread)
+	admin.GET("/plugins/:id/ai-sessions/:sessionId", s.getAIChatThread)
+	admin.PUT("/plugins/:id/ai-sessions/:sessionId", s.saveAIChatThread)
+	admin.PATCH("/plugins/:id/ai-sessions/:sessionId", s.renameAIChatThread)
+	admin.DELETE("/plugins/:id/ai-sessions/:sessionId", s.deleteAIChatThread)
 	admin.GET("/ai/configs", s.listAIConfigs)
 	admin.POST("/ai/configs", s.saveAIConfig)
 	admin.PUT("/ai/configs/:id", s.saveAIConfig)

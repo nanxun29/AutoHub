@@ -2,7 +2,7 @@ import {
   BlockOutlined,
   BorderLeftOutlined,
   BorderRightOutlined,
-  CaretRightFilled, HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
+  CheckOutlined, EllipsisOutlined, MessageOutlined, PlusOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
   ArrowDownOutlined, ArrowUpOutlined,
   BugOutlined,
@@ -337,6 +337,106 @@ function makeMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+type ChatSessionMeta = {
+  id: string;
+  title: string;
+  messageCount: number;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type LocalSessionRecord = ChatSessionMeta & {
+  messages: ChatMessage[];
+};
+
+const DEFAULT_SESSION_TITLE = '新对话';
+
+function deriveSessionTitle(messages: ChatMessage[]): string {
+  for (const m of messages) {
+    if (m.role !== 'user') continue;
+    let text = (m.content || '').trim();
+    const refIdx = text.indexOf('\n\n引用节点（');
+    if (refIdx >= 0) text = text.slice(0, refIdx).trim();
+    const nlIdx = text.search(/[\r\n]/);
+    if (nlIdx >= 0) text = text.slice(0, nlIdx).trim();
+    text = text.replace(/\s+/g, ' ').trim();
+    if (text) {
+      const chars = Array.from(text);
+      return chars.length > 24 ? chars.slice(0, 24).join('') : text;
+    }
+  }
+  return DEFAULT_SESSION_TITLE;
+}
+
+function formatSessionTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const diffMs = Date.now() - d.getTime();
+  if (diffMs >= 0 && diffMs < 60_000) return '刚刚';
+  if (diffMs >= 0 && diffMs < 3600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  }
+  return d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function activeSessionStorageKey(scopeKey: string): string {
+  return `autohub:ai-active-session:${scopeKey}`;
+}
+
+function localThreadsStorageKey(scopeKey: string): string {
+  return `autohub:ai-threads:${scopeKey}`;
+}
+
+function readActiveSessionId(scopeKey: string): string {
+  try {
+    return window.localStorage.getItem(activeSessionStorageKey(scopeKey)) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeActiveSessionId(scopeKey: string, sessionId: string): void {
+  try {
+    if (!sessionId) window.localStorage.removeItem(activeSessionStorageKey(scopeKey));
+    else window.localStorage.setItem(activeSessionStorageKey(scopeKey), sessionId);
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+function loadLocalSessions(scopeKey: string): LocalSessionRecord[] {
+  try {
+    const raw = window.localStorage.getItem(localThreadsStorageKey(scopeKey));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is LocalSessionRecord => Boolean(item && typeof item.id === 'string'));
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalSessions(scopeKey: string, list: LocalSessionRecord[]): void {
+  try {
+    const trimmed = list.slice(0, 50).map((s) => ({
+      ...s,
+      messages: stripHeavyFields(s.messages),
+      messageCount: s.messages.length,
+    }));
+    window.localStorage.setItem(localThreadsStorageKey(scopeKey), JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
 function appendTextPart(parts: ChatPart[] | undefined, delta: string): ChatPart[] {
   const sanitized = delta.replace(/<\/?response>/g, '');
   if (!sanitized) return parts ?? [];
@@ -624,7 +724,6 @@ type TaskSnapshot = {
   Steps?: { CallID?:string; CallSequence?:number; ResultSequence?:number; ContextVersion?:number; DraftRevision?:number; HasImage?:boolean; Label: string; Summary: string; OK: boolean; Pending: boolean; Unknown: boolean; Elapsed: number }[];
 };
 
-type TaskRow = { ID: string; Status: string; Goal: string; UpdatedAt: string };
 const taskLabels: Record<string, string> = {
   queued: '等待执行', running: '执行中', waiting_user: '等待输入', paused: '已暂停',
   pausing: '暂停中', canceling: '停止中', canceled: '已取消', interrupted: '异常中断',
@@ -775,11 +874,26 @@ export default function AIAssistModal({
   const attachmentVersion = useRef(0);
   const [readingImage,setReadingImage] = useState(false);
   const inputHistory = useRef<{draft:string; items:string[]; index:number} | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const isGlobalScope = !saved && !pluginId.trim();
+  const serverScopeId = saved && pluginId.trim() ? pluginId.trim() : isGlobalScope ? '_global' : '';
+  const scopeKey = serverScopeId || UNSAVED_SESSION_KEY;
+  const [sessions, setSessions] = useState<ChatSessionMeta[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => readActiveSessionId(scopeKey));
+  const activeSessionRef = useRef(activeSessionId);
+  activeSessionRef.current = activeSessionId;
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renamingTitle, setRenamingTitle] = useState('');
   useEffect(() => {
     inputHistory.current = null;
-    setHistoryOpen(false);
   }, [pluginId, open, messages]);
+  useEffect(() => {
+    if (!open) {
+      setSessionsOpen(false);
+      setRenamingSessionId(null);
+    }
+  }, [open]);
   const [attachedImage, setAttachedImage] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [globalSearch, setGlobalSearch] = useState(false);
@@ -790,20 +904,6 @@ export default function AIAssistModal({
   const taskKey = storageKey(pluginId, saved) + ':active';
   const taskURL = '/plugins/' + encodeURIComponent(pluginId) + '/ai-tasks/';
   const activeTask = useRef('');
-  const [taskRows, setTaskRows] = useState<TaskRow[]>([]);
-  const historyOptions = useMemo(() => {
-    const groups = new Map<string, {value:string; label:string}[]>();
-    for (const row of taskRows) {
-      const status = taskLabels[row.Status] ?? row.Status;
-      const date = new Date(row.UpdatedAt);
-      const time = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-      const options = groups.get(status) ?? [];
-      options.push({value:row.ID, label:[status, row.Goal, time].filter(Boolean).join(' · ')});
-      groups.set(status, options);
-    }
-    return Array.from(groups, ([label, options]) => ({label, options}));
-  }, [taskRows]);
-  const [selectedTask, setSelectedTask] = useState('');
   const [progress, setProgress] = useState<Usage>();
   const [contextFocus, setContextFocus] = useState<string>();
   const [contextTab, setContextTab] = useState<'context'|'compact'>('context');
@@ -841,48 +941,51 @@ export default function AIAssistModal({
     wasBusy.current=active;
   },[open,loading,busyTask,snapshot?.Status,outcome,onBackground,message]);
   useEffect(() => {
-    setSnapshot(undefined); setTasks([]); setCompleted([]); setTaskRows([]); setSelectedTask('');
+    setSnapshot(undefined); setTasks([]); setCompleted([]);
     setGlobalSearch(false); setProgress(undefined); setRetries(0); setTaskNotice('');
     setVisibleCount(30);
     removeAttachment();
     activeTask.current = '';
   }, [taskKey]);
 
+  // Only poll an actively running task (if any); completed/failed tasks are cleared immediately so they never block sending.
   useEffect(() => {
     if (!saved || !monitoring || loading) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
-    let loadedHistory = false;
-    let id = selectedTask || sessionStorage.getItem(taskKey) || '';
+    const id = sessionStorage.getItem(taskKey) || '';
+    if (!id) {
+      setTaskNotice('');
+      return;
+    }
     const poll = async () => {
       try {
-        if (!loadedHistory) {
-          const history = await api<{ tasks: TaskRow[] }>(taskURL.slice(0, -1));
-          if (disposed) return;
-          loadedHistory = true;
-          const rows = history.tasks ?? [];
-          setTaskRows(rows);
-          if (!id) id = rows.find(row => taskActive(row.Status))?.ID ?? '';
-          if (!id) { setTaskNotice(''); return; }
-        }
         const path = taskURL + encodeURIComponent(id);
         const state = await api<TaskSnapshot>(path);
         if (disposed) return;
-        activeTask.current = id;
-        setSnapshot(state);
-        setTasks(state.Tasks ?? []);setCompleted(state.Completed ?? []);
-        setProgress(state); setRetries(state.Retries);
-        failures = 0;
-        setTaskNotice('');
-        if (taskActive(state.Status)) timer = setTimeout(poll, 1800);
+        if (taskActive(state.Status)) {
+          activeTask.current = id;
+          setSnapshot(state);
+          setTasks(state.Tasks ?? []); setCompleted(state.Completed ?? []);
+          setProgress(state); setRetries(state.Retries);
+          failures = 0;
+          setTaskNotice('');
+          timer = setTimeout(poll, 1800);
+        } else {
+          sessionStorage.removeItem(taskKey);
+          activeTask.current = '';
+          setSnapshot(undefined);
+          setTasks([]); setCompleted([]);
+          setTaskNotice('');
+        }
       } catch (err) {
         if (disposed) return;
         if ((err as {status?: number}).status === 404) {
           sessionStorage.removeItem(taskKey);
-          setOutcome('任务已过期');
+          activeTask.current = '';
           setSnapshot(undefined);
-          setTaskNotice('任务已过期或未创建，可从历史列表重新选择。');
+          setTaskNotice('');
           return;
         }
         setTaskNotice('连接中断，正在重试…');
@@ -891,12 +994,12 @@ export default function AIAssistModal({
     };
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [saved, monitoring, loading, taskKey, taskURL, selectedTask]);
+  }, [saved, monitoring, loading, taskKey, taskURL]);
   const forgetTask = () => {
     setError('');
     sessionStorage.removeItem(taskKey);
     activeTask.current = '';
-    setSelectedTask(''); setSnapshot(undefined);
+    setSnapshot(undefined);
   };
   const generating = loading || busyTask;
   const canAppend = generating && saved && (busyTask || revision > 0) &&
@@ -928,7 +1031,7 @@ export default function AIAssistModal({
   const programmaticScrollRef = useRef<boolean>(false);
   const touchStartYRef = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const sessionKeyRef = useRef<string>(storageKey(pluginId, saved));
+  const sessionKeyRef = useRef<string>(scopeKey);
   const prevSavedRef = useRef<boolean>(saved);
   const serverHydratedKeyRef = useRef<string>('');
   const syncState = useRef({revision:0, written:'', queue:Promise.resolve(), blocked:false});
@@ -936,18 +1039,37 @@ export default function AIAssistModal({
   liveMessages.current = messages;
   const [syncError, setSyncError] = useState('');
   const [reloadCounter, reloadSession] = useState(0);
-  const writeSession = (id:string, rows:ChatMessage[]) => {
+  const writeSession = (scope: string, sessionId: string, rows: ChatMessage[]) => {
+    if (!scope || !sessionId) return;
     const state = syncState.current;
     const payload = stripHeavyFields(rows);
-    const summary = persistSummary(compact,id,rows,payload);
-    const serialized = JSON.stringify([payload,summary]);
+    const summary = persistSummary(compact, scope, rows, payload);
+    const serialized = JSON.stringify([sessionId, payload, summary]);
+    const currentMeta = sessions.find((s) => s.id === sessionId);
+    const titleHint = currentMeta?.title && currentMeta.title !== DEFAULT_SESSION_TITLE
+      ? currentMeta.title
+      : deriveSessionTitle(rows);
     state.queue = state.queue.then(async () => {
       if (state.blocked || state.written === serialized) return;
-      const result = await api<{revision:number}>('/plugins/'+encodeURIComponent(id)+'/ai-session',
-        json('PUT',{revision:state.revision, messages:payload, compact:summary}));
+      const result = await api<{ id: string; title: string; revision: number; updatedAt: string }>(
+        `/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+        json('PUT', { revision: state.revision, title: titleHint, messages: payload, compact: summary }),
+      );
       state.revision = result.revision;
       state.written = serialized;
-    }).catch((e: Error)=>{
+      setSessions((prev) => {
+        const nextItem: ChatSessionMeta = {
+          id: sessionId,
+          title: result.title || titleHint,
+          messageCount: payload.length,
+          revision: result.revision,
+          createdAt: prev.find((x) => x.id === sessionId)?.createdAt || result.updatedAt,
+          updatedAt: result.updatedAt,
+        };
+        const rest = prev.filter((x) => x.id !== sessionId);
+        return [nextItem, ...rest];
+      });
+    }).catch((e: Error) => {
       state.blocked = true;
       if (syncState.current === state) setSyncError('对话未同步。' + e.message);
     });
@@ -984,7 +1106,7 @@ export default function AIAssistModal({
     setCommandsOpen(false);
     setMentionOpen(false);
     setQueueExpanded(false);
-  }, [open, pluginId, selectedTask]);
+  }, [open, pluginId, activeSessionId]);
 
   const allGraphNodes = useMemo(() => {
     const list: Array<{ id: string; label: string; scope: string | null }> = [];
@@ -1067,27 +1189,62 @@ export default function AIAssistModal({
     }
   }, [onlineDevices, deviceId]);
 
-  // Handle plugin switches & unsaved -> saved first-save migration.
+  const loadServerThread = async (scope: string, sessionId: string) => {
+    const state = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
+    syncState.current = state;
+    const res = await api<{ id: string; title?: string; messages?: ChatMessage[]; revision?: number; compact?: StoredSummary }>(
+      `/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+    );
+    if (syncState.current !== state) return;
+    const remote = Array.isArray(res?.messages)
+      ? res.messages.filter(
+          (item): item is ChatMessage =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            (item.role === 'user' || item.role === 'assistant') &&
+            typeof item.content === 'string',
+        )
+      : [];
+    state.revision = res.revision ?? 1;
+    const restored = restoreSummary(res.compact, scope, remote);
+    setCompact(restored);
+    const stored = stripHeavyFields(remote);
+    state.written = JSON.stringify([sessionId, stored, persistSummary(restored, scope, remote, stored)]);
+    setSyncError('');
+    setActiveSessionId(sessionId);
+    writeActiveSessionId(scopeKey, sessionId);
+    setMessages(remote);
+    setVisibleCount(30);
+    setError('');
+  };
+
+  // Handle plugin/scope switches & unsaved -> saved first-save migration.
   useEffect(() => {
-    const nextKey = storageKey(pluginId, saved);
+    const nextKey = scopeKey;
     const wasUnsaved = !prevSavedRef.current;
     prevSavedRef.current = saved;
 
     if (sessionKeyRef.current !== nextKey) {
-      syncState.current = {revision:0,written:'',queue:Promise.resolve(),blocked:false};
+      syncState.current = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
       setSyncError('');
     }
     if (wasUnsaved && saved && pluginId.trim()) {
+      const targetScope = pluginId.trim();
       sessionKeyRef.current = nextKey;
       serverHydratedKeyRef.current = nextKey;
       const toMigrate = stripHeavyFields(messages);
-      saveMessages(pluginId, true, toMigrate);
       try {
         window.localStorage.removeItem(UNSAVED_SESSION_KEY);
+        window.localStorage.removeItem(localThreadsStorageKey(UNSAVED_SESSION_KEY));
       } catch {
         // Ignore storage failures
       }
-      if (toMigrate.length > 0) writeSession(pluginId.trim(),toMigrate);
+      if (toMigrate.length > 0) {
+        const newId = activeSessionRef.current || makeMessageId();
+        setActiveSessionId(newId);
+        writeActiveSessionId(nextKey, newId);
+        writeSession(targetScope, newId, toMigrate);
+      }
       return;
     }
 
@@ -1096,69 +1253,236 @@ export default function AIAssistModal({
       abortRef.current = null;
       sessionKeyRef.current = nextKey;
       serverHydratedKeyRef.current = '';
-      setMessages(loadMessages(pluginId, saved));
       setAttachedImage(undefined);
       setStreamingId(null);
       setStreamingStage('');
       setLoading(false);
       setError('');
+      setCompact(undefined);
+      setVisibleCount(30);
+      if (!serverScopeId) {
+        const locals = loadLocalSessions(nextKey);
+        const preferred = readActiveSessionId(nextKey);
+        const picked = locals.find((s) => s.id === preferred) || locals[0];
+        setSessions(locals.map(({ messages: _m, ...meta }) => meta));
+        if (picked) {
+          setActiveSessionId(picked.id);
+          setMessages(picked.messages);
+        } else {
+          const legacy = loadMessages(pluginId, false);
+          setActiveSessionId('');
+          setMessages(legacy);
+        }
+      } else {
+        setSessions([]);
+        setActiveSessionId(readActiveSessionId(nextKey));
+        setMessages([]);
+      }
     }
-  }, [pluginId, saved, messages]);
+  }, [scopeKey, pluginId, saved, serverScopeId, messages]);
 
-  // Hydrate saved plugin session from server when drawer opens.
+  // Hydrate multi-session list & active session from server when panel opens.
   useEffect(() => {
-    const trimmedId = pluginId.trim();
-    if (!open || !saved || !trimmedId) return;
-    const key = storageKey(trimmedId, true);
-    if (serverHydratedKeyRef.current === key) return;
+    if (!open || !serverScopeId) return;
+    if (serverHydratedKeyRef.current === scopeKey) return;
     let canceled = false;
-    const originalRows = liveMessages.current;
-    const state = syncState.current;
-    api<{ messages?: ChatMessage[]; revision?: number; compact?:StoredSummary }>(`/plugins/${encodeURIComponent(trimmedId)}/ai-session`)
-      .then((res) => {
+    setSessionsLoading(true);
+    api<{ sessions?: ChatSessionMeta[] }>(`/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions`)
+      .then(async (res) => {
         if (canceled) return;
-        serverHydratedKeyRef.current = key;
-        const remote = Array.isArray(res?.messages)
-          ? res.messages.filter(
-              (item): item is ChatMessage =>
-                Boolean(item) &&
-                typeof item === 'object' &&
-                (item.role === 'user' || item.role === 'assistant') &&
-                typeof item.content === 'string',
-            )
-          : [];
-        if (state !== syncState.current) return;
-        if (liveMessages.current !== originalRows) {
-          state.blocked = true;
-          setSyncError('加载期间对话已变化，已保留本地内容。');
-          return;
+        const list = Array.isArray(res?.sessions) ? res.sessions : [];
+        setSessions(list);
+        const preferred = readActiveSessionId(scopeKey);
+        const chosen = list.find((s) => s.id === preferred) || list[0];
+        if (chosen) {
+          await loadServerThread(serverScopeId, chosen.id);
+        } else {
+          syncState.current = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
+          setActiveSessionId('');
+          writeActiveSessionId(scopeKey, '');
+          setCompact(undefined);
+          setMessages([]);
+          setSyncError('');
         }
-        state.revision = res.revision ?? 0;
-        const restored = restoreSummary(res.compact,trimmedId,remote);
-        setCompact(restored);
-        const stored = stripHeavyFields(remote);
-        state.written = JSON.stringify([stored,persistSummary(restored,trimmedId,remote,stored)]);
-        setSyncError('');
-        if (state.revision > 0) {
-          setMessages(remote);
-          saveMessages(trimmedId,true,remote);
-        } else if (originalRows.length) {
-          writeSession(trimmedId,originalRows);
-        }
+        if (!canceled) serverHydratedKeyRef.current = scopeKey;
       })
-      .catch((e:Error) => {
-        if (!canceled) setSyncError('历史加载失败，本地对话暂未同步。' + e.message);
+      .catch((e: Error) => {
+        if (!canceled) setSyncError('会话列表加载失败。' + e.message);
+      })
+      .finally(() => {
+        if (!canceled) setSessionsLoading(false);
       });
     return () => { canceled = true; };
-  }, [open, saved, pluginId, reloadCounter]);
+  }, [open, serverScopeId, scopeKey, reloadCounter]);
 
+  // Persist active session messages whenever a turn finishes or messages change.
   useEffect(() => {
     if (streamingId) return;
-    const key = storageKey(pluginId,saved);
-    if (sessionKeyRef.current !== key || (saved && serverHydratedKeyRef.current !== key)) return;
-    saveMessages(pluginId, saved, messages);
-    if (saved && pluginId.trim() && serverHydratedKeyRef.current === key) writeSession(pluginId.trim(), messages);
-  }, [pluginId, saved, messages, streamingId, compact]);
+    if (sessionKeyRef.current !== scopeKey) return;
+    if (serverScopeId) {
+      if (serverHydratedKeyRef.current !== scopeKey) return;
+      let sid = activeSessionRef.current;
+      if (!sid) {
+        if (messages.length === 0) return;
+        sid = makeMessageId();
+        setActiveSessionId(sid);
+        writeActiveSessionId(scopeKey, sid);
+      }
+      writeSession(serverScopeId, sid, messages);
+      return;
+    }
+    // Unsaved draft plugin: store multi-session in localStorage.
+    let sid = activeSessionRef.current;
+    if (!sid && messages.length === 0) return;
+    if (!sid) {
+      sid = makeMessageId();
+      setActiveSessionId(sid);
+      writeActiveSessionId(scopeKey, sid);
+    }
+    const now = new Date().toISOString();
+    const existing = loadLocalSessions(scopeKey);
+    const prevRec = existing.find((s) => s.id === sid);
+    const title = prevRec?.title && prevRec.title !== DEFAULT_SESSION_TITLE
+      ? prevRec.title
+      : deriveSessionTitle(messages);
+    const nextRec: LocalSessionRecord = {
+      id: sid,
+      title,
+      messageCount: messages.length,
+      revision: (prevRec?.revision ?? 0) + 1,
+      createdAt: prevRec?.createdAt || now,
+      updatedAt: now,
+      messages: stripHeavyFields(messages),
+    };
+    const nextList = [nextRec, ...existing.filter((s) => s.id !== sid)];
+    saveLocalSessions(scopeKey, nextList);
+    setSessions(nextList.map(({ messages: _m, ...meta }) => meta));
+  }, [scopeKey, serverScopeId, messages, streamingId, compact]);
+
+  const handleNewSession = () => {
+    if (generating) return;
+    setSessionsOpen(false);
+    setRenamingSessionId(null);
+    if (!activeSessionId && messages.length === 0) {
+      textareaRef.current?.focus();
+      return;
+    }
+    forgetTask();
+    setTasks([]);
+    removeAttachment();
+    syncState.current = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
+    setSyncError('');
+    setActiveSessionId('');
+    writeActiveSessionId(scopeKey, '');
+    setCompact(undefined);
+    setMessages([]);
+    setError('');
+    setEditingMsgId(null);
+    setEditingDraft('');
+    setVisibleCount(30);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const handleSwitchSession = async (sessionId: string) => {
+    if (generating || sessionId === activeSessionId) {
+      setSessionsOpen(false);
+      return;
+    }
+    setSessionsOpen(false);
+    setRenamingSessionId(null);
+    forgetTask();
+    setTasks([]);
+    removeAttachment();
+    setEditingMsgId(null);
+    setEditingDraft('');
+    if (!serverScopeId) {
+      const locals = loadLocalSessions(scopeKey);
+      const found = locals.find((s) => s.id === sessionId);
+      if (found) {
+        setActiveSessionId(found.id);
+        writeActiveSessionId(scopeKey, found.id);
+        setMessages(found.messages);
+        setCompact(undefined);
+        setVisibleCount(30);
+        setError('');
+      }
+      return;
+    }
+    setSessionsLoading(true);
+    try {
+      await loadServerThread(serverScopeId, sessionId);
+    } catch (e) {
+      message.error('切换会话失败：' + (e as Error).message);
+    } finally {
+      setSessionsLoading(false);
+    }
+  };
+
+  const handleCommitRename = async (sessionId: string) => {
+    const trimmed = renamingTitle.trim();
+    setRenamingSessionId(null);
+    if (!trimmed) return;
+    if (!serverScopeId) {
+      const locals = loadLocalSessions(scopeKey).map((s) =>
+        s.id === sessionId ? { ...s, title: trimmed, updatedAt: new Date().toISOString() } : s,
+      );
+      saveLocalSessions(scopeKey, locals);
+      setSessions(locals.map(({ messages: _m, ...meta }) => meta));
+      return;
+    }
+    try {
+      const res = await api<{ id: string; title: string; updatedAt: string }>(
+        `/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+        json('PATCH', { title: trimmed }),
+      );
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, title: res.title, updatedAt: res.updatedAt } : s)),
+      );
+    } catch (e) {
+      message.error('重命名失败：' + (e as Error).message);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    if (generating) return;
+    if (!serverScopeId) {
+      const remaining = loadLocalSessions(scopeKey).filter((s) => s.id !== sessionId);
+      saveLocalSessions(scopeKey, remaining);
+      setSessions(remaining.map(({ messages: _m, ...meta }) => meta));
+      if (sessionId === activeSessionId) {
+        if (remaining[0]) {
+          setActiveSessionId(remaining[0].id);
+          writeActiveSessionId(scopeKey, remaining[0].id);
+          setMessages(remaining[0].messages);
+        } else {
+          handleNewSession();
+        }
+      }
+      return;
+    }
+    try {
+      await api(
+        `/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+        { method: 'DELETE' },
+      );
+      const remaining = sessions.filter((s) => s.id !== sessionId);
+      setSessions(remaining);
+      if (sessionId === activeSessionId) {
+        if (remaining[0]) {
+          await loadServerThread(serverScopeId, remaining[0].id);
+        } else {
+          handleNewSession();
+        }
+      }
+    } catch (e) {
+      message.error('删除会话失败：' + (e as Error).message);
+    }
+  };
+
+  const activeSessionTitle = useMemo(() => {
+    if (!activeSessionId) return DEFAULT_SESSION_TITLE;
+    return sessions.find((s) => s.id === activeSessionId)?.title || deriveSessionTitle(messages);
+  }, [activeSessionId, sessions, messages]);
 
   useEffect(() => {
     return () => {
@@ -1299,7 +1623,6 @@ export default function AIAssistModal({
     historyMessages: ChatMessage[],
     action?: SlashActionKey,
     imageBase64?: string,
-    resumeID?: string,
   ) => {
     if (busyTask || abortRef.current) return;
     const controller = new AbortController();
@@ -1311,7 +1634,7 @@ export default function AIAssistModal({
     const taskId = saved && revision > 0 ? assistantId : '';
     const lastUser = [...historyMessages].reverse().find(m => m.role === 'user');
     const freshPNG = !lastUser?.attachmentId && imageBase64 && original.current?.preview === imageBase64 ? original.current.png : '';
-    setSelectedTask(''); setProgress(undefined); setRetries(0); setTaskNotice('');
+    setProgress(undefined); setRetries(0); setTaskNotice('');
     activeTask.current = taskId;
     if (taskId) sessionStorage.setItem(taskKey, taskId);
     setSnapshot(undefined);
@@ -1435,7 +1758,7 @@ export default function AIAssistModal({
           : m.content,
       }));
       const effectivePluginId = saved && pluginId.trim() ? pluginId.trim() : '_global';
-      const response = await fetch(resumeID ? `/api/v1${taskURL}${encodeURIComponent(resumeID)}/resume` : `/api/v1/plugins/${encodeURIComponent(effectivePluginId)}/ai-assist`, {
+      const response = await fetch(`/api/v1/plugins/${encodeURIComponent(effectivePluginId)}/ai-assist`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -1445,7 +1768,7 @@ export default function AIAssistModal({
         body: JSON.stringify({
           taskId, revision, globalSearch,
           pluginIds: selectedPlugins,
-          originalPNG: freshPNG, attachmentID: lastUser?.attachmentId, confirmed: Boolean(resumeID),
+          originalPNG: freshPNG, attachmentID: lastUser?.attachmentId, confirmed: false,
           configId: configId ?? '',
           messages: historyPayload,
           graph,
@@ -1723,28 +2046,9 @@ export default function AIAssistModal({
     }
   };
 
-  const resume = !generating && snapshot && ['interrupted','paused','failed','waiting_user'].includes(snapshot.Status) && !attachedImage && !selectedAction;
-  const resumeDisabled = locked || snapshot?.Revision !== revision || (snapshot?.DeviceID || '') !== (deviceId || '');
-  const handleResume = () => {
-    if (resumeDisabled || generating) return;
-    const m: ChatMessage = {
-      id: makeMessageId(),
-      role: 'user',
-      content: input.trim() || '继续',
-      createdAt: Date.now(),
-    };
-    setMessages((prev) => [...prev, m]);
-    setInput('');
-    setMentionOpen(false);
-    void sendHistory([m], undefined, undefined, activeTask.current);
-  };
   const handleSend = async () => {
     if (generating) {
       if (canAppend) await controlTask('input');
-      return;
-    }
-    if (resume && !/^\/(compact|context)(?:\s|$)/.test(input.trim())) {
-      handleResume();
       return;
     }
     if (readingImage) return;
@@ -1805,8 +2109,9 @@ export default function AIAssistModal({
     setError('');
     setEditingMsgId(null);
     setEditingDraft('');
-    saveMessages(pluginId, saved, []);
-    if (saved && serverHydratedKeyRef.current === storageKey(pluginId,true)) writeSession(pluginId.trim(),[]);
+    if (serverScopeId && activeSessionRef.current && serverHydratedKeyRef.current === scopeKey) {
+      writeSession(serverScopeId, activeSessionRef.current, []);
+    }
   };
 
   const getMessagePlainText = (msg: ChatMessage): string => {
@@ -2164,14 +2469,147 @@ export default function AIAssistModal({
   const panelExtra = (
     <Space size={4}>
       <Space size={2}>
-        {saved && (taskRows.length > 0 || selectedTask) && <Popover trigger="click" title="任务历史"
-          open={historyOpen} onOpenChange={setHistoryOpen} content={<Select size="small" showSearch optionFilterProp="label"
-            aria-label="任务历史" placeholder={`任务历史（${taskRows.length}）`} style={{width:220,maxWidth:'100%'}}
-            popupMatchSelectWidth={false} styles={{popup:{root:{width:'min(420px, 85vw)'}}}}
-            disabled={loading} value={selectedTask || undefined} allowClear options={historyOptions}
-            onChange={id => {forgetTask(); setTasks([]); setHistoryOpen(false); setSelectedTask(id ?? '');}} />} >
-          <Button size="small" type="text" aria-label="任务历史列表" title="任务历史" icon={<HistoryOutlined />} />
-        </Popover>}
+        <Tooltip title="新建对话">
+          <Button
+            size="small"
+            type="text"
+            aria-label="新建对话"
+            icon={<PlusOutlined />}
+            disabled={generating}
+            onClick={handleNewSession}
+          />
+        </Tooltip>
+        <Popover
+          trigger="click"
+          placement="bottomRight"
+          open={sessionsOpen}
+          onOpenChange={(next) => {
+            setSessionsOpen(next);
+            if (!next) setRenamingSessionId(null);
+          }}
+          title={
+            <Flex align="center" justify="space-between" gap={8}>
+              <span>会话列表（{sessions.length}）</span>
+              <Button
+                size="small"
+                type="link"
+                icon={<PlusOutlined />}
+                disabled={generating}
+                onClick={handleNewSession}
+                style={{ paddingInline: 4 }}
+              >
+                新对话
+              </Button>
+            </Flex>
+          }
+          content={
+            <div className="ai-session-list">
+              {sessionsLoading && sessions.length === 0 ? (
+                <Flex justify="center" style={{ padding: '16px 0' }}>
+                  <Spin size="small" />
+                </Flex>
+              ) : sessions.length === 0 ? (
+                <div className="ai-session-empty">暂无历史会话，发送消息后自动保存</div>
+              ) : (
+                sessions.map((s) => {
+                  const isActive = s.id === activeSessionId;
+                  const isRenaming = renamingSessionId === s.id;
+                  return (
+                    <div
+                      key={s.id}
+                      className={`ai-session-item ${isActive ? 'ai-session-item-active' : ''}`}
+                      onClick={() => {
+                        if (!isRenaming) void handleSwitchSession(s.id);
+                      }}
+                    >
+                      {isRenaming ? (
+                        <Flex align="center" gap={4} style={{ width: '100%' }} onClick={(e) => e.stopPropagation()}>
+                          <Input
+                            size="small"
+                            autoFocus
+                            value={renamingTitle}
+                            maxLength={48}
+                            onChange={(e) => setRenamingTitle(e.target.value)}
+                            onPressEnter={() => void handleCommitRename(s.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setRenamingSessionId(null);
+                              }
+                            }}
+                          />
+                          <Button
+                            size="small"
+                            type="text"
+                            aria-label="保存名称"
+                            icon={<CheckOutlined />}
+                            onClick={() => void handleCommitRename(s.id)}
+                          />
+                          <Button
+                            size="small"
+                            type="text"
+                            aria-label="取消重命名"
+                            icon={<CloseOutlined />}
+                            onClick={() => setRenamingSessionId(null)}
+                          />
+                        </Flex>
+                      ) : (
+                        <>
+                          <div className="ai-session-item-main">
+                            <span className="ai-session-item-title" title={s.title}>{s.title}</span>
+                            <span className="ai-session-item-meta">{formatSessionTime(s.updatedAt)}</span>
+                          </div>
+                          <div className="ai-session-item-actions" onClick={(e) => e.stopPropagation()}>
+                            <Tooltip title="重命名">
+                              <Button
+                                size="small"
+                                type="text"
+                                aria-label="重命名会话"
+                                icon={<EditOutlined />}
+                                disabled={generating}
+                                onClick={() => {
+                                  setRenamingSessionId(s.id);
+                                  setRenamingTitle(s.title);
+                                }}
+                              />
+                            </Tooltip>
+                            <Popconfirm
+                              title="删除该会话？"
+                              okText="删除"
+                              cancelText="取消"
+                              okButtonProps={{ danger: true }}
+                              onConfirm={() => void handleDeleteSession(s.id)}
+                            >
+                              <Tooltip title="删除会话">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  danger
+                                  aria-label="删除会话"
+                                  icon={<DeleteOutlined />}
+                                  disabled={generating}
+                                />
+                              </Tooltip>
+                            </Popconfirm>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          }
+        >
+          <Tooltip title="切换会话">
+            <Button
+              size="small"
+              type={sessionsOpen ? 'primary' : 'text'}
+              aria-label="切换会话"
+              icon={<MessageOutlined />}
+            />
+          </Tooltip>
+        </Popover>
         <Popover open={searchOpen} onOpenChange={setSearchOpen} trigger="click" title="查找当前对话" content={<Flex vertical gap={6} style={{width:'min(320px,80vw)',maxHeight:'50vh',overflowY:'auto'}}>
           <Input.Search allowClear value={historySearch} placeholder="消息、工具记录、修改摘要" onChange={e=>{setHistorySearch(e.target.value);setHitLimit(20)}}/>
           {historySearch.trim()&&<span>共 {historyHits.length} 条</span>}
@@ -2589,7 +3027,8 @@ export default function AIAssistModal({
             {plugins.length > 0 && (
               <Select
                 mode="multiple"
-                allowClear
+                allowClear={false}
+                showSearch={false}
                 maxTagCount={1}
                 maxTagPlaceholder={(omitted) => `+${omitted.length}`}
                 size="small"
@@ -2750,16 +3189,6 @@ export default function AIAssistModal({
                     icon={<span style={{width:14,height:14,borderRadius:3,background:'currentColor',display:'block'}} />} onClick={handleStop} />
                 )}
               </Dropdown>
-            ) : resume ? (
-              <Button
-                type="primary"
-                shape="circle"
-                disabled={resumeDisabled}
-                aria-label="继续任务"
-                title="继续任务"
-                icon={<CaretRightFilled />}
-                onClick={handleResume}
-              />
             ) : (
               <Button
                 type="primary"
@@ -2776,6 +3205,18 @@ export default function AIAssistModal({
       </div>
   );
 
+  const headerTitle = (
+    <div className="ai-header-title">
+      <RobotOutlined />
+      <span>AI 流程助手</span>
+      {activeSessionTitle && activeSessionTitle !== DEFAULT_SESSION_TITLE && (
+        <span className="ai-header-session-name" title={activeSessionTitle}>
+          / {activeSessionTitle}
+        </span>
+      )}
+    </div>
+  );
+
   if (effectiveMode === 'float') {
     if (!open) return null;
     return (
@@ -2790,10 +3231,7 @@ export default function AIAssistModal({
         }}
       >
         <div className="ai-float-header" onMouseDown={startFloatDrag}>
-          <Space size={6}>
-            <RobotOutlined />
-            <span>AI 流程助手</span>
-          </Space>
+          {headerTitle}
           {panelExtra}
         </div>
         <div className="ai-float-body">{panelBody}</div>
@@ -2816,12 +3254,7 @@ export default function AIAssistModal({
       mask={responsiveDrawer.fullscreen}
       keyboard={!slashMenuOpen && !mentionMenuOpen}
       onClose={onClose}
-      title={
-        <Space size={6}>
-          <RobotOutlined />
-          <span>AI 流程助手</span>
-        </Space>
-      }
+      title={headerTitle}
       extra={panelExtra}
       styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' } }}
     >
