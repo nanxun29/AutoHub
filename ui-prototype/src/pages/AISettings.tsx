@@ -1,5 +1,6 @@
-import { ApiOutlined as TestIcon, DownOutlined as MenuIcon, EditOutlined as EditIcon } from '@ant-design/icons';
+import { ApiOutlined as TestIcon, ArrowDownOutlined, ArrowUpOutlined, DownOutlined as MenuIcon, EditOutlined as EditIcon, GlobalOutlined } from '@ant-design/icons';
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -62,6 +63,28 @@ type TestState = {
   ticket: number;
 };
 
+type SearchEngineKey = 'tavily' | 'searxng' | 'wikipedia' | 'native';
+
+type AISearchConfig = {
+  order: SearchEngineKey[];
+  hasTavilyApiKey: boolean;
+  tavilyApiKeyHint: string;
+  tavilyFromEnv: boolean;
+  searxngUrl: string;
+  searxngFromEnv: boolean;
+  searxngEnvUrl?: string;
+  updatedAt?: string;
+};
+
+const SEARCH_ENGINE_META: Record<SearchEngineKey, { label: string; desc: string }> = {
+  tavily: { label: 'Tavily', desc: '专为 AI 设计的联网搜索（需配置 Tavily API Key）' },
+  searxng: { label: 'SearXNG', desc: '自建聚合搜索引擎（需配置 SearXNG 服务地址）' },
+  wikipedia: { label: 'Wikipedia', desc: '中文维基百科公开词条检索（免配置）' },
+  native: { label: '模型原生搜索', desc: '复用当前默认模型的 /responses web_search 能力' },
+};
+
+const ALL_SEARCH_ENGINES: SearchEngineKey[] = ['tavily', 'searxng', 'wikipedia', 'native'];
+
 export default function AISettings() {
   const { message, modal } = App.useApp();
   const [configs, setConfigs] = useState<AIConfigItem[]>([]);
@@ -79,6 +102,33 @@ export default function AISettings() {
   const testTicketRef = useRef(0);
   const [form] = Form.useForm();
 
+  // Web search channel settings state
+  const [searchCfg, setSearchCfg] = useState<AISearchConfig | null>(null);
+  const [searchOrder, setSearchOrder] = useState<SearchEngineKey[]>(ALL_SEARCH_ENGINES);
+  const [tavilyKeyInput, setTavilyKeyInput] = useState('');
+  const [clearTavilyKey, setClearTavilyKey] = useState(false);
+  const [searxngUrlInput, setSearxngUrlInput] = useState('');
+  const [searchLoading, setSearchLoading] = useState(true);
+  const [searchSaving, setSearchSaving] = useState(false);
+  const [searchTesting, setSearchTesting] = useState(false);
+  const [searchTestResult, setSearchTestResult] = useState<{ ok: boolean; latencyMs?: number; preview?: string; error?: string } | null>(null);
+
+  const loadSearchConfig = useCallback(async () => {
+    setSearchLoading(true);
+    try {
+      const res = await api<AISearchConfig>('/ai/search-config');
+      setSearchCfg(res);
+      setSearchOrder(Array.isArray(res.order) ? res.order : ALL_SEARCH_ENGINES);
+      setSearxngUrlInput(res.searxngUrl ?? '');
+      setTavilyKeyInput('');
+      setClearTavilyKey(false);
+    } catch {
+      // Keep defaults if endpoint not ready
+    } finally {
+      setSearchLoading(false);
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
@@ -92,7 +142,71 @@ export default function AISettings() {
     }
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void refresh();
+    void loadSearchConfig();
+  }, [refresh, loadSearchConfig]);
+
+  const toggleSearchEngine = (engine: SearchEngineKey, enabled: boolean) => {
+    setSearchOrder((prev) => {
+      if (enabled) return prev.includes(engine) ? prev : [...prev, engine];
+      return prev.filter((e) => e !== engine);
+    });
+  };
+
+  const moveSearchEngine = (engine: SearchEngineKey, delta: -1 | 1) => {
+    setSearchOrder((prev) => {
+      const idx = prev.indexOf(engine);
+      if (idx < 0) return prev;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+      return copy;
+    });
+  };
+
+  const handleSaveSearchConfig = async () => {
+    setSearchSaving(true);
+    setSearchTestResult(null);
+    try {
+      const body: Record<string, unknown> = {
+        order: searchOrder,
+        searxngUrl: searxngUrlInput.trim(),
+        clearTavilyApiKey: clearTavilyKey,
+      };
+      if (!clearTavilyKey && tavilyKeyInput.trim()) {
+        body.tavilyApiKey = tavilyKeyInput.trim();
+      }
+      const res = await api<AISearchConfig>('/ai/search-config', json('PUT', body));
+      setSearchCfg(res);
+      setSearchOrder(res.order ?? []);
+      setSearxngUrlInput(res.searxngUrl ?? '');
+      setTavilyKeyInput('');
+      setClearTavilyKey(false);
+      message.success('已保存联网搜索渠道配置');
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setSearchSaving(false);
+    }
+  };
+
+  const handleTestSearchConfig = async () => {
+    setSearchTesting(true);
+    setSearchTestResult(null);
+    try {
+      const res = await api<{ ok: boolean; latencyMs?: number; preview?: string; error?: string }>(
+        '/ai/search-config/test',
+        json('POST', { query: 'Android ADB' }),
+      );
+      setSearchTestResult(res);
+    } catch (err) {
+      setSearchTestResult({ ok: false, error: (err as Error).message });
+    } finally {
+      setSearchTesting(false);
+    }
+  };
 
   const openModal = (item?: AIConfigItem) => {
     setEditing(item ?? null);
@@ -431,6 +545,176 @@ export default function AISettings() {
             />
           </>
         )}
+      </Card>
+
+      <Card
+        loading={searchLoading && !searchCfg}
+        title={
+          <Space size={8}>
+            <GlobalOutlined />
+            <span>联网搜索渠道</span>
+          </Space>
+        }
+        extra={
+          <Space>
+            <Button
+              size="small"
+              icon={<TestIcon />}
+              loading={searchTesting}
+              onClick={() => void handleTestSearchConfig()}
+            >
+              测试搜索
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              loading={searchSaving}
+              onClick={() => void handleSaveSearchConfig()}
+            >
+              保存搜索配置
+            </Button>
+          </Space>
+        }
+      >
+        <Flex vertical gap={16}>
+          <div>
+            <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
+              渠道开关与优先级（按从上到下顺序依次尝试）
+            </Typography.Text>
+            <Flex vertical gap={8}>
+              {[...searchOrder, ...ALL_SEARCH_ENGINES.filter((e) => !searchOrder.includes(e))].map((engine) => {
+                const enabledIdx = searchOrder.indexOf(engine);
+                const enabled = enabledIdx >= 0;
+                const meta = SEARCH_ENGINE_META[engine];
+                return (
+                  <Flex
+                    key={engine}
+                    align="center"
+                    justify="space-between"
+                    gap={12}
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--ant-color-border-secondary, #f0f0f0)',
+                      opacity: enabled ? 1 : 0.65,
+                    }}
+                  >
+                    <Flex align="center" gap={10} style={{ minWidth: 0, flex: 1 }}>
+                      <Switch
+                        size="small"
+                        checked={enabled}
+                        onChange={(checked) => toggleSearchEngine(engine, checked)}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <Space size={6}>
+                          <Typography.Text strong>{meta.label}</Typography.Text>
+                          {enabled && <Tag color="blue" style={{ marginInlineEnd: 0 }}>#{enabledIdx + 1}</Tag>}
+                        </Space>
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            {meta.desc}
+                          </Typography.Text>
+                        </div>
+                      </div>
+                    </Flex>
+                    {enabled && (
+                      <Space size={4}>
+                        <Button
+                          size="small"
+                          type="text"
+                          aria-label={`上移 ${meta.label}`}
+                          icon={<ArrowUpOutlined />}
+                          disabled={enabledIdx === 0}
+                          onClick={() => moveSearchEngine(engine, -1)}
+                        />
+                        <Button
+                          size="small"
+                          type="text"
+                          aria-label={`下移 ${meta.label}`}
+                          icon={<ArrowDownOutlined />}
+                          disabled={enabledIdx === searchOrder.length - 1}
+                          onClick={() => moveSearchEngine(engine, 1)}
+                        />
+                      </Space>
+                    )}
+                  </Flex>
+                );
+              })}
+            </Flex>
+          </div>
+
+          <Flex gap={16} wrap>
+            <div style={{ flex: '1 1 260px', minWidth: 240 }}>
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                Tavily API Key
+              </Typography.Text>
+              <Input.Password
+                value={tavilyKeyInput}
+                disabled={clearTavilyKey}
+                autoComplete="new-password"
+                placeholder={
+                  searchCfg?.hasTavilyApiKey
+                    ? `已保存（${searchCfg.tavilyApiKeyHint}），留空保持不变`
+                    : searchCfg?.tavilyFromEnv
+                      ? '当前使用环境变量 TAVILY_API_KEY，输入可覆盖'
+                      : 'tvly-...'
+                }
+                onChange={(e) => setTavilyKeyInput(e.target.value)}
+              />
+              {searchCfg?.hasTavilyApiKey && (
+                <div style={{ marginTop: 6 }}>
+                  <Checkbox
+                    checked={clearTavilyKey}
+                    onChange={(e) => {
+                      setClearTavilyKey(e.target.checked);
+                      if (e.target.checked) setTavilyKeyInput('');
+                    }}
+                  >
+                    清除已保存的 Tavily API Key
+                  </Checkbox>
+                </div>
+              )}
+            </div>
+
+            <div style={{ flex: '1 1 260px', minWidth: 240 }}>
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                SearXNG 服务地址
+              </Typography.Text>
+              <Input
+                value={searxngUrlInput}
+                allowClear
+                placeholder={
+                  searchCfg?.searxngFromEnv
+                    ? `环境变量：${searchCfg.searxngEnvUrl || '已设置 SEARXNG_URL'}`
+                    : 'http://searxng:8080'
+                }
+                onChange={(e) => setSearxngUrlInput(e.target.value)}
+              />
+              <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                需在 SearXNG 中启用 JSON 输出格式（format=json）
+              </Typography.Text>
+            </div>
+          </Flex>
+
+          {searchTestResult && (
+            <Alert
+              showIcon
+              closable
+              onClose={() => setSearchTestResult(null)}
+              type={searchTestResult.ok ? 'success' : 'error'}
+              title={
+                searchTestResult.ok
+                  ? `联网搜索可用（耗时 ${formatDuration(searchTestResult.latencyMs ?? 0)}）`
+                  : '联网搜索测试失败'
+              }
+              description={
+                searchTestResult.ok
+                  ? <Typography.Paragraph ellipsis={{ rows: 3 }} style={{ marginBottom: 0, fontSize: 12 }}>{searchTestResult.preview}</Typography.Paragraph>
+                  : sanitizeSensitiveText(searchTestResult.error || '请检查渠道配置与网络连通性')
+              }
+            />
+          )}
+        </Flex>
       </Card>
 
       <Modal

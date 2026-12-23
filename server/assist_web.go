@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -22,13 +21,13 @@ func (w *assistWorkspace) web(ctx context.Context, q string) (string, error) {
 	if q == "" || len(q) > 512 || secretQuery.MatchString(q) {
 		return "", errors.New("请改用简短且不含凭据的公开关键词")
 	}
-	order := os.Getenv("AUTOHUB_SEARCH_ORDER")
-	if order == "" {
-		order = "tavily,searxng,wikipedia,native"
+	cfg := resolveAISearchConfig(ctx, w.db)
+	if len(cfg.Order) == 0 {
+		return "", errors.New("未启用任何联网搜索渠道，请在 AI 设置中开启并配置")
 	}
 	seen := map[string]bool{}
 	empty := false
-	for _, engine := range strings.Split(order, ",") {
+	for _, engine := range cfg.Order {
 		engine = strings.TrimSpace(engine)
 		if seen[engine] {
 			continue
@@ -40,14 +39,14 @@ func (w *assistWorkspace) web(ctx context.Context, q string) (string, error) {
 		endpoint, key, body := "", "", map[string]any(nil)
 		switch engine {
 		case "tavily":
-			key = os.Getenv("TAVILY_API_KEY")
+			key = cfg.TavilyAPIKey
 			if key == "" {
 				continue
 			}
 			endpoint = "https://api.tavily.com/search"
 			body = map[string]any{"query": q, "max_results": 5}
 		case "searxng":
-			base := strings.TrimRight(os.Getenv("SEARXNG_URL"), "/")
+			base := cfg.SearxngURL
 			if base == "" {
 				continue
 			}
@@ -55,6 +54,9 @@ func (w *assistWorkspace) web(ctx context.Context, q string) (string, error) {
 		case "wikipedia":
 			endpoint = "https://zh.wikipedia.org/w/api.php?action=opensearch&format=json&limit=5&search=" + url.QueryEscape(q)
 		case "native":
+			if strings.TrimSpace(w.cfg.BaseURL) == "" {
+				continue
+			}
 			endpoint = strings.TrimSuffix(aiEndpointURL(w.cfg.BaseURL), "/chat/completions") + "/responses"
 			key = w.cfg.APIKey
 			body = map[string]any{"model": w.cfg.Model, "input": q, "tools": []any{map[string]string{"type": "web_search"}}, "tool_choice": "required", "store": false}
