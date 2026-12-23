@@ -179,7 +179,7 @@ func (w *assistWorkspace) track(c *gin.Context, id, goal string, graph Workflow)
 	if id != "" {
 		parent = context.WithoutCancel(parent)
 	}
-	ctx, cancel := context.WithTimeout(parent, 20*time.Minute)
+	ctx, cancel := context.WithCancel(parent)
 	key := w.plugin + "/" + id
 	if id != "" {
 		if len(id) > 100 || w.revision < 1 || strings.ContainsAny(id, "/\\") {

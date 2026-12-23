@@ -306,7 +306,7 @@ func aiEndpointURL(baseURL string) string {
 	return trimmed + "/chat/completions"
 }
 
-var aiHTTPClient = &http.Client{Timeout: 60 * time.Second}
+var aiHTTPClient = &http.Client{}
 
 func callChatCompletion(ctx context.Context, cfg AIConfig, messages []aiChatMessage, maxTokens int, temperature float64) (string, error) {
 	payload := map[string]any{
@@ -731,9 +731,7 @@ func (s *server) testAIConfig(c *gin.Context) {
 		return
 	}
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
-	defer cancel()
-	reply, err := callChatCompletion(ctx, cfg, []aiChatMessage{
+	reply, err := callChatCompletion(c.Request.Context(), cfg, []aiChatMessage{
 		{Role: "user", Content: "Reply with OK only."},
 	}, 16, 0)
 	latency := time.Since(started).Milliseconds()
@@ -805,9 +803,7 @@ func (s *server) diagnoseRunWithAI(c *gin.Context) {
 	}
 
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
-	defer cancel()
-	reply, err := callChatCompletion(ctx, cfg, []aiChatMessage{
+	reply, err := callChatCompletion(c.Request.Context(), cfg, []aiChatMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: userContent},
 	}, 900, 0.2)
@@ -950,9 +946,7 @@ func (s *server) deviceAIStep(c *gin.Context) {
 		imgURL = "data:image/jpeg;base64," + imgURL
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
-	defer cancel()
-	reply, err := callChatCompletion(ctx, cfg, []aiChatMessage{
+	reply, err := callChatCompletion(c.Request.Context(), cfg, []aiChatMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: []map[string]any{
 			{"type": "text", "text": textPrompt.String()},

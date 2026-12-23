@@ -773,13 +773,19 @@
 
 /* Plugin multi-select next to device selector */
 .ai-chat-plugin-select {
-  flex: 1 1 130px;
-  min-width: 110px;
-  max-width: 100%;
+  flex: 0 1 auto;
+  width: fit-content;
+  min-width: 100px;
+  max-width: 260px;
 }
 .ai-chat-plugin-select.ant-select {
   height: auto;
   min-height: 28px;
+}
+.ai-chat-plugin-select .ant-select-selection-item {
+  background: transparent !important;
+  border: 0 !important;
+  padding-inline-start: 0 !important;
 }
 
 /* Inline @node mention popup */

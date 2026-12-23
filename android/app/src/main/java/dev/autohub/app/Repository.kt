@@ -463,10 +463,11 @@ class Repository(private val context: Context) {
                         runCatching {
                             updateStage.value = "正在下载更新"
                             val isServerPath = rawUrl.startsWith("/")
-                            val fullUrl = if (isServerPath) secret.getString("base").trimEnd('/') + rawUrl else rawUrl
+                            val creds = if (isServerPath) checkNotNull(credentials) { "设备未配对" } else null
+                            val fullUrl = if (creds != null) creds.getString("base").trimEnd('/') + rawUrl else rawUrl
                             val reqBuilder = Request.Builder().url(fullUrl).get()
-                            if (isServerPath) {
-                                reqBuilder.header("Authorization", "Bearer ${secret.getString("token")}")
+                            if (creds != null) {
+                                reqBuilder.header("Authorization", "Bearer ${creds.getString("token")}")
                             }
                             client.newCall(reqBuilder.build()).execute().use { resp ->
                                 check(resp.isSuccessful) { "下载更新 APK 失败（HTTP ${resp.code}）" }

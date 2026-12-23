@@ -51,14 +51,21 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 	return reg
 }
 func (p toolPolicy) budget(call aiToolCall) time.Duration {
-	if call.Tool != "run_draft_debug" {
-		return p.timeout
+	switch call.Tool {
+	case "run_draft_debug":
+		n := call.TimeoutSec
+		if n <= 0 {
+			n = 90
+		}
+		return time.Duration(max(15, min(n, 300))+15) * time.Second
+	case "device_shell":
+		if call.TimeoutSec > 0 {
+			return time.Duration(min(call.TimeoutSec, 30)+10) * time.Second
+		}
+		return 0
+	default:
+		return 0
 	}
-	n := call.TimeoutSec
-	if n <= 0 {
-		n = 90
-	}
-	return time.Duration(max(15, min(n, 300))+15) * time.Second
 }
 
 // Scope the locks to the resource, not the chat. All compound acquisitions
@@ -108,7 +115,11 @@ func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutp
 	if !ok {
 		return toolAnswer("", fmt.Errorf("未授权或不可用的工具 %s", call.Tool))
 	}
-	toolCtx, cancel := context.WithTimeout(ctx, p.budget(call))
+	toolCtx := ctx
+	var cancel context.CancelFunc = func() {}
+	if limit := p.budget(call); limit > 0 {
+		toolCtx, cancel = context.WithTimeout(ctx, limit)
+	}
 	defer cancel()
 	release, err := acquireResources(toolCtx, p.resources)
 	if err != nil {
