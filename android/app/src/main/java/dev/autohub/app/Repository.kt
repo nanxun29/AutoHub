@@ -151,6 +151,7 @@ class Repository(private val context: Context) {
     }
 
     private suspend fun refresh() {
+        runCatching { File(context.cacheDir, "autohub-update.apk").delete() }
         installed.value = store.list("plugin:").map { JSONObject(it.value) }
         plans.value = store.list("plan:").map { JSONObject(it.value) }
         taskCounts.value = store.list("count:").associate { it.key.removePrefix("count:") to it.value.toInt() }
@@ -456,13 +457,18 @@ class Repository(private val context: Context) {
             val payload = message.getJSONObject("payload")
             when (message.getString("kind")) {
                 "selfUpdate" -> {
-                    val apkUrl = payload.optString("url").trim()
-                    if (apkUrl.isNotEmpty()) {
+                    val rawUrl = payload.optString("url").trim()
+                    if (rawUrl.isNotEmpty()) {
+                        val apkFile = File(context.cacheDir, "autohub-update.apk")
                         runCatching {
                             updateStage.value = "正在下载更新"
-                            val req = Request.Builder().url(apkUrl).get().build()
-                            val apkFile = File(context.cacheDir, "autohub-update.apk")
-                            client.newCall(req).execute().use { resp ->
+                            val isServerPath = rawUrl.startsWith("/")
+                            val fullUrl = if (isServerPath) secret.getString("base").trimEnd('/') + rawUrl else rawUrl
+                            val reqBuilder = Request.Builder().url(fullUrl).get()
+                            if (isServerPath) {
+                                reqBuilder.header("Authorization", "Bearer ${secret.getString("token")}")
+                            }
+                            client.newCall(reqBuilder.build()).execute().use { resp ->
                                 check(resp.isSuccessful) { "下载更新 APK 失败（HTTP ${resp.code}）" }
                                 apkFile.outputStream().use { out ->
                                     resp.body?.byteStream()?.copyTo(out)
@@ -479,12 +485,13 @@ class Repository(private val context: Context) {
                             val tmpApk = "/data/local/tmp/autohub-update.apk"
                             val script = "cp '${apkFile.absolutePath}' '$tmpApk' && chmod 644 '$tmpApk' && rm -f '${apkFile.absolutePath}' && " +
                                 "(pm install -r -d '$tmpApk' || pm install -r '$tmpApk'); " +
-                                "rm -f '$tmpApk'; " +
+                                "rm -f '$tmpApk' '${apkFile.absolutePath}'; " +
                                 "am start-foreground-service -n ${context.packageName}/dev.autohub.app.ConnectionService || am start -n ${context.packageName}/dev.autohub.app.MainActivity"
                             updateStage.value = "正在安装 " + info.versionName + "，安装后将重新连接"
                             notice.value = updateStage.value
                             ProcessBuilder("su", "-c", "setsid sh -c \"$script\" </dev/null >/dev/null 2>&1 &").start()
                         }.onFailure {
+                            apkFile.delete()
                             notice.value = "远程升级失败：${it.message ?: it.javaClass.simpleName}"
                             updateStage.value = notice.value
                             ack.put("result", "failed").put("detail", "升级失败，请检查下载地址、安装包和 Root 权限")

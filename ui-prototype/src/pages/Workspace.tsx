@@ -78,6 +78,8 @@ import NotificationSettings from './NotificationSettings';
 import ScheduleSettings from './ScheduleSettings';
 import ActivityCenter from './console/ActivityCenter';
 import VersionLibrary from './VersionLibrary';
+import { RobotOutlined } from '@ant-design/icons';
+import AIAssistModal from './AIAssistModal';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 import { compactRunEvents, filterRunEvents, nextFollowScrollState, summarizeRunLogs } from './runLogs';
 import { ACTION_ICONS, BrandLogo, IconActionButton, NAV_ICONS, StatusTag } from './console/icons';
@@ -1083,6 +1085,8 @@ function Manager({
     setActiveOnly(params.has('active'));
   }, [pathname, search]);
 
+  const [globalAiOpen, setGlobalAiOpen] = useState(false);
+  const [globalAiNotice, setGlobalAiNotice] = useState('');
   const editingWorkflow = pathname === '/plugin-editor';
   const workflowId = new URLSearchParams(search).get('id') ?? '';
   const page = findRouteMeta(pathname);
@@ -2148,13 +2152,15 @@ function Manager({
     </Modal>
   );
 
+  const pluginOptions = data.plugins.map((p) => ({ id: p.id, name: p.draft?.name || p.id }));
+
   if (editingWorkflow) {
     return (
       <>
         {signIn}
         {commandDialog}
         <GlossaryModal open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
-        <WorkflowEditor workflows={data.workflowIds} key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />
+        <WorkflowEditor workflows={data.workflowIds} plugins={pluginOptions} key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />
       </>
     );
   }
@@ -2201,6 +2207,17 @@ function Manager({
             );
           }}
           actionsRender={() => [
+            <IconActionButton
+              key="ai"
+              type="text"
+              label="AI 助手"
+              tooltip="AI 流程助手"
+              icon={<Badge dot={Boolean(globalAiNotice)} size="small"><RobotOutlined /></Badge>}
+              onClick={() => {
+                setGlobalAiOpen(true);
+                setGlobalAiNotice('');
+              }}
+            />,
             <IconActionButton
               key="commands"
               type="text"
@@ -3259,6 +3276,20 @@ function Manager({
             </Modal>
           </PageContainer>
         </ProLayout>
+        <AIAssistModal
+          open={globalAiOpen}
+          docked={false}
+          onBackground={setGlobalAiNotice}
+          pluginId=""
+          plugins={pluginOptions}
+          saved={false}
+          revision={0}
+          onResources={() => {}}
+          graph={{ manifest: { id: '', name: '', version: '0.1.0', description: '', tasks: [] }, nodes: [] }}
+          devices={data.devices}
+          onClose={() => setGlobalAiOpen(false)}
+          onApply={() => {}}
+        />
       </div>
     </>
   );

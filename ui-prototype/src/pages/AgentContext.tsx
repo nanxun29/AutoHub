@@ -58,11 +58,11 @@ export default function AgentContext({plugin, configId, rows, usage, nextModel, 
     if (memory) { setContent(response.summary); setSuggested(true); }
     else setPreview({...response,plugin,prefix:prefix.map(({id,role,content})=>({id,role,content}))});
   });
-  return <Modal open title="上下文与项目记忆" onCancel={close} footer={null} width={640} centered styles={{body:{maxHeight:'72dvh',overflowY:'auto',overflowWrap:'anywhere'}}}>
+  return <Modal open title="上下文与项目记忆" onCancel={close} footer={null} width={640} centered styles={{body:{overflowWrap:'anywhere'}}}>
     {error && <Alert type="error" title={error} />}
     <Tabs defaultActiveKey={initialTab} items={[
       {key:'context',label:'上下文用量',children:(
-        <Flex vertical gap={16}>
+        <Flex vertical gap={14}>
           {nextWindow && <Typography.Text type="secondary">
             {busy ? '下轮' : '当前'}模型 · {nextModel} · {nextWindow.toLocaleString()} tokens
           </Typography.Text>}
@@ -77,9 +77,7 @@ export default function AgentContext({plugin, configId, rows, usage, nextModel, 
             {Object.entries(usage.Breakdown ?? {}).map(([key,n]) =>
               <Flex key={key} justify="space-between"><span>{key}</span><span>约 {n.toLocaleString()} tokens</span></Flex>)}
             {!!usage.TrimmedMessages && <Typography.Text type="secondary">已裁剪 {usage.TrimmedMessages} 条，约节省 {(usage.SavedTokens??0).toLocaleString()} tokens</Typography.Text>}
-            {!!usage.ReportedInput && <Typography.Text type="secondary">累计输入 {usage.ReportedInput.toLocaleString()} tokens</Typography.Text>}
             {!!retries && <Typography.Text type="secondary">重试 {retries} 次</Typography.Text>}
-            <Typography.Text type="secondary">分类用量为估算值。达到预算的 75% 时裁剪，85% 时尝试压缩。</Typography.Text>
           </> : <Typography.Text type="secondary">首次模型请求后显示用量。</Typography.Text>}
         </Flex>
       )},

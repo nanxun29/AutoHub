@@ -9,7 +9,8 @@
   --workflow-node-vision: #693da8;
 }
 
-.workflow-editor[data-docked="true"] { right: 500px; }
+.workflow-editor[data-docked="true"][data-dock-side="right"] { right: var(--ai-dock-width, 500px); }
+.workflow-editor[data-docked="true"][data-dock-side="left"] { left: var(--ai-dock-width, 500px); }
 .workflow-editor[data-docked="true"] .workflow-header {
   flex-wrap: wrap;
   height: auto;

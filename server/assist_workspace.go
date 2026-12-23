@@ -29,6 +29,7 @@ type assistWorkspace struct {
 	cooldown map[string]time.Time
 	db       *gorm.DB
 	plugin   string
+	plugins  []string
 	global   bool
 	revision int64
 	png      []byte
@@ -188,11 +189,19 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 			}
 		}
 	case "search_project":
-		raw, _ := json.Marshal(graph)
-		add("当前草稿", string(raw))
+		if len(graph.Nodes) > 0 || graph.Manifest.ID != "" {
+			raw, _ := json.Marshal(graph)
+			add("当前草稿", string(raw))
+		}
 		if w.global {
 			var drafts []WorkflowDraft
 			err = db.Where("plugin_id <> ? AND strpos(lower(graph::text),lower(?))>0", w.plugin, q).Order("plugin_id").Limit(15).Find(&drafts).Error
+			for _, d := range drafts {
+				add(d.PluginID, string(d.Graph))
+			}
+		} else if len(w.plugins) > 0 {
+			var drafts []WorkflowDraft
+			err = db.Where("plugin_id IN ? AND plugin_id <> ? AND strpos(lower(graph::text),lower(?))>0", w.plugins, w.plugin, q).Order("plugin_id").Limit(15).Find(&drafts).Error
 			for _, d := range drafts {
 				add(d.PluginID, string(d.Graph))
 			}
@@ -200,7 +209,13 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 	case "search_templates":
 		var imgs []WorkflowImage
 		if !w.global {
-			db = db.Where("plugin_id=?", w.plugin)
+			if len(w.plugins) > 0 {
+				db = db.Where("plugin_id IN ?", w.plugins)
+			} else if w.plugin != "" && w.plugin != "_unsaved" && w.plugin != "_global" {
+				db = db.Where("plugin_id=?", w.plugin)
+			} else {
+				return none, toolAnswer("", nil)
+			}
 		}
 		err = db.Select("plugin_id,name,width,height").Where("strpos(lower(name),lower(?))>0", q).Order("plugin_id,name").Limit(60).Find(&imgs).Error
 		for _, im := range imgs {
@@ -213,7 +228,13 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 		}
 		stmt := db.Table("run_events e").Joins("JOIN runs r ON r.id=e.run_id AND e.current_item>0").Select("r.items->(e.current_item-1)->>'pluginId' AS plugin,e.message,e.status,e.run_id,e.created_at").Where("strpos(lower(e.message || ' ' || e.status),lower(?))>0", q)
 		if !w.global {
-			stmt = stmt.Where("r.items->(e.current_item-1)->>'pluginId' = ?", w.plugin)
+			if len(w.plugins) > 0 {
+				stmt = stmt.Where("r.items->(e.current_item-1)->>'pluginId' IN ?", w.plugins)
+			} else if w.plugin != "" && w.plugin != "_unsaved" && w.plugin != "_global" {
+				stmt = stmt.Where("r.items->(e.current_item-1)->>'pluginId' = ?", w.plugin)
+			} else {
+				return none, toolAnswer("", nil)
+			}
 		}
 		err = stmt.Order("e.created_at DESC").Limit(25).Scan(&rows).Error
 		for _, row := range rows {

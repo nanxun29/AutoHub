@@ -129,6 +129,19 @@ internal fun executeRemoteAction(payloadJson: String): String {
                 packageName = obj.optString("package"),
             )
         }
+        "shell" -> {
+            val command = obj.optString("command").trim()
+            check(command.isNotEmpty() && command.length <= 2000) { "Shell 命令不能为空且不超过 2000 字符" }
+            val timeoutSec = obj.optInt("timeoutSec", 10).coerceIn(1, 30).toLong()
+            val process = ProcessBuilder("/system/bin/sh", "-c", command).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            if (!process.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                error("Shell 命令执行超时（${timeoutSec}s）")
+            }
+            val trimmed = if (output.length > 16384) output.take(16384) + "\n...(输出已截断)" else output
+            return JSONObject().put("exitCode", process.exitValue()).put("output", trimmed).toString()
+        }
         else -> error("不支持的远程操作类型：$action")
     }
     return ""

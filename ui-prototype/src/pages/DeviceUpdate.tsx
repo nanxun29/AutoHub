@@ -1,4 +1,6 @@
-import { Alert, Button, Card, Flex, Form, Input, Typography } from 'antd';
+import { UploadOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Flex, Form, Input, Segmented, Typography, Upload } from 'antd';
+import type { UploadFile } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { api, json, online, type Device } from '../api';
 
@@ -14,10 +16,13 @@ type Update = { version: string; state: keyof typeof states; detail?: string };
 
 export default function DeviceUpdate({ device }: { device: Device }) {
   const path = '/devices/' + encodeURIComponent(device.id) + '/self-update';
+  const [mode, setMode] = useState<'upload' | 'url'>('upload');
   const [result, setResult] = useState<Update>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, refresh] = useState(0);
+  const [fileList, setFileList] = useState<UploadFile[]>([]);
+
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
@@ -33,27 +38,73 @@ export default function DeviceUpdate({ device }: { device: Device }) {
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [path, revision]);
-  async function submit({url}: {url:string}) {
+
+  const upgrading = !online(device) || !result || result.state === 'queued' || result.state === 'accepted';
+
+  async function submitUrl({ url }: { url: string }) {
     setBusy(true);
     try {
-      await api(path, json('POST', {url}));
+      await api(path, json('POST', { url }));
       setResult(undefined);
       refresh(value => value + 1);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
+
+  async function submitUpload() {
+    const raw = fileList[0]?.originFileObj;
+    if (!raw) {
+      setError('请先选择 .apk 安装包');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const form = new FormData();
+      form.append('file', raw);
+      await api(path + '/upload', { method: 'POST', body: form });
+      setFileList([]);
+      setResult(undefined);
+      refresh(value => value + 1);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
   return <Card size="small" title="升级 Android 客户端" extra={<Button size="small" onClick={() => refresh(value => value + 1)}>刷新状态</Button>}>
     <Flex vertical gap={12}>
       <Typography.Text>最近上报版本　{result?.version || '设备未上报'}</Typography.Text>
       {error && <Alert type="error" title={error} />}
       {result && result.state !== 'idle' && <Alert showIcon type={result.state === 'failed' ? 'error' : result.state === 'unconfirmed' ? 'warning' : 'info'}
         title={states[result.state]} description={result.detail || undefined} />}
-      <Form layout="vertical" onFinish={submit}>
-        <Form.Item name="url" label="APK 下载直链" rules={[{required:true, pattern:/^https?:\/\//i, message:'请输入 HTTP 或 HTTPS 下载地址'}]}>
-          <Input placeholder="https://example.com/autohub.apk" />
-        </Form.Item>
-        <Button htmlType="submit" loading={busy} disabled={!online(device) || !result || result.state==='queued' || result.state==='accepted'}>使用 Root 静默升级</Button>
-      </Form>
+      <Segmented block value={mode} onChange={(v) => setMode(v as 'upload' | 'url')}
+        options={[{ value: 'upload', label: '上传安装包' }, { value: 'url', label: '下载直链' }]} />
+      {mode === 'upload' ? (
+        <Flex vertical gap={10}>
+          <Upload
+            accept=".apk"
+            maxCount={1}
+            fileList={fileList}
+            beforeUpload={(file) => {
+              setFileList([{ uid: file.uid, name: file.name, status: 'done', originFileObj: file }]);
+              setError('');
+              return false;
+            }}
+            onRemove={() => { setFileList([]); }}
+          >
+            <Button icon={<UploadOutlined />} disabled={busy || upgrading}>选择 .apk 安装包</Button>
+          </Upload>
+          <Button type="primary" loading={busy} disabled={upgrading || fileList.length === 0} onClick={() => void submitUpload()}>
+            上传并使用 Root 静默升级
+          </Button>
+        </Flex>
+      ) : (
+        <Form layout="vertical" onFinish={submitUrl}>
+          <Form.Item name="url" label="APK 下载直链" rules={[{ required: true, pattern: /^https?:\/\//i, message: '请输入 HTTP 或 HTTPS 下载地址' }]}>
+            <Input placeholder="https://example.com/autohub.apk" />
+          </Form.Item>
+          <Button htmlType="submit" loading={busy} disabled={upgrading}>使用 Root 静默升级</Button>
+        </Form>
+      )}
     </Flex>
   </Card>;
 }

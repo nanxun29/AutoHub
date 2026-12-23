@@ -34,6 +34,8 @@ type remoteActionPayload struct {
 	JS         string     `json:"js,omitempty"`
 	Keyword    string     `json:"keyword,omitempty"`
 	Index      int        `json:"index,omitempty"`
+	Command    string     `json:"command,omitempty"`
+	TimeoutSec int        `json:"timeoutSec,omitempty"`
 }
 
 type remoteActionResult struct {
@@ -166,6 +168,15 @@ func validateRemoteAction(a *remoteActionPayload) error {
 		if len(a.Selector) > 1000 || len(a.Text) > 2000 || len(a.JS) > 8192 {
 			return badRequest("WebView 操作参数过长")
 		}
+	case "shell":
+		a.Command = strings.TrimSpace(a.Command)
+		if a.Command == "" || len(a.Command) > 2000 {
+			return badRequest("Shell 命令不能为空且不超过 2000 字符")
+		}
+		if a.TimeoutSec <= 0 {
+			a.TimeoutSec = 10
+		}
+		a.TimeoutSec = clampInt(a.TimeoutSec, 1, 30)
 	default:
 		return badRequest(fmt.Sprintf("不支持的远程操作类型：%s", a.Action))
 	}
@@ -204,7 +215,11 @@ func (s *remoteActionStore) dispatch(ctx context.Context, device string, action 
 	}()
 
 	env := remoteActionEnvelope{ID: req.id, Action: action}
-	timer := time.NewTimer(remoteActionTimeout)
+	timeout := remoteActionTimeout
+	if action.Action == "shell" && action.TimeoutSec > 0 {
+		timeout = time.Duration(action.TimeoutSec+5) * time.Second
+	}
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
 	sendCh := peer.send

@@ -1,4 +1,7 @@
 import {
+  BlockOutlined,
+  BorderLeftOutlined,
+  BorderRightOutlined,
   CaretRightFilled, HistoryOutlined, EllipsisOutlined, SearchOutlined, PushpinOutlined, PushpinFilled,
   AppstoreOutlined,
   ArrowDownOutlined, ArrowUpOutlined,
@@ -9,7 +12,9 @@ import {
   CloseCircleOutlined,
   CloseOutlined,
   CompassOutlined,
+  CompressOutlined,
   CopyOutlined,
+  DatabaseOutlined,
   DeleteOutlined,
   DownOutlined,
   EditOutlined,
@@ -17,7 +22,6 @@ import {
   FileTextOutlined,
   LoadingOutlined,
   MobileOutlined,
-  PictureOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
   RightOutlined,
@@ -46,7 +50,7 @@ import {
   theme,
   Progress, type MenuProps,
 } from 'antd';
-import type { ChangeEvent, ClipboardEvent, CSSProperties, KeyboardEvent, ReactNode, TouchEvent, WheelEvent } from 'react';
+import type { ClipboardEvent, CSSProperties, KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, TouchEvent, WheelEvent } from 'react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import AgentContext, { type Usage } from './AgentContext';
 import { applies, persistSummary, restoreSummary, type StoredSummary, type Compact } from './chatSummary';
@@ -69,8 +73,8 @@ type SlashActionDef = {
 };
 
 const SLASH_ACTIONS: SlashActionDef[] = [
-  {key:'context',label:'上下文与项目记忆',desc:'查看用量和管理当前插件的记忆',icon:<CompassOutlined />},
-  {key:'compact',label:'压缩对话',desc:'保留最近消息和重要约束',icon:<CompassOutlined />},
+  {key:'context',label:'上下文与项目记忆',desc:'查看用量和管理当前插件的记忆',icon:<DatabaseOutlined />},
+  {key:'compact',label:'压缩对话',desc:'保留最近消息和重要约束',icon:<CompressOutlined />},
   {
     key: 'explore',
     label: '边探索真机边建节点',
@@ -416,7 +420,6 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
           ? <CloseCircleOutlined style={{ color: token.colorError }} />
           : <CheckCircleOutlined style={{ color: token.colorSuccess }} />}
         <span>{running ? running.label + '…' : steps.length === 1 ? steps[0].label : `${steps.length} 次工具调用`}</span>
-        {failed > 0 && <span style={{ color: token.colorError }}>{failed} 失败</span>}
         {stopped && <span>已停止</span>}
         <span className="ai-tool-time">{elapsed(total)}</span>
       </button>
@@ -622,10 +625,63 @@ async function originalPng(file: File) {
   });
 }
 
+type PanelDisplayMode = 'right' | 'left' | 'float';
+const PANEL_MODE_KEY = 'autohub:ai-panel-mode';
+const PANEL_WIDTH_KEY = 'autohub:ai-panel-width';
+const FLOAT_RECT_KEY = 'autohub:ai-float-rect';
+const ALLOW_SHELL_KEY = 'autohub:ai-allow-shell';
+
+function loadPanelMode(): PanelDisplayMode {
+  try {
+    const v = window.localStorage.getItem(PANEL_MODE_KEY);
+    if (v === 'left' || v === 'right' || v === 'float') return v;
+  } catch { /* ignore */ }
+  return 'right';
+}
+
+function loadPanelWidth(): number {
+  try {
+    const n = Number(window.localStorage.getItem(PANEL_WIDTH_KEY));
+    if (Number.isFinite(n) && n >= 340 && n <= 1200) return n;
+  } catch { /* ignore */ }
+  return 500;
+}
+
+function loadFloatRect(): { x: number; y: number; width: number; height: number } {
+  try {
+    const raw = window.localStorage.getItem(FLOAT_RECT_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (Number.isFinite(p?.x) && Number.isFinite(p?.y) && Number.isFinite(p?.width) && Number.isFinite(p?.height)) {
+        return {
+          x: Math.max(12, Math.min(p.x, Math.max(12, window.innerWidth - 360))),
+          y: Math.max(12, Math.min(p.y, Math.max(12, window.innerHeight - 240))),
+          width: Math.max(360, Math.min(p.width, Math.max(360, window.innerWidth - 24))),
+          height: Math.max(380, Math.min(p.height, Math.max(380, window.innerHeight - 24))),
+        };
+      }
+    }
+  } catch { /* ignore */ }
+  const w = Math.min(520, Math.max(360, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 48));
+  const h = Math.min(680, Math.max(420, (typeof window !== 'undefined' ? window.innerHeight : 800) - 80));
+  const x = Math.max(16, (typeof window !== 'undefined' ? window.innerWidth : 1280) - w - 24);
+  const y = Math.max(16, Math.round(((typeof window !== 'undefined' ? window.innerHeight : 800) - h) / 2));
+  return { x, y, width: w, height: h };
+}
+
+function loadAllowShell(): boolean {
+  try {
+    return window.localStorage.getItem(ALLOW_SHELL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export default function AIAssistModal({
   revision, onResources,
   open, docked, onDock, onBackground,
   pluginId,
+  plugins = [],
   saved = true,
   graph,
   selectedRefs=[],selectedNodeId,
@@ -633,12 +689,14 @@ export default function AIAssistModal({
   locked = false,
   onClose,
   onApply,
+  onDisplayLayoutChange,
 }: {
   open: boolean;
   docked: boolean;
   onDock?: () => void;
   onBackground: (notice:string)=>void;
   pluginId: string;
+  plugins?: Array<{ id: string; name: string }>;
   saved?: boolean;
   revision: number;
   onResources: (revision: number, images: { name: string; width: number; height: number }[]) => void;
@@ -649,13 +707,29 @@ export default function AIAssistModal({
   locked?: boolean;
   onClose: () => void;
   onApply: (workflow: WorkflowPayload, options?: { recordUndo?: boolean }) => void;
+  onDisplayLayoutChange?: (layout: { mode: PanelDisplayMode; width: number }) => void;
 }) {
   const { message } = App.useApp();
   const { token } = theme.useToken();
+  const [displayMode, setDisplayMode] = useState<PanelDisplayMode>(() => loadPanelMode());
+  const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
+  const [floatRect, setFloatRect] = useState(() => loadFloatRect());
+  useEffect(() => {
+    onDisplayLayoutChange?.({ mode: displayMode, width: panelWidth });
+  }, [displayMode, panelWidth, onDisplayLayoutChange]);
+  const updateDisplayMode = (mode: PanelDisplayMode) => {
+    setDisplayMode(mode);
+    try { window.localStorage.setItem(PANEL_MODE_KEY, mode); } catch { /* ignore */ }
+  };
   const [configs, setConfigs] = useState<AIConfigItem[]>([]);
   const [configId, setConfigId] = useState<string | undefined>(undefined);
   const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
   const [allowControl, setAllowControl] = useState(true);
+  const [allowShell, setAllowShell] = useState<boolean>(() => loadAllowShell());
+  const [selectedPlugins, setSelectedPlugins] = useState<string[]>(() => (saved && pluginId.trim() ? [pluginId.trim()] : []));
+  useEffect(() => {
+    setSelectedPlugins(saved && pluginId.trim() ? [pluginId.trim()] : []);
+  }, [pluginId, saved]);
   const [editTargets,setEditTargets]=useState<typeof selectedRefs>([]);
   const graphNow=useRef(graph);
   graphNow.current=graph;
@@ -675,9 +749,11 @@ export default function AIAssistModal({
   const [selectedAction, setSelectedAction] = useState<SlashActionKey | undefined>(undefined);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages(pluginId, saved));
-  const [references,setReferences]=useState<typeof selectedRefs>([]);
   const [input, setInput] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const attachmentVersion = useRef(0);
   const [readingImage,setReadingImage] = useState(false);
   const inputHistory = useRef<{draft:string; items:string[]; index:number} | null>(null);
@@ -834,7 +910,6 @@ export default function AIAssistModal({
   const programmaticScrollRef = useRef<boolean>(false);
   const touchStartYRef = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sessionKeyRef = useRef<string>(storageKey(pluginId, saved));
   const prevSavedRef = useRef<boolean>(saved);
   const serverHydratedKeyRef = useRef<string>('');
@@ -884,13 +959,74 @@ export default function AIAssistModal({
     return match ? match[1].toLowerCase() : null;
   }, [input]);
 
-  const [queueExpanded, setQueueExpanded] = useState(true);
+  const [queueExpanded, setQueueExpanded] = useState(false);
   const slashMenuOpen = open && !generating && commandsOpen;
   const commandList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setCommandsOpen(false);
-    setQueueExpanded(true);
+    setMentionOpen(false);
+    setQueueExpanded(false);
   }, [open, pluginId, selectedTask]);
+
+  const allGraphNodes = useMemo(() => {
+    const list: Array<{ id: string; label: string; scope: string | null }> = [];
+    const seen = new Set<string>();
+    const add = (n: { id: string; label: string; scope: string | null }) => {
+      const key = `${n.scope ?? ''}:${n.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(n);
+    };
+    for (const ref of selectedRefs) add(ref);
+    for (const n of graph.nodes ?? []) {
+      if (n?.id) add({ id: n.id, label: String(n.label || n.id), scope: null });
+    }
+    for (const sf of graph.subflows ?? []) {
+      for (const n of sf?.nodes ?? []) {
+        if (n?.id) add({ id: n.id, label: String(n.label || n.id), scope: sf.id });
+      }
+    }
+    return list;
+  }, [graph.nodes, graph.subflows, selectedRefs]);
+
+  const mentionMatch = useMemo(() => /(?:^|\s)@([^\s@]*)$/.exec(input), [input]);
+  const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+  const filteredMentions = useMemo(() => {
+    if (mentionQuery === null) return [];
+    if (!mentionQuery) return allGraphNodes.slice(0, 12);
+    return allGraphNodes
+      .filter((n) => n.label.toLowerCase().includes(mentionQuery) || n.id.toLowerCase().includes(mentionQuery))
+      .slice(0, 12);
+  }, [allGraphNodes, mentionQuery]);
+  const mentionMenuOpen = open && !generating && mentionOpen && filteredMentions.length > 0;
+
+  useEffect(() => {
+    setMentionActiveIdx(0);
+  }, [mentionQuery, mentionMenuOpen]);
+
+  const insertMention = (node: { id: string; label: string; scope: string | null }) => {
+    setInput((prev) => prev.replace(/(^|\s)@([^\s@]*)$/, `$1@${node.label} `));
+    setMentionOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const resolveMentionedNodes = (text: string) => {
+    if (!allGraphNodes.length || !text.includes('@')) return [];
+    const matched: typeof allGraphNodes = [];
+    const seen = new Set<string>();
+    for (const node of allGraphNodes) {
+      const tokenLabel = '@' + node.label;
+      const tokenId = '@' + node.id;
+      if (text.includes(tokenLabel) || text.includes(tokenId)) {
+        const key = `${node.scope ?? ''}:${node.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          matched.push(node);
+        }
+      }
+    }
+    return matched;
+  };
 
   const filteredActions = useMemo(() => {
     if (!slashQuery) return SLASH_ACTIONS;
@@ -1067,17 +1203,33 @@ export default function AIAssistModal({
     }
   }, [open, messages, loading, streamingStage, tasks.length > 0, !!snapshot, !!error]);
 
+  useEffect(() => {
+    const el = listRef.current;
+    if (!open || !el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
+      setShowScrollBottom(false);
+    }
+  }, [open, messages, loading, streamingStage, tasks.length, panelWidth, displayMode]);
+
   const disengageAutoScroll = () => {
     const el = listRef.current;
-    if (el && el.scrollHeight > el.clientHeight + 16) {
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceToBottom > 24) {
       autoScrollRef.current = false;
       setShowScrollBottom(true);
+    } else {
+      autoScrollRef.current = true;
+      setShowScrollBottom(false);
     }
   };
 
   const handleMessagesWheel = (e: WheelEvent<HTMLDivElement>) => {
     if (e.deltaY < 0) {
-      disengageAutoScroll();
+      const el = listRef.current;
+      if (el && el.scrollHeight > el.clientHeight + 24 && el.scrollTop > 0) {
+        autoScrollRef.current = false;
+      }
     }
   };
 
@@ -1089,7 +1241,6 @@ export default function AIAssistModal({
     const startY = touchStartYRef.current;
     const curY = e.touches[0]?.clientY;
     if (startY !== null && curY !== undefined && curY - startY > 4) {
-      // Finger moving downward means scrolling content upward.
       disengageAutoScroll();
     }
   };
@@ -1106,14 +1257,14 @@ export default function AIAssistModal({
     }
 
     const distanceToBottom = el.scrollHeight - curTop - el.clientHeight;
-    if (curTop < prevTop - 2) {
-      // User scrolled upward by any method (wheel, touch, scrollbar drag, keyboard).
-      autoScrollRef.current = false;
-      setShowScrollBottom(true);
-    } else if (curTop > prevTop && distanceToBottom <= 16) {
-      // Only re-engage auto-scroll when the user explicitly scrolls back down to the bottom.
+    if (distanceToBottom <= 24) {
       autoScrollRef.current = true;
       setShowScrollBottom(false);
+    } else if (curTop < prevTop - 2) {
+      autoScrollRef.current = false;
+      setShowScrollBottom(true);
+    } else if (!autoScrollRef.current) {
+      setShowScrollBottom(true);
     }
   };
 
@@ -1265,7 +1416,7 @@ export default function AIAssistModal({
           ? `${m.content}\n[已提供修改方案：${m.proposal.summary}]`
           : m.content,
       }));
-      const effectivePluginId = saved && pluginId.trim() ? pluginId.trim() : '_unsaved';
+      const effectivePluginId = saved && pluginId.trim() ? pluginId.trim() : '_global';
       const response = await fetch(resumeID ? `/api/v1${taskURL}${encodeURIComponent(resumeID)}/resume` : `/api/v1/plugins/${encodeURIComponent(effectivePluginId)}/ai-assist`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -1275,6 +1426,7 @@ export default function AIAssistModal({
         },
         body: JSON.stringify({
           taskId, revision, globalSearch,
+          pluginIds: selectedPlugins,
           originalPNG: freshPNG, attachmentID: lastUser?.attachmentId, confirmed: Boolean(resumeID),
           configId: configId ?? '',
           messages: historyPayload,
@@ -1286,6 +1438,7 @@ export default function AIAssistModal({
           stream: true,
           deviceId: deviceId ?? '',
           allowDeviceControl: Boolean(deviceId && allowControl && !effectiveReadOnly),
+          allowShell: Boolean(deviceId && allowShell && !effectiveReadOnly),
           action: action ?? '',
         }),
         signal: controller.signal,
@@ -1537,14 +1690,6 @@ export default function AIAssistModal({
     }
   };
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (file) {
-      void handleAttachFile(file);
-    }
-  };
-
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -1561,16 +1706,27 @@ export default function AIAssistModal({
   };
 
   const resume = !generating && snapshot && ['interrupted','paused','failed','waiting_user'].includes(snapshot.Status) && !attachedImage && !selectedAction;
-  const [confirmResume, setConfirmResume] = useState(false);
-  useEffect(() => setConfirmResume(false), [selectedTask, generating, open]);
   const resumeDisabled = locked || snapshot?.Revision !== revision || (snapshot?.DeviceID || '') !== (deviceId || '');
+  const handleResume = () => {
+    if (resumeDisabled || generating) return;
+    const m: ChatMessage = {
+      id: makeMessageId(),
+      role: 'user',
+      content: input.trim() || '继续',
+      createdAt: Date.now(),
+    };
+    setMessages((prev) => [...prev, m]);
+    setInput('');
+    setMentionOpen(false);
+    void sendHistory([m], undefined, undefined, activeTask.current);
+  };
   const handleSend = async () => {
     if (generating) {
       if (canAppend) await controlTask('input');
       return;
     }
     if (resume && !/^\/(compact|context)(?:\s|$)/.test(input.trim())) {
-      if (!resumeDisabled) setConfirmResume(true);
+      handleResume();
       return;
     }
     if (readingImage) return;
@@ -1586,23 +1742,24 @@ export default function AIAssistModal({
     const effectiveText = extracted.action
       ? (extracted.rest || `/${extracted.action}`)
       : (rawText || '请结合这张截图帮我分析当前页面并给出流程建议。');
+    const mentioned = resolveMentionedNodes(effectiveText);
 
     const userMsg: ChatMessage = {
       id: makeMessageId(),
       role: 'user',
-      content: references.length?effectiveText+'\n\n引用节点（流程、编号、名称）：'+JSON.stringify(references):effectiveText,
+      content: mentioned.length ? effectiveText + '\n\n引用节点（流程、编号、名称）：' + JSON.stringify(mentioned) : effectiveText,
       action: effectiveAction,
       imageBase64: imgToSend,
       createdAt: Date.now(),
     };
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
-    setReferences([]);
     setInput('');
     inputHistory.current = null;
     setAttachedImage(undefined);
     setSelectedAction(undefined);
     setCommandsOpen(false);
+    setMentionOpen(false);
     await sendHistory(nextMessages, effectiveAction, imgToSend);
   };
 
@@ -1796,6 +1953,29 @@ export default function AIAssistModal({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionMenuOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionActiveIdx((prev) => (prev + 1) % filteredMentions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionActiveIdx((prev) => (prev - 1 + filteredMentions.length) % filteredMentions.length);
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        insertMention(filteredMentions[mentionActiveIdx] ?? filteredMentions[0]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionOpen(false);
+        return;
+      }
+    }
     if (slashMenuOpen && filteredActions.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1820,7 +2000,7 @@ export default function AIAssistModal({
       }
     }
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.nativeEvent.isComposing &&
-        !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !slashMenuOpen) {
+        !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !slashMenuOpen && !mentionMenuOpen) {
       const field = e.currentTarget;
       const up = e.key === 'ArrowUp';
       if (field.selectionStart !== field.selectionEnd) return;
@@ -1859,6 +2039,7 @@ export default function AIAssistModal({
   const usageWindow = generating ? progress?.Window : nextWindow ?? progress?.Window;
   const usagePercent = progress?.Window && usageWindow ? Math.min(100, Math.round(100 * progress.Tokens / usageWindow)) : undefined;
   const responsiveDrawer = useResponsiveAIDrawer();
+  const effectiveMode: PanelDisplayMode = responsiveDrawer.fullscreen ? 'right' : displayMode;
   const themeVars = {
     '--ai-chat-user-bg': token.colorPrimary,
     '--ai-chat-user-text': token.colorTextLightSolid,
@@ -1870,67 +2051,153 @@ export default function AIAssistModal({
     '--ai-kb-inset': `${responsiveDrawer.keyboardInset}px`,
   } as CSSProperties;
 
+  const startDrawerResize = (edge: 'left' | 'right') => (e: ReactMouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = panelWidth;
+    let latest = startW;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    const onMove = (ev: MouseEvent) => {
+      const delta = edge === 'left' ? startX - ev.clientX : ev.clientX - startX;
+      const maxW = Math.max(360, Math.min(960, Math.round(window.innerWidth * 0.78)));
+      latest = Math.max(340, Math.min(maxW, startW + delta));
+      setPanelWidth(latest);
+    };
+    const onUp = () => {
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(latest)); } catch { /* ignore */ }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startFloatDrag = (e: ReactMouseEvent) => {
+    if ((e.target as HTMLElement).closest('button, input, .ant-select, .ant-popover')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = { ...floatRect };
+    let latest = orig;
+    document.body.style.userSelect = 'none';
+    const onMove = (ev: MouseEvent) => {
+      const nx = Math.max(8, Math.min(window.innerWidth - orig.width - 8, orig.x + ev.clientX - startX));
+      const ny = Math.max(8, Math.min(window.innerHeight - 64, orig.y + ev.clientY - startY));
+      latest = { ...orig, x: nx, y: ny };
+      setFloatRect(latest);
+    };
+    const onUp = () => {
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try { window.localStorage.setItem(FLOAT_RECT_KEY, JSON.stringify(latest)); } catch { /* ignore */ }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startFloatResize = (e: ReactMouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = { ...floatRect };
+    let latest = orig;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'nwse-resize';
+    const onMove = (ev: MouseEvent) => {
+      const maxW = Math.max(360, window.innerWidth - orig.x - 8);
+      const maxH = Math.max(380, window.innerHeight - orig.y - 8);
+      latest = {
+        ...orig,
+        width: Math.max(360, Math.min(maxW, orig.width + ev.clientX - startX)),
+        height: Math.max(380, Math.min(maxH, orig.height + ev.clientY - startY)),
+      };
+      setFloatRect(latest);
+    };
+    const onUp = () => {
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try { window.localStorage.setItem(FLOAT_RECT_KEY, JSON.stringify(latest)); } catch { /* ignore */ }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   // The plan supplies one-based completed indices, but no active index.
   const currentIndex = tasks.findIndex((_, i) => !completed.includes(i + 1));
   const showQueue = tasks.length > 0;
   const failure = error;
 
-  return (
-    <Drawer
-      open={open}
-      placement="right"
-      size={docked ? 500 : responsiveDrawer.width}
-      rootClassName={responsiveDrawer.fullscreen ? 'workflow-assistant ai-drawer-fullscreen' : 'workflow-assistant'}
-      mask={responsiveDrawer.fullscreen}
-      keyboard={!slashMenuOpen}
-      onClose={onClose}
-      title={
-        <Space size={6}>
-          <RobotOutlined />
-          <span>AI 流程助手</span>
-        </Space>
-      }
-      extra={
-        <Space size={6}>
-          <Space size={2}>
-          {saved && (taskRows.length > 0 || selectedTask) && <Popover trigger="click" title="任务历史"
-            open={historyOpen} onOpenChange={setHistoryOpen} content={<Select size="small" showSearch optionFilterProp="label"
-              aria-label="任务历史" placeholder={`任务历史（${taskRows.length}）`} style={{width:220,maxWidth:'100%'}}
-              popupMatchSelectWidth={false} styles={{popup:{root:{width:'min(420px, 85vw)'}}}}
-              disabled={loading} value={selectedTask || undefined} allowClear options={historyOptions}
-              onChange={id => {forgetTask(); setTasks([]); setHistoryOpen(false); setSelectedTask(id ?? '');}} />} >
-            <Button size="small" type="text" aria-label="任务历史列表" title="任务历史" icon={<HistoryOutlined />} />
-          </Popover>}
-          <Popover open={searchOpen} onOpenChange={setSearchOpen} trigger="click" title="查找当前对话" content={<Flex vertical gap={6} style={{width:'min(320px,80vw)',maxHeight:'50vh',overflowY:'auto'}}>
-            <Input.Search allowClear value={historySearch} placeholder="消息、工具记录、修改摘要" onChange={e=>{setHistorySearch(e.target.value);setHitLimit(20)}}/>
-            {historySearch.trim()&&<span>共 {historyHits.length} 条</span>}
-            {historyHits.slice(0,hitLimit).map(hit=><Button key={hit.id} type="text" style={{height:'auto',whiteSpace:'normal',textAlign:'left',overflowWrap:'anywhere'}} onClick={()=>{
-              setSearchOpen(false);autoScrollRef.current=false;
-              setVisibleCount(n=>Math.max(n,messages.length-hit.index));
-              requestAnimationFrame(()=>{
-                const row=Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-chat-id]')??[]).find(el=>el.dataset.chatId===hit.id);
-                row?.scrollIntoView({block:'center'});row?.animate?.([{background:'rgba(22,119,255,.22)'},{background:'transparent'}],1200);
-              });
-            }}>{hit.role==='user'?'我':'助手'} · {hit.text}</Button>)}
-            {historyHits.length>hitLimit&&<Button onClick={()=>setHitLimit(n=>n+20)}>更多结果</Button>}
-          </Flex>}><Button size="small" icon={<SearchOutlined />} type="text" aria-label="搜索对话" title="搜索对话" /></Popover>
-          </Space>
-          {onDock && <Tooltip title={docked ? '切换为浮层' : '停靠到画布右侧'}>
-            <Button size="small" type="text" aria-label="停靠助手" aria-pressed={docked}
-              icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
-          </Tooltip>}
+  const displayModeMenu: MenuProps = {
+    selectedKeys: [effectiveMode],
+    items: [
+      { key: 'right', icon: <BorderRightOutlined />, label: '右侧抽屉', onClick: () => updateDisplayMode('right') },
+      { key: 'left', icon: <BorderLeftOutlined />, label: '左侧抽屉', onClick: () => updateDisplayMode('left') },
+      { key: 'float', icon: <BlockOutlined />, label: '悬浮窗口', onClick: () => updateDisplayMode('float') },
+    ],
+  };
 
-          {messages.length > 0 && (
-            <Popconfirm title="清空当前插件的对话记录？" okText="清空" cancelText="取消" onConfirm={handleClear}>
-              <Tooltip title="清空对话">
-                <Button size="small" type="text" icon={<DeleteOutlined />} disabled={loading} />
-              </Tooltip>
-            </Popconfirm>
-          )}
-        </Space>
-      }
-      styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}
-    >
+  const panelExtra = (
+    <Space size={4}>
+      <Space size={2}>
+        {saved && (taskRows.length > 0 || selectedTask) && <Popover trigger="click" title="任务历史"
+          open={historyOpen} onOpenChange={setHistoryOpen} content={<Select size="small" showSearch optionFilterProp="label"
+            aria-label="任务历史" placeholder={`任务历史（${taskRows.length}）`} style={{width:220,maxWidth:'100%'}}
+            popupMatchSelectWidth={false} styles={{popup:{root:{width:'min(420px, 85vw)'}}}}
+            disabled={loading} value={selectedTask || undefined} allowClear options={historyOptions}
+            onChange={id => {forgetTask(); setTasks([]); setHistoryOpen(false); setSelectedTask(id ?? '');}} />} >
+          <Button size="small" type="text" aria-label="任务历史列表" title="任务历史" icon={<HistoryOutlined />} />
+        </Popover>}
+        <Popover open={searchOpen} onOpenChange={setSearchOpen} trigger="click" title="查找当前对话" content={<Flex vertical gap={6} style={{width:'min(320px,80vw)',maxHeight:'50vh',overflowY:'auto'}}>
+          <Input.Search allowClear value={historySearch} placeholder="消息、工具记录、修改摘要" onChange={e=>{setHistorySearch(e.target.value);setHitLimit(20)}}/>
+          {historySearch.trim()&&<span>共 {historyHits.length} 条</span>}
+          {historyHits.slice(0,hitLimit).map(hit=><Button key={hit.id} type="text" style={{height:'auto',whiteSpace:'normal',textAlign:'left',overflowWrap:'anywhere'}} onClick={()=>{
+            setSearchOpen(false);autoScrollRef.current=false;
+            setVisibleCount(n=>Math.max(n,messages.length-hit.index));
+            requestAnimationFrame(()=>{
+              const row=Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-chat-id]')??[]).find(el=>el.dataset.chatId===hit.id);
+              row?.scrollIntoView({block:'center'});row?.animate?.([{background:'rgba(22,119,255,.22)'},{background:'transparent'}],1200);
+            });
+          }}>{hit.role==='user'?'我':'助手'} · {hit.text}</Button>)}
+          {historyHits.length>hitLimit&&<Button onClick={()=>setHitLimit(n=>n+20)}>更多结果</Button>}
+        </Flex>}><Button size="small" icon={<SearchOutlined />} type="text" aria-label="搜索对话" title="搜索对话" /></Popover>
+      </Space>
+      {!responsiveDrawer.fullscreen && (
+        <Dropdown trigger={['click']} menu={displayModeMenu}>
+          <Tooltip title="切换显示方式（左/右抽屉、悬浮窗）">
+            <Button
+              size="small"
+              type="text"
+              aria-label="切换显示方式"
+              icon={effectiveMode === 'left' ? <BorderLeftOutlined /> : effectiveMode === 'float' ? <BlockOutlined /> : <BorderRightOutlined />}
+            />
+          </Tooltip>
+        </Dropdown>
+      )}
+      {onDock && effectiveMode !== 'float' && <Tooltip title={docked ? '切换为浮层' : '停靠到画布旁'}>
+        <Button size="small" type="text" aria-label="停靠助手" aria-pressed={docked}
+          icon={docked ? <PushpinFilled /> : <PushpinOutlined />} onClick={onDock}/>
+      </Tooltip>}
+      {messages.length > 0 && (
+        <Popconfirm title="清空当前对话记录？" okText="清空" cancelText="取消" onConfirm={handleClear}>
+          <Tooltip title="清空对话">
+            <Button size="small" type="text" icon={<DeleteOutlined />} disabled={loading} />
+          </Tooltip>
+        </Popconfirm>
+      )}
+      {effectiveMode === 'float' && (
+        <Button size="small" type="text" aria-label="关闭助手" icon={<CloseOutlined />} onClick={onClose} />
+      )}
+    </Space>
+  );
+
+  const panelBody = (
       <div className="ai-chat-container" style={themeVars}>
         <div className="ai-task-strip" style={{ maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
           {syncError && <Alert type="warning" title={syncError} action={<Popconfirm title="用服务器记录替换当前对话？请先复制未同步的内容。" onConfirm={()=>{
@@ -1966,7 +2233,7 @@ export default function AIAssistModal({
                     disabled={!!input.trim() || !!selectedAction || loading}
                     onClick={() => {
                       setInput(prompt.text);
-                      fileInputRef.current?.closest('.ai-chat-composer')?.querySelector('textarea')?.focus();
+                      textareaRef.current?.focus();
                     }}
                   >
                     {prompt.label}
@@ -2242,27 +2509,18 @@ export default function AIAssistModal({
         {showScrollBottom && (
           <Button
             className="ai-scroll-bottom-btn"
-            aria-label="回到底部" title="回到底部"
-            size={showQueue ? 'middle' : 'small'}
-            shape={showQueue ? 'circle' : 'round'}
+            aria-label="回到底部"
+            title="回到底部"
+            size="middle"
+            shape="circle"
             icon={<ArrowDownOutlined />}
             onClick={() => scrollToBottom(true)}
-          >
-            {!showQueue && (loading ? '新内容 · 回到底部' : '回到底部')}
-          </Button>
+          />
         )}
         </div>
 
         <div className="ai-chat-composer">
           {editTargets.length>0&&<Typography.Text type="secondary" title={editTargets.map(n=>n.label).join('、')}>编辑范围锁定 · {editTargets.length} 个节点 · {editTargets.slice(0,2).map(n=>n.label).join('、')}</Typography.Text>}
-          {(references.length>0||selectedRefs.length>0)&&<Flex gap={4} wrap align="center" style={{maxHeight:88,overflow:'auto'}}>
-            {selectedRefs.length>0&&<Button type="link" size="small" disabled={loading} onClick={()=>{
-              const combined=new Map([...references,...selectedRefs].map(n=>[JSON.stringify([n.scope,n.id]),n]));
-              if(combined.size>24){message.warning('一次最多引用 24 个节点');return}
-              setReferences([...combined.values()]);
-            }}>引用选中节点 ({selectedRefs.length})</Button>}
-            {references.map(n=><Tag key={JSON.stringify([n.scope,n.id])} closable onClose={e=>{e.preventDefault();setReferences(prev=>prev.filter(x=>x!==n))}} title={(n.scope||'主流程')+' · '+n.id}>{n.label}</Tag>)}
-          </Flex>}
           {(activeActionMeta || attachedImage || readingImage) && (
             <Flex align="center" gap={8} wrap>
               {activeActionMeta && (
@@ -2293,13 +2551,6 @@ export default function AIAssistModal({
             </Flex>
           )}
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            style={{ display: 'none' }}
-            onChange={handleFileChange}
-          />
           <div className="ai-input-box">
           <div className="ai-chat-device-bar">
             <Select prefix={<MobileOutlined />}
@@ -2308,23 +2559,63 @@ export default function AIAssistModal({
               aria-label="助手设备"
               placeholder={onlineDevices.length > 0 ? '选择设备' : '暂无在线设备'}
               disabled={onlineDevices.length === 0 || loading}
-              variant="filled" style={{ maxWidth: '100%', width: 160 }}
+              variant="filled" style={{ maxWidth: '100%', width: 148 }}
               value={deviceId}
               onChange={id=>{setLostDevice(false);setDeviceId(id);}}
               options={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
             />
+            {plugins.length > 0 && (
+              <Select
+                mode="multiple"
+                allowClear
+                maxTagCount="responsive"
+                size="small"
+                variant="filled"
+                aria-label="操作插件"
+                placeholder="选择插件"
+                disabled={loading}
+                className="ai-chat-plugin-select"
+                popupMatchSelectWidth={false}
+                styles={{ popup: { root: { minWidth: 200, maxWidth: '85vw' } } }}
+                value={selectedPlugins}
+                onChange={setSelectedPlugins}
+                options={plugins.map((p) => ({ value: p.id, label: p.name || p.id }))}
+              />
+            )}
           {lostDevice && <Typography.Text type="warning" role="status">设备已离线，请重新选择</Typography.Text>}
           {globalSearch && <Typography.Text type="secondary">搜索所有插件</Typography.Text>}
         </div>
+          {mentionMenuOpen && (
+            <div className="ai-mention-menu" role="listbox" aria-label="引用节点">
+              {filteredMentions.map((node, idx) => (
+                <button
+                  key={`${node.scope ?? ''}:${node.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === mentionActiveIdx}
+                  className={`ai-mention-item ${idx === mentionActiveIdx ? 'ai-mention-item-active' : ''}`}
+                  onMouseEnter={() => setMentionActiveIdx(idx)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertMention(node)}
+                >
+                  <span className="ai-mention-label">@{node.label}</span>
+                  <span className="ai-mention-scope">{node.scope || '主流程'}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <Input.TextArea variant="borderless"
+            ref={(inst) => { textareaRef.current = inst?.resizableTextArea?.textArea ?? null; }}
             autoSize={{minRows:2,maxRows:5}}
-            aria-label="助手消息" placeholder={canAppend ? '给当前任务追加指令' : '输入问题、粘贴截图或输入 / 选择指令'}
+            aria-label="助手消息" placeholder={canAppend ? '给当前任务追加指令' : allGraphNodes.length > 0 ? '输入问题、@ 引用节点或 / 选择指令' : '输入问题、粘贴截图或输入 / 选择指令'}
             value={input}
             disabled={generating && !canAppend}
             onChange={(e) => {
+              const nextVal = e.target.value;
               inputHistory.current = null;
-              setInput(e.target.value);
-              setCommandsOpen(!generating && /^\/[a-z]*$/i.test(e.target.value));
+              setInput(nextVal);
+              setCommandsOpen(!generating && /^\/[a-z]*$/i.test(nextVal));
+              setMentionOpen(!generating && allGraphNodes.length > 0 && /(?:^|\s)@[^\s@]*$/.test(nextVal));
             }}
             onPaste={generating ? undefined : handlePaste}
             onKeyDown={handleKeyDown}
@@ -2335,7 +2626,7 @@ export default function AIAssistModal({
                 open={slashMenuOpen && filteredActions.length > 0}
                 onOpenChange={shown=>{
                   setCommandsOpen(shown);
-                  if (shown) fileInputRef.current?.closest('.ai-chat-composer')?.querySelector('textarea')?.focus();
+                  if (shown) textareaRef.current?.focus();
                 }}
                 styles={{container:{padding:5}}}
                 content={
@@ -2364,16 +2655,6 @@ export default function AIAssistModal({
                   aria-expanded={slashMenuOpen && filteredActions.length > 0}
                   title={`快捷指令（/） · 画布 ${graph.nodes?.length ?? 0} 节点${selectedNodeLabel ? " · 选中 "+selectedNodeLabel : ""}`} />
               </Popover>
-              <Tooltip title="上传或直接 Ctrl+V 粘贴截图">
-                <Button
-                  size="small"
-                  icon={<PictureOutlined />}
-                  type={attachedImage ? 'primary' : 'text'}
-                  disabled={generating}
-                  aria-label="上传截图"
-                  onClick={() => fileInputRef.current?.click()}
-                />
-              </Tooltip>
           <Popover trigger="click" placement="topLeft" title="操作权限与搜索范围" content={
             <Flex vertical gap={12} style={{width:'min(290px, 74vw)'}}>
               <Flex align="center" justify="space-between">
@@ -2392,6 +2673,14 @@ export default function AIAssistModal({
                   disabled={!deviceId || effectiveReadOnly || loading} onChange={setAllowControl}/>
               </Flex>
               <Flex justify="space-between" align="center">
+                <span>允许执行 Shell</span>
+                <Switch size="small" aria-label="允许执行 Shell" checked={Boolean(deviceId && allowShell && !effectiveReadOnly)}
+                  disabled={!deviceId || effectiveReadOnly || loading} onChange={(checked) => {
+                    setAllowShell(checked);
+                    try { window.localStorage.setItem(ALLOW_SHELL_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
+                  }}/>
+              </Flex>
+              <Flex justify="space-between" align="center">
                 <span>自动应用修改</span>
                 <Switch size="small" aria-label="自动应用修改" checked={!effectiveReadOnly && liveSync}
                   disabled={effectiveReadOnly || loading} onChange={setLiveSync}/>
@@ -2400,8 +2689,6 @@ export default function AIAssistModal({
                 <span>搜索所有插件</span>
                 <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={generating} onChange={setGlobalSearch}/>
               </Flex>
-              <Typography.Text type="secondary">{effectiveReadOnly ? '仅分析和只读采集，不修改画布或操控设备。' :
-                liveSync ? '修改会自动写入草稿，可撤销本轮改动。' : '修改需要手动应用到画布。'}</Typography.Text>
             </Flex>
           }>
             <Button type="text" size="small" aria-label="助手权限与范围" icon={effectiveReadOnly?<EyeOutlined/>:<EditOutlined/>}>
@@ -2441,16 +2728,15 @@ export default function AIAssistModal({
                 )}
               </Dropdown>
             ) : resume ? (
-              <Popconfirm title="已核对设备、当前画布和结果未知的操作？"
-                description="将使用当前画布和输入框中的补充说明继续，不会自动重放操作。"
-                open={confirmResume} onOpenChange={setConfirmResume} disabled={resumeDisabled}
-                onConfirm={()=>{
-                  const m:ChatMessage = {id:makeMessageId(),role:'user',content:input.trim() || '已核对当前状态，请从未完成步骤继续。',createdAt:Date.now()};
-                  setMessages(prev=>[...prev,m]); setInput('');
-                  void sendHistory([m],undefined,undefined,activeTask.current);
-                }}>
-                <Button type="primary" shape="circle" disabled={resumeDisabled} aria-label="继续任务" title="继续任务" icon={<CaretRightFilled />} />
-              </Popconfirm>
+              <Button
+                type="primary"
+                shape="circle"
+                disabled={resumeDisabled}
+                aria-label="继续任务"
+                title="继续任务"
+                icon={<CaretRightFilled />}
+                onClick={handleResume}
+              />
             ) : (
               <Button
                 type="primary"
@@ -2465,6 +2751,67 @@ export default function AIAssistModal({
           </div>
         </div>
       </div>
+  );
+
+  if (effectiveMode === 'float') {
+    if (!open) return null;
+    return (
+      <div
+        className="workflow-assistant ai-float-window"
+        style={{
+          ...themeVars,
+          left: floatRect.x,
+          top: floatRect.y,
+          width: floatRect.width,
+          height: floatRect.height,
+        }}
+      >
+        <div className="ai-float-header" onMouseDown={startFloatDrag}>
+          <Space size={6}>
+            <RobotOutlined />
+            <span>AI 流程助手</span>
+          </Space>
+          {panelExtra}
+        </div>
+        <div className="ai-float-body">{panelBody}</div>
+        <div
+          className="ai-float-resize"
+          role="separator"
+          aria-label="拖拽调整窗口大小"
+          onMouseDown={startFloatResize}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <Drawer
+      open={open}
+      placement={effectiveMode}
+      size={responsiveDrawer.fullscreen ? responsiveDrawer.width : panelWidth}
+      rootClassName={responsiveDrawer.fullscreen ? 'workflow-assistant ai-drawer-fullscreen' : 'workflow-assistant'}
+      mask={responsiveDrawer.fullscreen}
+      keyboard={!slashMenuOpen && !mentionMenuOpen}
+      onClose={onClose}
+      title={
+        <Space size={6}>
+          <RobotOutlined />
+          <span>AI 流程助手</span>
+        </Space>
+      }
+      extra={panelExtra}
+      styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' } }}
+    >
+      {!responsiveDrawer.fullscreen && (
+        <div
+          className={effectiveMode === 'right' ? 'ai-drawer-resize ai-drawer-resize-left' : 'ai-drawer-resize ai-drawer-resize-right'}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖拽调整助手面板宽度"
+          onMouseDown={startDrawerResize(effectiveMode === 'right' ? 'left' : 'right')}
+        />
+      )}
+      {panelBody}
     </Drawer>
   );
 }

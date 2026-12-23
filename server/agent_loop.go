@@ -109,6 +109,9 @@ func runWorkflowAssistAgent(
 		} else {
 			deviceNote.WriteString("（已允许远程操控，操控后建议调用 capture_widgets 观察新界面；修改完流程后可调用 run_draft_debug 在真机上试跑验证）。")
 		}
+		if !readOnlyMode && deviceCtx.AllowShell && deviceCtx.SupportsControl {
+			deviceNote.WriteString("同时已开启真机 Shell 权限，可调用 device_shell 在真机上执行调试命令。")
+		}
 	}
 
 	selectedNodeNote := "无"

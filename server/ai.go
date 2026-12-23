@@ -1116,6 +1116,7 @@ type aiToolCall struct {
 	Selector    string                 `json:"selector,omitempty"`
 	JS          string                 `json:"js,omitempty"`
 	Index       int                    `json:"index,omitempty"`
+	Command     string                 `json:"command,omitempty"`
 }
 
 func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool, hasTestRecognition bool) []aiToolDefinition {
@@ -1438,6 +1439,23 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 				},
 			)
 		}
+		if !readOnlyMode && deviceCtx.AllowShell && deviceCtx.SupportsControl {
+			tools = append(tools, aiToolDefinition{
+				Type: "function",
+				Function: aiToolFunctionSchema{
+					Name:        "device_shell",
+					Description: "在已连接的 Android 真机上执行一条 Shell 命令（如 dumpsys、pm、ls、ps、logcat -d 等），返回退出码和 stdout/stderr 输出。",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"command":    map[string]any{"type": "string", "description": "要执行的 Shell 命令（不超过 2000 字符）"},
+							"timeoutSec": map[string]any{"type": "integer", "description": "超时时间（秒），默认 10，最大 30"},
+						},
+						"required": []string{"command"},
+					},
+				},
+			})
+		}
 		if hasTestRecognition {
 			tools = append(tools, aiToolDefinition{
 				Type: "function",
@@ -1554,6 +1572,7 @@ type aiAssistDeviceContext struct {
 	DeviceID        string
 	DeviceName      string
 	AllowControl    bool
+	AllowShell      bool
 	SupportsControl bool
 	ExecuteTool     func(ctx context.Context, call aiToolCall) aiToolOutput
 }
@@ -1694,6 +1713,15 @@ func describeToolCall(call aiToolCall) string {
 		default:
 			return "执行真机操作"
 		}
+	case "device_shell":
+		cmd := strings.TrimSpace(call.Command)
+		if len(cmd) > 48 {
+			cmd = cmd[:48] + "…"
+		}
+		if cmd != "" {
+			return "执行真机 Shell：" + cmd
+		}
+		return "执行真机 Shell"
 	case "upsert_node":
 		if call.Node != nil {
 			name := strings.TrimSpace(call.Node.Label)
@@ -2185,7 +2213,7 @@ func formatOcrSnapshotForLLM(data *ocrSnapshotData) (summary string, text string
 	return summary, text
 }
 
-func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, onScreenshot func([]byte)) func(ctx context.Context, call aiToolCall) aiToolOutput {
+func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allowShell bool, onScreenshot func([]byte)) func(ctx context.Context, call aiToolCall) aiToolOutput {
 	return func(ctx context.Context, call aiToolCall) aiToolOutput {
 		switch call.Tool {
 		case "capture_widgets":
@@ -2319,6 +2347,49 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, onSc
 				OK:         true,
 				Summary:    "执行成功",
 				TextForLLM: fmt.Sprintf("真机操作已成功执行（%s）。如需确认页面变化，可继续调用 capture_widgets 或 capture_ocr 查看最新画面。", describeToolCall(call)),
+			}
+
+		case "device_shell":
+			if !allowShell {
+				msg := "用户未开启「允许执行 Shell」，无法在真机执行 Shell 命令。"
+				return aiToolOutput{OK: false, Summary: "未授权执行 Shell", TextForLLM: msg}
+			}
+			payload := remoteActionPayload{
+				Action:     "shell",
+				Command:    call.Command,
+				TimeoutSec: call.TimeoutSec,
+			}
+			data, err := s.executeRemoteActionWithData(ctx, deviceID, payload)
+			if err != nil {
+				return aiToolOutput{Unknown: true, OK: false, Summary: err.Error(), TextForLLM: "真机 Shell 执行失败：" + err.Error()}
+			}
+			var res struct {
+				ExitCode int    `json:"exitCode"`
+				Output   string `json:"output"`
+			}
+			if json.Unmarshal([]byte(data), &res) == nil {
+				summary := fmt.Sprintf("退出码 %d", res.ExitCode)
+				out := strings.TrimSpace(res.Output)
+				if out != "" {
+					first := out
+					if idx := strings.IndexByte(first, '\n'); idx >= 0 {
+						first = first[:idx]
+					}
+					if len(first) > 120 {
+						first = first[:120] + "…"
+					}
+					summary = fmt.Sprintf("退出码 %d · %s", res.ExitCode, first)
+				}
+				return aiToolOutput{
+					OK:         res.ExitCode == 0,
+					Summary:    summary,
+					TextForLLM: fmt.Sprintf("Shell 命令（%s）执行完成，退出码：%d\n输出：\n%s", strings.TrimSpace(call.Command), res.ExitCode, res.Output),
+				}
+			}
+			return aiToolOutput{
+				OK:         true,
+				Summary:    "执行完成",
+				TextForLLM: "Shell 输出：\n" + data,
 			}
 
 		default:
@@ -3282,11 +3353,12 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	noStore(c)
 	c.Request.Body = httpMax(c, 28<<20)
 	pluginID := strings.TrimSpace(c.Param("id"))
-	isUnsaved := pluginID == "" || pluginID == "_unsaved"
+	isUnsaved := pluginID == "" || pluginID == "_unsaved" || pluginID == "_global"
 	var input struct {
 		Confirmed          bool                  `json:"confirmed"`
 		AttachmentID       string                `json:"attachmentID"`
 		GlobalSearch       bool                  `json:"globalSearch"`
+		PluginIDs          []string              `json:"pluginIds"`
 		Revision           int64                 `json:"revision"`
 		OriginalPNG        string                `json:"originalPNG"`
 		TaskID             string                `json:"taskId"`
@@ -3298,6 +3370,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		Stream             bool                  `json:"stream"`
 		DeviceID           string                `json:"deviceId"`
 		AllowDeviceControl bool                  `json:"allowDeviceControl"`
+		AllowShell         bool                  `json:"allowShell"`
 		Action             string                `json:"action"`
 		EditTargets        []editTarget          `json:"editTargets"`
 		SelectedNodeID     string                `json:"selectedNodeId"`
@@ -3389,7 +3462,33 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 			history = append([]aiAssistHistoryItem{{Role: "user", Content: "项目记忆（已确认，仅作参考，以当前要求为准）" + memory}}, history...)
 		}
 	}
-	ws := &assistWorkspace{db: s.db, plugin: pluginID, global: input.GlobalSearch, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
+	selectedPlugins := make([]string, 0, len(input.PluginIDs))
+	seenPlugins := map[string]bool{}
+	for _, raw := range input.PluginIDs {
+		id := strings.TrimSpace(raw)
+		if id != "" && !seenPlugins[id] {
+			seenPlugins[id] = true
+			selectedPlugins = append(selectedPlugins, id)
+		}
+	}
+	if len(selectedPlugins) > 0 && (isUnsaved || len(selectedPlugins) > 1 || selectedPlugins[0] != pluginID) {
+		var drafts []WorkflowDraft
+		if err := s.db.WithContext(c.Request.Context()).Where("plugin_id IN ?", selectedPlugins).Order("plugin_id").Find(&drafts).Error; err == nil && len(drafts) > 0 {
+			var sb strings.Builder
+			sb.WriteString("用户本轮选定可操作的插件范围（可用 search_project / search_templates / search_runs 检索）：")
+			for _, d := range drafts {
+				var wf Workflow
+				_ = json.Unmarshal(d.Graph, &wf)
+				name := strings.TrimSpace(wf.Manifest.Name)
+				if name == "" {
+					name = d.PluginID
+				}
+				fmt.Fprintf(&sb, "\n- %s（id=%s，%d 个节点）", name, d.PluginID, len(wf.Nodes))
+			}
+			history = append([]aiAssistHistoryItem{{Role: "user", Content: sb.String()}}, history...)
+		}
+	}
+	ws := &assistWorkspace{db: s.db, plugin: pluginID, plugins: selectedPlugins, global: input.GlobalSearch, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
 	if isUnsaved {
 		ws.revision = 0
 	} else if ws.revision == 0 && input.TaskID == "" {
@@ -3446,6 +3545,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	}
 
 	allowControl := input.AllowDeviceControl && !input.ReadOnly
+	allowShell := input.AllowShell && !input.ReadOnly
 	var deviceCtx *aiAssistDeviceContext
 	var runDraftDebug func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput
 	var cropTemplateImage func(ctx context.Context, name string, x, y, width, height int, overwrite bool) (WorkflowImage, aiToolOutput)
@@ -3457,8 +3557,9 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 				DeviceID:        dev.ID,
 				DeviceName:      dev.Name,
 				AllowControl:    allowControl,
+				AllowShell:      allowShell,
 				SupportsControl: s.remoteActions.supports(dev.ID),
-				ExecuteTool:     s.makeDeviceToolExecutor(dev.ID, allowControl, setLastShot),
+				ExecuteTool:     s.makeDeviceToolExecutor(dev.ID, allowControl, allowShell, setLastShot),
 			}
 			testRecognition = s.makeRecognitionTester(dev.ID, setLastShot)
 			if !input.ReadOnly && !isUnsaved {

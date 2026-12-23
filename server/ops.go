@@ -470,6 +470,9 @@ func (s *server) updateStatus(c *gin.Context) {
 		if (state == "queued" || state == "accepted") && time.Since(cmd.CreatedAt) > 5*time.Minute {
 			state = "unconfirmed"
 		}
+		if state == "failed" || state == "reconnected" || state == "unconfirmed" {
+			cleanupDeviceSelfUpdates(d.ID)
+		}
 	}
 	c.JSON(200, gin.H{"version": d.ClientVersion, "state": state, "detail": cmd.ResultMessage, "commandId": cmd.ID})
 }

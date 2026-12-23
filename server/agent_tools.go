@@ -35,6 +35,9 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 		case "crop_template_image":
 			p.resources = []string{"plugin/" + plugin, "device/" + device}
 			p.timeout = 30 * time.Second
+		case "device_shell":
+			p.resources = []string{"device/" + device}
+			p.timeout = 35 * time.Second
 		case "capture_widgets", "capture_ocr", "capture_webview_dom", "device_action", "webview_action", "list_apps", "test_recognition", "run_draft_debug":
 			p.resources = []string{"device/" + device}
 			p.timeout = 30 * time.Second
@@ -289,8 +292,8 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 			}
 		}
 	} else if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
-		if readOnlyMode && (call.Tool == "device_action" || call.Tool == "webview_action") {
-			msg := fmt.Sprintf("当前处于 /%s 只读模式，禁止操控真机，请仅使用只读采集或输出文字。", action)
+		if readOnlyMode && (call.Tool == "device_action" || call.Tool == "webview_action" || call.Tool == "device_shell") {
+			msg := fmt.Sprintf("当前处于 /%s 只读模式，禁止操控真机或执行 Shell，请仅使用只读采集或输出文字。", action)
 			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
 		} else {
 			toolOut = deviceCtx.ExecuteTool(toolCtx, call)

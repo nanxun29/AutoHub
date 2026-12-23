@@ -1014,7 +1014,7 @@ function clampWidth(width: number) {
   return Math.max(280, Math.min(540, width));
 }
 
-export default function WorkflowEditor({ workflows=[], id, devices, tasks: installedTasks = [] }: { workflows?:string[]; id: string; devices: Device[]; tasks?: Task[] }) {
+export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, tasks: installedTasks = [] }: { workflows?:string[]; plugins?: Array<{ id: string; name: string }>; id: string; devices: Device[]; tasks?: Task[] }) {
   const [appDevice, setAppDevice] = useState<string>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const nodeDrag = useRef<Partial<Step> | undefined>(undefined);
@@ -1078,8 +1078,9 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
   const [pinned,setPinned] = useState(()=>{
     try { return localStorage.getItem('autohub.workflow.assistantPinned') === 'yes'; } catch { return false; }
   });
+  const [aiLayout, setAiLayout] = useState<{ mode: 'right' | 'left' | 'float'; width: number }>({ mode: 'right', width: 500 });
   const wide = !!Grid.useBreakpoint().xl;
-  const docked = wide && pinned && aiAssistOpen;
+  const docked = wide && pinned && aiAssistOpen && aiLayout.mode !== 'float';
   useEffect(()=>{setAssistantNotice('');},[id]);
   useEffect(()=>{if (aiAssistOpen) setAssistantNotice('');},[aiAssistOpen]);
   const [selectedEdge, setSelectedEdge] = useState<string>();
@@ -2452,9 +2453,10 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
   const guideX = moving && fixed.some(b => Math.abs(b.x-moving.x)<2);
   const guideY = moving && fixed.some(b => Math.abs(b.y-moving.y)<2);
   const showTools = mode === 'canvas' && !focus;
-  return <Flex vertical className="workflow-editor" data-docked={docked}
+  return <Flex vertical className="workflow-editor" data-docked={docked} data-dock-side={aiLayout.mode}
     data-theme={token.colorBgBase === '#000' ? 'dark' : 'light'}
     style={{
+      '--ai-dock-width': `${aiLayout.width}px`,
       '--workflow-tool-width': `${toolWidth}px`, '--workflow-width': `${panelWidth}px`, '--workflow-text': token.colorText,
       '--workflow-base': token.colorBgLayout,
       '--workflow-border': token.colorBorder, '--workflow-surface': token.colorBgContainer,
@@ -3012,12 +3014,14 @@ export default function WorkflowEditor({ workflows=[], id, devices, tasks: insta
     <AIAssistModal
       open={aiAssistOpen}
       docked={docked}
+      onDisplayLayoutChange={setAiLayout}
       onDock={wide ? () => {
         setPinned(!pinned);
         try { localStorage.setItem('autohub.workflow.assistantPinned', pinned?'no':'yes'); } catch {}
       } : undefined}
       onBackground={setAssistantNotice}
       pluginId={manifest.id}
+      plugins={plugins}
       saved={draft.revision > 0}
       revision={draft.revision}
       onResources={(revision, images) => setDraft(current =>
