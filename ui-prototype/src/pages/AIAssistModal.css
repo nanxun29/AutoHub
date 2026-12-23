@@ -260,26 +260,86 @@
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
+.has-queue .ai-scroll-bottom-btn {
+  left: auto;
+  right: 14px;
+  transform: none;
+}
 .ai-plan-bar {
-  flex: none;
-  margin: 0 12px 6px;
-  padding: 6px 10px;
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: fit-content;
+  min-width: 210px;
+  max-width: calc(100% - 32px);
   max-height: 132px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  overflow-wrap: anywhere;
-  font-size: 12.5px;
-  border: 1px solid var(--ai-chat-border);
-  border-radius: 10px;
-  background: var(--ai-chat-card-bg);
-  box-shadow: 0 2px 8px rgba(0,0,0,.06);
+  padding: 7px 12px;
+  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--ai-chat-border) 88%, rgba(0, 0, 0, 0.08));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ai-chat-card-bg) 93%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  cursor: pointer;
+  user-select: none;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
-.ai-chat-bubble-assistant .ai-chat-error { color: #ff4d4f; border-color: color-mix(in srgb, #ff4d4f 35%, var(--ai-chat-border)); background: color-mix(in srgb, #ff4d4f 5%, var(--ai-chat-card-bg)); }
-.ai-plan-bar ol { margin: 0; padding: 0; list-style: none; }
-.ai-plan-bar li { display: flex; align-items: flex-start; gap: 6px; line-height: 20px; padding: 1px 0; }
-.ai-plan-bar li > .anticon { margin-top: 4px; font-size: 12px; flex: none; }
-.ai-plan-bar li > span:last-child { min-width: 0; }
+.ai-plan-bar:hover {
+  border-color: color-mix(in srgb, var(--ai-chat-muted) 35%, var(--ai-chat-border));
+}
+.ai-plan-bar.is-collapsed {
+  min-width: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+.ai-plan-bar ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ai-plan-bar li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 19px;
+  min-width: 0;
+}
+.ai-plan-bar li > .anticon { font-size: 12px; flex: none; }
+.ai-plan-bar li > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ai-plan-bar li[aria-current] { font-weight: 500; }
+.ai-plan-bar .ai-plan-done { color: var(--ai-chat-muted); }
+.ai-plan-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 19px;
+  min-width: 0;
+}
+.ai-plan-summary > .anticon { font-size: 12px; flex: none; }
+.ai-plan-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ai-plan-count {
+  flex: none;
+  color: var(--ai-chat-muted);
+  font-size: 11.5px;
+}
 .ai-slash-menu { display: grid; gap: 2px; }
 .ai-slash-item {
   width: 100%;
@@ -646,34 +706,66 @@
 .ai-task-strip details[open] { padding-inline-start: 8px; border-inline-start: 2px solid var(--ai-chat-border); }
 .ai-task-strip > div > details + button { margin-top: 4px; }
 
-/* Assistant turn: flat, document-like flow. Only user messages keep a bubble. */
-.ai-chat-bubble-assistant .ai-chat-segments { gap: 8px; }
+/* Assistant turn: clean document-like prose + distinct recessed tool blocks */
+.ai-chat-messages { gap: 18px; }
+.ai-chat-bubble-assistant .ai-chat-segments { gap: 14px; }
 .ai-chat-bubble-assistant .ai-progress,
 .ai-chat-bubble-assistant .ai-reply {
-  padding: 0; border: 0; background: transparent; color: inherit; font-size: 13.5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13.5px;
+  line-height: 1.65;
 }
-.ai-chat-bubble-assistant .ai-progress { color: var(--ai-chat-muted); }
-.ai-chat-bubble-assistant .ai-chat-error { color: #ff4d4f; }
+.ai-chat-bubble-assistant .ai-progress {
+  color: color-mix(in srgb, var(--ai-chat-muted) 65%, currentColor);
+}
+.ai-chat-bubble-assistant .ai-reply {
+  color: inherit;
+}
+.ai-chat-bubble-assistant .ai-chat-error {
+  color: #ff4d4f;
+  font-size: 13px;
+}
 .ai-chat-bubble-assistant .ai-chat-proposal,
-.ai-chat-bubble-assistant .ai-chat-question { margin-top: 8px; }
+.ai-chat-bubble-assistant .ai-chat-question { margin-top: 10px; }
 .ai-chat-bubble-editing { padding: 10px 12px; }
-/* Tool group: one quiet inline line, details indented under a thin rule. */
-.ai-tool-toggle { width: auto; max-width: 100%; padding: 2px 6px 2px 0; gap: 6px; }
-.ai-tool-toggle:hover, .ai-tool-toggle[aria-expanded=true] { background: transparent; color: inherit; }
-.ai-tool-time { margin-left: 2px; }
-.ai-tool-time::before { content: '· '; }
-.ai-tool-group .ai-chat-tools { margin: 4px 0 0 5px; padding-left: 12px; border-left: 1px solid var(--ai-chat-border); gap: 2px; }
-.ai-tool-group .ai-chat-tool-item { border: 0; background: transparent; padding: 2px 0; }
-.ai-tool-group .ai-tool-title .ai-tool-time { margin-left: auto; }
-.ai-tool-group .ai-tool-title .ai-tool-time::before { content: ''; }
-/* Task queue: compact flat strip */
-.ai-plan-bar { margin: 0 12px 4px; padding: 4px 10px; box-shadow: none; border-radius: 8px; font-size: 12px; }
-.ai-plan-bar li { line-height: 18px; padding: 0; }
-.ai-plan-bar li > .anticon { margin-top: 3px; }
-.ai-plan-bar .ai-plan-done { color: var(--ai-chat-muted); }
-/* Task queue as a shrink-wrapped pill: width follows the longest title. */
-.ai-plan-bar { align-self: flex-start; width: fit-content; max-width: calc(100% - 24px); border-radius: 14px; padding: 5px 12px; }
-.ai-plan-bar li > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-tool-toggle { gap: 6px; }
-.ai-tool-toggle .ai-tool-time { margin-left: -2px; }
-.ai-chat-bubble-assistant .ai-progress { color: color-mix(in srgb, var(--ai-chat-muted) 75%, #000); }
+
+/* Tool group: distinct subtle card so tool calls never visually merge with prose */
+.ai-tool-group {
+  background: var(--ai-chat-assistant-bg);
+  border: 1px solid var(--ai-chat-border);
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+.ai-tool-toggle {
+  width: 100%;
+  padding: 3px 0;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--ai-chat-muted);
+  background: transparent;
+}
+.ai-tool-toggle:hover,
+.ai-tool-toggle[aria-expanded=true] {
+  background: transparent;
+  color: inherit;
+}
+.ai-tool-time {
+  margin-left: auto;
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+.ai-tool-group .ai-chat-tools {
+  margin: 5px 0 3px;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--ai-chat-border);
+  border-left: 0;
+  gap: 4px;
+}
+.ai-tool-group .ai-chat-tool-item {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+}
+

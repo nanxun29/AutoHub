@@ -884,10 +884,12 @@ export default function AIAssistModal({
     return match ? match[1].toLowerCase() : null;
   }, [input]);
 
+  const [queueExpanded, setQueueExpanded] = useState(true);
   const slashMenuOpen = open && !generating && commandsOpen;
   const commandList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setCommandsOpen(false);
+    setQueueExpanded(true);
   }, [open, pluginId, selectedTask]);
 
   const filteredActions = useMemo(() => {
@@ -1871,7 +1873,7 @@ export default function AIAssistModal({
   // The plan supplies one-based completed indices, but no active index.
   const currentIndex = tasks.findIndex((_, i) => !completed.includes(i + 1));
   const showQueue = tasks.length > 0;
-  const failure = error || snapshot?.Error || '';
+  const failure = error;
 
   return (
     <Drawer
@@ -1940,7 +1942,7 @@ export default function AIAssistModal({
             usage={progress} nextModel={nextModel?.name} nextWindow={nextWindow} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} initialTab={contextTab} />}
           {taskNotice && <div>{taskNotice}</div>}
         </div>
-        <div className="ai-chat-messages-wrap">
+        <div className={showQueue ? 'ai-chat-messages-wrap has-queue' : 'ai-chat-messages-wrap'}>
         <div
           className="ai-chat-messages"
           ref={listRef}
@@ -2186,27 +2188,56 @@ export default function AIAssistModal({
           </div>}
         </div>
           {showQueue &&
-            <div className="ai-plan-bar" style={themeVars}>
-              <ol>
-                {(() => {
-                  // Long queues: fold older finished items into one line, keep the latest one for context.
-                  const doneCount = tasks.filter((_, i) => completed.includes(i + 1)).length;
-                  const fold = tasks.length > 4 && doneCount > 1;
-                  let skipped = 0;
-                  const rows = tasks.map((task, i) => {
-                    const done = completed.includes(i + 1);
-                    if (fold && done && skipped < doneCount - 1) { skipped++; return null; }
-                    const current = i === currentIndex;
-                    return <li key={i} aria-current={current ? 'step' : undefined}>
-                      {done ? <CheckCircleFilled style={{color:token.colorSuccess}} />
-                        : current && generating ? <LoadingOutlined style={{color:token.colorPrimary}} />
-                        : <ClockCircleOutlined style={{color:token.colorTextQuaternary}} />}
-                      <span title={task} className={done ? 'ai-plan-done' : undefined}>{task}</span>
-                    </li>;
-                  });
-                  return [fold && <li key="folded" className="ai-plan-done"><CheckCircleFilled style={{color:token.colorSuccess}} /><span>已完成 {doneCount - 1} 项</span></li>, ...rows];
-                })()}
-              </ol>
+            <div
+              className={queueExpanded ? 'ai-plan-bar' : 'ai-plan-bar is-collapsed'}
+              style={themeVars}
+              role="button"
+              tabIndex={0}
+              aria-label="任务队列"
+              aria-expanded={queueExpanded}
+              onClick={() => setQueueExpanded((v) => !v)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setQueueExpanded((v) => !v);
+                }
+              }}
+            >
+              {queueExpanded ? (
+                <ol>
+                  {(() => {
+                    const doneCount = tasks.filter((_, i) => completed.includes(i + 1)).length;
+                    const fold = tasks.length > 4 && doneCount > 1;
+                    let skipped = 0;
+                    const rows = tasks.map((task, i) => {
+                      const done = completed.includes(i + 1);
+                      if (fold && done && skipped < doneCount - 1) { skipped++; return null; }
+                      const current = i === currentIndex;
+                      return <li key={i} aria-current={current ? 'step' : undefined}>
+                        {done ? <CheckCircleFilled style={{color:token.colorSuccess}} />
+                          : current && generating ? <LoadingOutlined style={{color:token.colorPrimary}} />
+                          : <ClockCircleOutlined style={{color:token.colorTextQuaternary}} />}
+                        <span title={task} className={done ? 'ai-plan-done' : undefined}>{task}</span>
+                      </li>;
+                    });
+                    return [fold && <li key="folded" className="ai-plan-done"><CheckCircleFilled style={{color:token.colorSuccess}} /><span>已完成 {doneCount - 1} 项</span></li>, ...rows];
+                  })()}
+                </ol>
+              ) : (
+                <div className="ai-plan-summary">
+                  {currentIndex === -1 ? (
+                    <CheckCircleFilled style={{color:token.colorSuccess}} />
+                  ) : generating ? (
+                    <LoadingOutlined style={{color:token.colorPrimary}} />
+                  ) : (
+                    <ClockCircleOutlined style={{color:token.colorTextQuaternary}} />
+                  )}
+                  <span className="ai-plan-summary-text">
+                    {tasks[currentIndex] ?? tasks[tasks.length - 1]}
+                  </span>
+                  <span className="ai-plan-count">{completed.length}/{tasks.length}</span>
+                </div>
+              )}
             </div>}
         {showScrollBottom && (
           <Button
