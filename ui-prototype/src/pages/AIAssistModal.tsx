@@ -527,6 +527,7 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
       )}
     </>
   );
+  const toggleLabel = running ? running.label + '…' : single ? single.label : `${steps.length} 次工具调用`;
   return (
     <div className="ai-tool-group">
       <button className="ai-tool-toggle" type="button" aria-expanded={open} onClick={() => setExpanded(!open)}>
@@ -534,7 +535,7 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
         {running ? <Spin size="small" /> : failed || stopped
           ? <CloseCircleOutlined style={{ color: token.colorError }} />
           : <CheckCircleOutlined style={{ color: token.colorSuccess }} />}
-        <span className="ai-tool-toggle-label">{running ? running.label + '…' : single ? single.label : `${steps.length} 次工具调用`}</span>
+        <span className="ai-tool-toggle-label" title={toggleLabel}>{toggleLabel}</span>
         {stopped && <span className="ai-tool-stopped">已停止</span>}
         <span className="ai-tool-time">{elapsed(total)}</span>
       </button>

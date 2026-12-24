@@ -9,6 +9,7 @@ import {
   EditOutlined as EditIcon,
   GlobalOutlined,
   LoadingOutlined,
+  RobotOutlined,
 } from '@ant-design/icons';
 import {
   App,
@@ -25,6 +26,7 @@ import {
   Space,
   Switch,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -547,6 +549,18 @@ export default function AISettings() {
     <Flex vertical gap="middle">
       {loadError && <UnifiedErrorPanel error={loadError} onRetry={() => void refresh()} />}
 
+      <Tabs
+        defaultActiveKey="models"
+        items={[
+          {
+            key: 'models',
+            label: (
+              <Space size={6}>
+                <RobotOutlined />
+                <span>模型配置</span>
+              </Space>
+            ),
+            children: (
       <Card
         title={
           <Space size={8} wrap>
@@ -687,7 +701,17 @@ export default function AISettings() {
           </>
         )}
       </Card>
-
+            ),
+          },
+          {
+            key: 'search',
+            label: (
+              <Space size={6}>
+                <GlobalOutlined />
+                <span>联网搜索</span>
+              </Space>
+            ),
+            children: (
       <Card
         loading={searchLoading && !searchCfg}
         title={
@@ -854,7 +878,17 @@ export default function AISettings() {
           </Flex>
         </Flex>
       </Card>
-
+            ),
+          },
+          {
+            key: 'sandbox',
+            label: (
+              <Space size={6}>
+                <CodeOutlined />
+                <span>沙箱环境</span>
+              </Space>
+            ),
+            children: (
       <Card
         loading={sandboxLoading && !sandboxCfg}
         title={
@@ -970,6 +1004,10 @@ export default function AISettings() {
           </Flex>
         </Flex>
       </Card>
+            ),
+          },
+        ]}
+      />
 
       <Modal
         open={open}
