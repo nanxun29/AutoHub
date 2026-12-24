@@ -929,6 +929,7 @@ export default function AIAssistModal({
   }, [open]);
   const [attachedImage, setAttachedImage] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  const [streamingSessionIds, setStreamingSessionIds] = useState<string[]>([]);
   const [globalSearch, setGlobalSearch] = useState(false);
   const original = useRef<{preview: string; png: string} | undefined>(undefined);
   const [completed,setCompleted] = useState<number[]>([]);
@@ -964,7 +965,7 @@ export default function AIAssistModal({
   const monitoring = open || busyTask;
   const wasBusy = useRef(false);
   useEffect(()=>{
-    const active = loading || busyTask;
+    const active = loading || busyTask || streamingSessionIds.length > 0;
     if (!open && active) onBackground('执行中');
     if (!open && !active && wasBusy.current) {
       const label = snapshot?.Status ? taskLabels[snapshot.Status] : outcome;
@@ -972,7 +973,7 @@ export default function AIAssistModal({
       if (label && label !== '已取消') void message.info('AI 助手 · '+label);
     }
     wasBusy.current=active;
-  },[open,loading,busyTask,snapshot?.Status,outcome,onBackground,message]);
+  },[open,loading,busyTask,streamingSessionIds.length,snapshot?.Status,outcome,onBackground,message]);
   useEffect(() => {
     setSnapshot(undefined); setTasks([]); setCompleted([]);
     setGlobalSearch(false); setProgress(undefined); setRetries(0); setTaskNotice('');
@@ -1107,7 +1108,93 @@ export default function AIAssistModal({
       if (syncState.current === state) setSyncError('对话未同步。' + e.message);
     });
   };
-  const abortRef = useRef<AbortController | null>(null);
+  type SyncStateObj = { revision: number; written: string; queue: Promise<void>; blocked: boolean };
+  type ActiveSessionStream = {
+    sessionId: string;
+    scope: string;
+    scopeKey: string;
+    controller: AbortController;
+    assistantId: string;
+    taskId: string;
+    syncState: SyncStateObj;
+    compact?: Compact;
+    messages: ChatMessage[];
+    tasks: string[];
+    completed: number[];
+    stage: string;
+    progress?: Usage;
+    retries: number;
+    outcome: string;
+    error: string;
+  };
+  const bgStreamsRef = useRef<Map<string, ActiveSessionStream>>(new Map());
+  const pendingSavesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const syncStreamingIds = () => setStreamingSessionIds(Array.from(bgStreamsRef.current.keys()));
+  const persistBackgroundSession = (stream: ActiveSessionStream): Promise<void> => {
+    const { sessionId, scope, scopeKey: targetScopeKey, messages: rows, syncState: state, compact: streamCompact } = stream;
+    if (!sessionId || rows.length === 0) return Promise.resolve();
+    if (!scope) {
+      const now = new Date().toISOString();
+      const existing = loadLocalSessions(targetScopeKey);
+      const prevRec = existing.find((s) => s.id === sessionId);
+      const title = prevRec?.title && prevRec.title !== DEFAULT_SESSION_TITLE
+        ? prevRec.title
+        : deriveSessionTitle(rows);
+      const nextRec: LocalSessionRecord = {
+        id: sessionId,
+        title,
+        messageCount: rows.length,
+        revision: (prevRec?.revision ?? 0) + 1,
+        createdAt: prevRec?.createdAt || now,
+        updatedAt: now,
+        messages: stripHeavyFields(rows),
+      };
+      const nextList = [nextRec, ...existing.filter((s) => s.id !== sessionId)];
+      saveLocalSessions(targetScopeKey, nextList);
+      if (sessionKeyRef.current === targetScopeKey) {
+        setSessions(nextList.map(({ messages: _m, ...meta }) => meta));
+      }
+      return Promise.resolve();
+    }
+    const payload = stripHeavyFields(rows);
+    const summary = persistSummary(streamCompact, scope, rows, payload);
+    const serialized = JSON.stringify([sessionId, payload, summary]);
+    const currentMeta = sessions.find((s) => s.id === sessionId);
+    const titleHint = currentMeta?.title && currentMeta.title !== DEFAULT_SESSION_TITLE
+      ? currentMeta.title
+      : deriveSessionTitle(rows);
+    const savePromise = state.queue.then(async () => {
+      if (state.blocked || state.written === serialized) return;
+      const result = await api<{ id: string; title: string; revision: number; updatedAt: string }>(
+        `/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sessionId)}`,
+        json('PUT', { revision: state.revision, title: titleHint, messages: payload, compact: summary }),
+      );
+      state.revision = result.revision;
+      state.written = serialized;
+      if (sessionKeyRef.current === targetScopeKey) {
+        setSessions((prev) => {
+          const nextItem: ChatSessionMeta = {
+            id: sessionId,
+            title: result.title || titleHint,
+            messageCount: payload.length,
+            revision: result.revision,
+            createdAt: prev.find((x) => x.id === sessionId)?.createdAt || result.updatedAt,
+            updatedAt: result.updatedAt,
+          };
+          return [nextItem, ...prev.filter((x) => x.id !== sessionId)];
+        });
+      }
+    }).catch(() => {
+      state.blocked = true;
+    }).finally(() => {
+      if (pendingSavesRef.current.get(sessionId) === savePromise) {
+        pendingSavesRef.current.delete(sessionId);
+      }
+    });
+    state.queue = savePromise;
+    pendingSavesRef.current.set(sessionId, savePromise);
+    return savePromise;
+  };
 
   const effectiveReadOnly = locked || permissionMode === 'readonly';
   const readOnlyNow = useRef(effectiveReadOnly);
@@ -1133,7 +1220,7 @@ export default function AIAssistModal({
   }, [input]);
 
   const [queueExpanded, setQueueExpanded] = useState(false);
-  const slashMenuOpen = open && !generating && commandsOpen;
+  const slashMenuOpen = open && commandsOpen;
   const commandList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setCommandsOpen(false);
@@ -1171,7 +1258,7 @@ export default function AIAssistModal({
       .filter((n) => n.label.toLowerCase().includes(mentionQuery) || n.id.toLowerCase().includes(mentionQuery))
       .slice(0, 12);
   }, [allGraphNodes, mentionQuery]);
-  const mentionMenuOpen = open && !generating && mentionOpen && filteredMentions.length > 0;
+  const mentionMenuOpen = open && mentionOpen && filteredMentions.length > 0;
 
   useEffect(() => {
     setMentionActiveIdx(0);
@@ -1282,8 +1369,11 @@ export default function AIAssistModal({
     }
 
     if (sessionKeyRef.current !== nextKey) {
-      abortRef.current?.abort();
-      abortRef.current = null;
+      for (const s of bgStreamsRef.current.values()) {
+        s.controller.abort();
+      }
+      bgStreamsRef.current.clear();
+      syncStreamingIds();
       sessionKeyRef.current = nextKey;
       serverHydratedKeyRef.current = '';
       setAttachedImage(undefined);
@@ -1393,18 +1483,25 @@ export default function AIAssistModal({
   }, [scopeKey, serverScopeId, messages, streamingId, compact]);
 
   const handleNewSession = () => {
-    if (generating) return;
     setSessionsOpen(false);
     setRenamingSessionId(null);
-    if (!activeSessionId && messages.length === 0) {
+    if (!activeSessionId && messages.length === 0 && !generating) {
       textareaRef.current?.focus();
       return;
     }
     forgetTask();
+    setLoading(false);
+    setStreamingId(null);
+    setStreamingStage('');
     setTasks([]);
+    setCompleted([]);
+    setProgress(undefined);
+    setRetries(0);
+    setOutcome('');
     removeAttachment();
     syncState.current = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
     setSyncError('');
+    activeSessionRef.current = '';
     setActiveSessionId('');
     writeActiveSessionId(scopeKey, '');
     setCompact(undefined);
@@ -1417,21 +1514,56 @@ export default function AIAssistModal({
   };
 
   const handleSwitchSession = async (sessionId: string) => {
-    if (generating || sessionId === activeSessionId) {
+    if (sessionId === activeSessionId) {
       setSessionsOpen(false);
       return;
     }
     setSessionsOpen(false);
     setRenamingSessionId(null);
-    forgetTask();
-    setTasks([]);
     removeAttachment();
     setEditingMsgId(null);
     setEditingDraft('');
+    const activeBg = bgStreamsRef.current.get(sessionId);
+    if (activeBg) {
+      syncState.current = activeBg.syncState;
+      activeSessionRef.current = sessionId;
+      setActiveSessionId(sessionId);
+      writeActiveSessionId(scopeKey, sessionId);
+      activeTask.current = activeBg.taskId;
+      setSnapshot(undefined);
+      setMessages(activeBg.messages);
+      setCompact(activeBg.compact);
+      setLoading(true);
+      setStreamingId(activeBg.assistantId);
+      setStreamingStage(activeBg.stage);
+      setTasks(activeBg.tasks);
+      setCompleted(activeBg.completed);
+      setProgress(activeBg.progress);
+      setRetries(activeBg.retries);
+      setOutcome(activeBg.outcome);
+      setError(activeBg.error);
+      setSyncError('');
+      setVisibleCount(30);
+      return;
+    }
+    forgetTask();
+    setLoading(false);
+    setStreamingId(null);
+    setStreamingStage('');
+    setTasks([]);
+    setCompleted([]);
+    setProgress(undefined);
+    setRetries(0);
+    setOutcome('');
+    const pendingSave = pendingSavesRef.current.get(sessionId);
+    if (pendingSave) {
+      await pendingSave;
+    }
     if (!serverScopeId) {
       const locals = loadLocalSessions(scopeKey);
       const found = locals.find((s) => s.id === sessionId);
       if (found) {
+        activeSessionRef.current = found.id;
         setActiveSessionId(found.id);
         writeActiveSessionId(scopeKey, found.id);
         setMessages(found.messages);
@@ -1477,13 +1609,14 @@ export default function AIAssistModal({
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    if (generating) return;
+    if (bgStreamsRef.current.has(sessionId)) return;
     if (!serverScopeId) {
       const remaining = loadLocalSessions(scopeKey).filter((s) => s.id !== sessionId);
       saveLocalSessions(scopeKey, remaining);
       setSessions(remaining.map(({ messages: _m, ...meta }) => meta));
       if (sessionId === activeSessionId) {
         if (remaining[0]) {
+          activeSessionRef.current = remaining[0].id;
           setActiveSessionId(remaining[0].id);
           writeActiveSessionId(scopeKey, remaining[0].id);
           setMessages(remaining[0].messages);
@@ -1519,7 +1652,10 @@ export default function AIAssistModal({
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
+      for (const s of bgStreamsRef.current.values()) {
+        s.controller.abort();
+      }
+      bgStreamsRef.current.clear();
     };
   }, []);
 
@@ -1657,9 +1793,32 @@ export default function AIAssistModal({
     action?: SlashActionKey,
     imageBase64?: string,
   ) => {
-    if (busyTask || abortRef.current) return;
+    let sid = activeSessionRef.current;
+    if (!sid) {
+      sid = makeMessageId();
+      activeSessionRef.current = sid;
+      setActiveSessionId(sid);
+      writeActiveSessionId(scopeKey, sid);
+      const now = new Date().toISOString();
+      const title = deriveSessionTitle(historyMessages);
+      setSessions((prev) =>
+        prev.some((s) => s.id === sid)
+          ? prev
+          : [
+              {
+                id: sid,
+                title,
+                messageCount: historyMessages.length,
+                revision: 0,
+                createdAt: now,
+                updatedAt: now,
+              },
+              ...prev,
+            ],
+      );
+    }
+    if (busyTask || bgStreamsRef.current.has(sid)) return;
     const controller = new AbortController();
-    abortRef.current = controller;
     autoScrollRef.current = true;
     setShowScrollBottom(false);
 
@@ -1667,20 +1826,67 @@ export default function AIAssistModal({
     const taskId = saved && revision > 0 ? assistantId : '';
     const lastUser = [...historyMessages].reverse().find(m => m.role === 'user');
     const freshPNG = !lastUser?.attachmentId && imageBase64 && original.current?.preview === imageBase64 ? original.current.png : '';
+    const initialAssistantMsg: ChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      parts: [],
+      createdAt: Date.now(),
+    };
+    const stream: ActiveSessionStream = {
+      sessionId: sid,
+      scope: serverScopeId,
+      scopeKey,
+      controller,
+      assistantId,
+      taskId,
+      syncState: syncState.current,
+      compact,
+      messages: [...historyMessages, initialAssistantMsg],
+      tasks: [],
+      completed: [],
+      stage: '',
+      progress: undefined,
+      retries: 0,
+      outcome: '',
+      error: '',
+    };
+    bgStreamsRef.current.set(sid, stream);
+    syncStreamingIds();
+
+    const isActive = () => activeSessionRef.current === sid;
+    const updateStreamMessages = (updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      stream.messages = updater(stream.messages);
+      if (isActive()) setMessages(stream.messages);
+    };
+    const appendErrorToAssistant = (errText: string) => {
+      const note = errText.trim();
+      if (!note) return;
+      updateStreamMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== assistantId) return m;
+          const nextContent = m.content ? `${m.content}\n\n${note}` : note;
+          return {
+            ...m,
+            content: nextContent,
+            parts: [...(m.parts ?? []), { type: 'text', text: note }],
+          };
+        }),
+      );
+    };
+
     setProgress(undefined); setRetries(0); setTaskNotice('');
     activeTask.current = taskId;
     if (taskId) sessionStorage.setItem(taskKey, taskId);
     setSnapshot(undefined);
     setTasks([]);
+    setCompleted([]);
     setLoading(true);
     setOutcome('');
     setStreamingId(assistantId);
     setStreamingStage('');
     setError('');
-    setMessages((prev) => [
-      ...prev,
-      { id: assistantId, role: 'assistant', content: '', parts: [], createdAt: Date.now() },
-    ]);
+    setMessages(stream.messages);
 
     // Timings reflect the events observed by this client, excluding gaps between reasoning phases.
     const toolStarts = new Map<string, number>();
@@ -1691,7 +1897,7 @@ export default function AIAssistModal({
       reasoningMs += performance.now() - reasoningStart;
       reasoningStart = undefined;
       const duration = Math.round(reasoningMs);
-      setMessages(prev => prev.map(m => m.id === assistantId ? {...m, reasoningMs: duration} : m));
+      updateStreamMessages(prev => prev.map(m => m.id === assistantId ? {...m, reasoningMs: duration} : m));
     };
     let receivedAnyData = false;
     let finished = false;
@@ -1706,13 +1912,14 @@ export default function AIAssistModal({
       if (!pendingText) return;
       const chunk = pendingText;
       pendingText = '';
-      setMessages(prev => prev.map(m => m.id === assistantId
+      updateStreamMessages(prev => prev.map(m => m.id === assistantId
         ? { ...m, content: m.content + chunk, parts: appendTextPart(m.parts, chunk) }
         : m));
     };
     const applyFinalResult = (res: AssistResponse) => {
       finished = true;
-      setOutcome(res.question ? '等待输入' : res.workflow && !res.valid ? '待修正' : '已完成');
+      stream.outcome = res.question ? '等待输入' : res.workflow && !res.valid ? '待修正' : '已完成';
+      if (isActive()) setOutcome(stream.outcome);
       if (activeTask.current === taskId) forgetTask();
       const replyText = (res.reply || res.summary || '已收到你的消息。').trim();
       const proposal: ChatProposal | undefined = res.workflow
@@ -1742,7 +1949,7 @@ export default function AIAssistModal({
         ]),
       );
 
-      setMessages((prev) =>
+      updateStreamMessages((prev) =>
         prev.map((m) => {
           if (m.id !== assistantId) return m;
           let nextParts: ChatPart[] = (m.parts ?? [])
@@ -1829,7 +2036,7 @@ export default function AIAssistModal({
       }
 
       if (freshPNG && taskId && lastUser) {
-        setMessages(prev => prev.map(m => m.id === lastUser.id ? { ...m, attachmentId: taskId } : m));
+        updateStreamMessages(prev => prev.map(m => m.id === lastUser.id ? { ...m, attachmentId: taskId } : m));
       }
       const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase();
       if (!contentType.includes('text/event-stream') || !response.body) {
@@ -1859,30 +2066,38 @@ export default function AIAssistModal({
           return;
         }
         if (eventName !== 'delta') flushText();
-        if (eventName === 'context') { setProgress(parsed); return; }
-        if (eventName === 'retry') { setRetries(n => n + 1); return; }
+        if (eventName === 'context') { stream.progress = parsed; if (isActive()) setProgress(parsed); return; }
+        if (eventName === 'retry') { stream.retries += 1; if (isActive()) setRetries(stream.retries); return; }
         if (eventName === 'review') return;
-        if (eventName === 'tasks') { setTasks(parsed.tasks ?? []);setCompleted(parsed.completed ?? []);return; }
+        if (eventName === 'tasks') {
+          stream.tasks = parsed.tasks ?? [];
+          stream.completed = parsed.completed ?? [];
+          if (isActive()) { setTasks(stream.tasks); setCompleted(stream.completed); }
+          return;
+        }
         if (eventName === 'resources') { onResources(parsed.revision, parsed.images); return; }
         if (eventName === 'reasoning') reasoningStart ??= performance.now();
         else if (eventName !== 'status') finishReasoning();
         if (eventName === 'delta' && typeof parsed.text === 'string' && parsed.text) {
           receivedAnyData = true;
-          setStreamingStage('');
+          stream.stage = '';
+          if (isActive()) setStreamingStage('');
           pendingText += parsed.text;
           if (!frame) frame = requestAnimationFrame(flushText);
         } else if (eventName === 'reasoning' && typeof parsed.text === 'string' && parsed.text) {
           receivedAnyData = true;
-          setMessages((prev) =>
+          updateStreamMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId ? { ...m, reasoning: (m.reasoning ?? '') + parsed.text } : m,
             ),
           );
         } else if (eventName === 'status' && typeof parsed.stage === 'string') {
-          setStreamingStage(parsed.stage);
+          stream.stage = parsed.stage;
+          if (isActive()) setStreamingStage(parsed.stage);
         } else if (eventName === 'tool_call' && parsed?.id) {
           receivedAnyData = true;
-          setStreamingStage('');
+          stream.stage = '';
+          if (isActive()) setStreamingStage('');
           toolStarts.set(parsed.id, performance.now());
           const step: ToolStep = {
             id: parsed.id,
@@ -1890,7 +2105,7 @@ export default function AIAssistModal({
             label: parsed.label || parsed.tool,
             status: 'running',
           };
-          setMessages((prev) =>
+          updateStreamMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
                 ? {
@@ -1906,7 +2121,7 @@ export default function AIAssistModal({
           const durationMs = start == null ? undefined : Math.round(performance.now() - start);
           toolStarts.delete(parsed.id);
           receivedAnyData = true;
-          setMessages((prev) =>
+          updateStreamMessages((prev) =>
             prev.map((m) => {
               if (m.id !== assistantId) return m;
               const patchStep = (s: ToolStep): ToolStep =>
@@ -1943,13 +2158,13 @@ export default function AIAssistModal({
             applied: syncedLiveThisTurn,
             liveSynced: syncedLiveThisTurn,
           };
-          setMessages((prev) =>
+          updateStreamMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, proposal: liveProposal } : m)),
           );
         } else if (eventName === 'ask_user' && parsed?.question) {
           receivedAnyData = true;
           const q = parsed as ChatQuestion;
-          setMessages((prev) =>
+          updateStreamMessages((prev) =>
             prev.map((m) => (m.id === assistantId ? { ...m, question: q } : m)),
           );
         } else if (eventName === 'done') {
@@ -1961,7 +2176,7 @@ export default function AIAssistModal({
 
       await readAssistantStream(response.body, handleEventBlock, controller.signal);
       const finalizeRunningSteps = (reason: string) => {
-        setMessages((prev) =>
+        updateStreamMessages((prev) =>
           prev.map((m) => {
             if (m.id !== assistantId) return m;
             const patchStep = (s: ToolStep): ToolStep =>
@@ -1976,17 +2191,16 @@ export default function AIAssistModal({
       };
 
       if (!finished) {
-        setOutcome('连接中断');
-        setError('连接已中断，未收到最终结果。请查看任务进度。');
-        if (!receivedAnyData) {
-          setMessages((prev) => prev.filter((m) => m.id !== assistantId));
-        } else {
+        stream.outcome = '连接中断';
+        if (isActive()) setOutcome('连接中断');
+        if (receivedAnyData) {
           finalizeRunningSteps('连接已中断');
         }
+        appendErrorToAssistant('连接已中断，未收到最终结果。');
       }
     } catch (err) {
       const finalizeRunningSteps = (reason: string) => {
-        setMessages((prev) =>
+        updateStreamMessages((prev) =>
           prev.map((m) => {
             if (m.id !== assistantId) return m;
             const patchStep = (s: ToolStep): ToolStep =>
@@ -1999,29 +2213,34 @@ export default function AIAssistModal({
           }),
         );
       };
-      setOutcome((err as Error).name === 'AbortError' ? '已取消' : '执行失败');
-      if ((err as Error).name === 'AbortError') {
+      const isAbort = (err as Error).name === 'AbortError';
+      stream.outcome = isAbort ? '已取消' : '执行失败';
+      if (isActive()) setOutcome(stream.outcome);
+      if (isAbort) {
         if (!receivedAnyData) {
-          setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+          updateStreamMessages((prev) => prev.filter((m) => m.id !== assistantId));
         } else {
           finalizeRunningSteps('已手动停止');
         }
         return;
       }
-      if (!receivedAnyData) {
-        setMessages((prev) => prev.filter((m) => m.id !== assistantId));
-      } else {
+      if (receivedAnyData) {
         finalizeRunningSteps('执行中断');
       }
-      setError((err as Error).message);
+      appendErrorToAssistant((err as Error).message || 'AI 生成失败');
     } finally {
       flushText();
-      if (abortRef.current === controller) {
-        abortRef.current = null;
+      if (bgStreamsRef.current.get(sid) === stream) {
+        bgStreamsRef.current.delete(sid);
+        syncStreamingIds();
       }
-      setLoading(false);
-      setStreamingId(null);
-      setStreamingStage('');
+      if (isActive()) {
+        setLoading(false);
+        setStreamingId(null);
+        setStreamingStage('');
+      } else {
+        void persistBackgroundSession(stream);
+      }
     }
   };
 
@@ -2048,7 +2267,6 @@ export default function AIAssistModal({
       message.warning('仅支持上传图片文件');
       return;
     }
-    if (loading) return;
     const version = ++attachmentVersion.current;
     setReadingImage(true);
     try {
@@ -2121,7 +2339,8 @@ export default function AIAssistModal({
 
   const handleStop = async () => {
     const id = activeTask.current;
-    if (!id) { abortRef.current?.abort(); return; }
+    const activeStream = activeSessionRef.current ? bgStreamsRef.current.get(activeSessionRef.current) : undefined;
+    if (!id) { activeStream?.controller.abort(); return; }
     // A stop click can precede the response headers for a large attachment.
     for (let attempt = 0; attempt < 5 && activeTask.current === id; attempt++) {
       try {
@@ -2131,13 +2350,14 @@ export default function AIAssistModal({
         await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
       }
     }
-    if (activeTask.current === id) setError('停止请求未确认，请检查任务状态');
+    if (activeTask.current === id) message.warning('停止请求未确认，请检查任务状态');
   };
 
   const handleClear = () => {
     if (loading || busyTask) return;
     forgetTask(); setTasks([]); removeAttachment();
-    abortRef.current?.abort();
+    const activeStream = activeSessionRef.current ? bgStreamsRef.current.get(activeSessionRef.current) : undefined;
+    activeStream?.controller.abort();
     setCompact(undefined);
     setMessages([]);
     setError('');
@@ -2489,7 +2709,6 @@ export default function AIAssistModal({
   // The plan supplies one-based completed indices, but no active index.
   const currentIndex = tasks.findIndex((_, i) => !completed.includes(i + 1));
   const showQueue = generating && tasks.length > 0;
-  const failure = error;
 
   const displayModeMenu: MenuProps = {
     selectedKeys: [effectiveMode],
@@ -2509,7 +2728,6 @@ export default function AIAssistModal({
             type="text"
             aria-label="新建对话"
             icon={<PlusOutlined />}
-            disabled={generating}
             onClick={handleNewSession}
           />
         </Tooltip>
@@ -2528,7 +2746,6 @@ export default function AIAssistModal({
                 size="small"
                 type="link"
                 icon={<PlusOutlined />}
-                disabled={generating}
                 onClick={handleNewSession}
                 style={{ paddingInline: 4 }}
               >
@@ -2548,6 +2765,7 @@ export default function AIAssistModal({
                 sessions.map((s) => {
                   const isActive = s.id === activeSessionId;
                   const isRenaming = renamingSessionId === s.id;
+                  const isSessionStreaming = streamingSessionIds.includes(s.id);
                   return (
                     <div
                       key={s.id}
@@ -2590,7 +2808,12 @@ export default function AIAssistModal({
                       ) : (
                         <>
                           <div className="ai-session-item-main">
-                            <span className="ai-session-item-title" title={s.title}>{s.title}</span>
+                            <span className="ai-session-item-title" title={s.title}>
+                              {isSessionStreaming && (
+                                <LoadingOutlined style={{ color: token.colorPrimary, fontSize: 12, marginRight: 6 }} />
+                              )}
+                              {s.title}
+                            </span>
                             <span className="ai-session-item-meta">{formatSessionTime(s.updatedAt)}</span>
                           </div>
                           <div className="ai-session-item-actions" onClick={(e) => e.stopPropagation()}>
@@ -2600,7 +2823,6 @@ export default function AIAssistModal({
                                 type="text"
                                 aria-label="重命名会话"
                                 icon={<EditOutlined />}
-                                disabled={generating}
                                 onClick={() => {
                                   setRenamingSessionId(s.id);
                                   setRenamingTitle(s.title);
@@ -2614,14 +2836,14 @@ export default function AIAssistModal({
                               okButtonProps={{ danger: true }}
                               onConfirm={() => void handleDeleteSession(s.id)}
                             >
-                              <Tooltip title="删除会话">
+                              <Tooltip title={isSessionStreaming ? '该会话正在生成中' : '删除会话'}>
                                 <Button
                                   size="small"
                                   type="text"
                                   danger
                                   aria-label="删除会话"
                                   icon={<DeleteOutlined />}
-                                  disabled={generating}
+                                  disabled={isSessionStreaming}
                                 />
                               </Tooltip>
                             </Popconfirm>
@@ -2944,9 +3166,6 @@ export default function AIAssistModal({
               );
             })
           )}
-          {failure && <div className="ai-chat-row ai-chat-row-assistant" role="alert">
-            <div className="ai-chat-bubble ai-chat-bubble-assistant"><div className="ai-reply ai-chat-error">{failure}</div></div>
-          </div>}
         </div>
           {showQueue &&
             <div
@@ -3037,7 +3256,6 @@ export default function AIAssistModal({
                     size="small"
                     icon={<CloseOutlined style={{ fontSize: 11 }} />}
                     aria-label="移除截图" onClick={removeAttachment}
-                    disabled={loading}
                     style={{ width: 32, height: 32, minWidth: 32, padding: 0 }}
                   />
                 </div>
@@ -3052,7 +3270,7 @@ export default function AIAssistModal({
               size="small"
               aria-label="助手设备"
               placeholder={onlineDevices.length > 0 ? '选择设备' : '暂无在线设备'}
-              disabled={onlineDevices.length === 0 || loading}
+              disabled={onlineDevices.length === 0}
               variant="filled" style={{ maxWidth: '100%', width: 148 }}
               value={deviceId}
               onChange={id=>{setLostDevice(false);setDeviceId(id);}}
@@ -3069,7 +3287,6 @@ export default function AIAssistModal({
                 variant="filled"
                 aria-label="操作插件"
                 placeholder="选择插件"
-                disabled={loading}
                 className="ai-chat-plugin-select"
                 popupMatchSelectWidth={false}
                 styles={{ popup: { root: { minWidth: 200, maxWidth: '85vw' } } }}
@@ -3105,15 +3322,14 @@ export default function AIAssistModal({
             autoSize={{minRows:2,maxRows:5}}
             aria-label="助手消息" placeholder={canAppend ? '给当前任务追加指令' : allGraphNodes.length > 0 ? '输入问题、@ 引用节点或 / 选择指令' : '输入问题、粘贴截图或输入 / 选择指令'}
             value={input}
-            disabled={generating && !canAppend}
             onChange={(e) => {
               const nextVal = e.target.value;
               inputHistory.current = null;
               setInput(nextVal);
-              setCommandsOpen(!generating && /^\/[a-z]*$/i.test(nextVal));
-              setMentionOpen(!generating && allGraphNodes.length > 0 && /(?:^|\s)@[^\s@]*$/.test(nextVal));
+              setCommandsOpen(/^\/[a-z]*$/i.test(nextVal));
+              setMentionOpen(allGraphNodes.length > 0 && /(?:^|\s)@[^\s@]*$/.test(nextVal));
             }}
-            onPaste={generating ? undefined : handlePaste}
+            onPaste={handlePaste}
             onKeyDown={handleKeyDown}
           />
           <div className="ai-chat-composer-footer">
@@ -3147,7 +3363,7 @@ export default function AIAssistModal({
                 }>
                 <Button size="small" icon={<AppstoreOutlined />}
                   type={slashMenuOpen && filteredActions.length ? 'primary' : 'text'}
-                  disabled={generating} aria-label="快捷指令" aria-haspopup="listbox"
+                  aria-label="快捷指令" aria-haspopup="listbox"
                   aria-expanded={slashMenuOpen && filteredActions.length > 0}
                   title={`快捷指令（/） · 画布 ${graph.nodes?.length ?? 0} 节点${selectedNodeLabel ? " · 选中 "+selectedNodeLabel : ""}`} />
               </Popover>
@@ -3156,22 +3372,22 @@ export default function AIAssistModal({
               <Flex align="center" justify="space-between">
                 <span>只改选中的节点</span>
                 <Switch size="small" aria-label="锁定编辑范围" checked={!!editTargets.length}
-                  disabled={loading||busyTask||effectiveReadOnly||(!editTargets.length&&(!selectedRefs.length||selectedRefs.length>100))}
+                  disabled={effectiveReadOnly||(!editTargets.length&&(!selectedRefs.length||selectedRefs.length>100))}
                   onChange={checked=>setEditTargets(checked?selectedRefs:[])}/>
               </Flex>
-              <Segmented block aria-label="编辑权限" disabled={locked || loading} value={effectiveReadOnly ? 'readonly':'edit'}
+              <Segmented block aria-label="编辑权限" disabled={locked} value={effectiveReadOnly ? 'readonly':'edit'}
                 options={[{value:'readonly',label:'只读'},{value:'edit',label:'允许编辑'}]}
                 onChange={value=>handlePermissionChange(value==='readonly'?'readonly':'edit')} />
               {locked && <Typography.Text type="secondary">草稿已锁定，暂时只能查看。</Typography.Text>}
               <Flex justify="space-between" align="center">
                 <span>允许操作设备</span>
                 <Switch size="small" aria-label="允许操作设备" checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
-                  disabled={!deviceId || effectiveReadOnly || loading} onChange={setAllowControl}/>
+                  disabled={!deviceId || effectiveReadOnly} onChange={setAllowControl}/>
               </Flex>
               <Flex justify="space-between" align="center">
                 <span>允许执行 Shell</span>
                 <Switch size="small" aria-label="允许执行 Shell" checked={Boolean(deviceId && allowShell && !effectiveReadOnly)}
-                  disabled={!deviceId || effectiveReadOnly || loading} onChange={(checked) => {
+                  disabled={!deviceId || effectiveReadOnly} onChange={(checked) => {
                     setAllowShell(checked);
                     try { window.localStorage.setItem(ALLOW_SHELL_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
                   }}/>
@@ -3179,7 +3395,7 @@ export default function AIAssistModal({
               <Flex justify="space-between" align="center">
                 <span>允许沙箱执行</span>
                 <Switch size="small" aria-label="允许沙箱执行" checked={Boolean(allowSandbox && !effectiveReadOnly)}
-                  disabled={effectiveReadOnly || loading} onChange={(checked) => {
+                  disabled={effectiveReadOnly} onChange={(checked) => {
                     setAllowSandbox(checked);
                     try { window.localStorage.setItem(ALLOW_SANDBOX_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
                   }}/>
@@ -3187,11 +3403,11 @@ export default function AIAssistModal({
               <Flex justify="space-between" align="center">
                 <span>自动应用修改</span>
                 <Switch size="small" aria-label="自动应用修改" checked={!effectiveReadOnly && liveSync}
-                  disabled={effectiveReadOnly || loading} onChange={setLiveSync}/>
+                  disabled={effectiveReadOnly} onChange={setLiveSync}/>
               </Flex>
               <Flex justify="space-between" align="center">
                 <span>搜索所有插件</span>
-                <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} disabled={generating} onChange={setGlobalSearch}/>
+                <Switch size="small" aria-label="搜索所有插件" checked={globalSearch} onChange={setGlobalSearch}/>
               </Flex>
             </Flex>
           }>
@@ -3202,7 +3418,7 @@ export default function AIAssistModal({
             </div>
           {configs.length > 0 && (
             <Select
-              allowClear disabled={generating} variant="borderless"
+              allowClear variant="borderless"
               size="small"
               aria-label="本轮模型" placeholder={nextModel?.name || "默认模型"}
               className="ai-chat-model" popupMatchSelectWidth={false} optionLabelProp="name"

@@ -26,8 +26,11 @@ func TestAssistGuardAndHistory(t *testing.T) {
 		}
 		guard.record(toolAnswer("unchanged", nil))
 	}
-	if guard.before(context.Background(), "search_docs", "{}") == nil {
-		t.Fatal("loop continued")
+	if !guard.stuck {
+		t.Fatal("missed stuck cycle")
+	}
+	if err := guard.before(context.Background(), "search_docs", "{}"); err != nil {
+		t.Fatalf("expected no hard pause error, got %v", err)
 	}
 	h := make([]aiAssistHistoryItem, 25)
 	h[0] = aiAssistHistoryItem{Role: "user", Content: "只改签到"}
@@ -210,5 +213,34 @@ func TestAssistStreamWithAttachment(t *testing.T) {
 	var state assistSnapshot
 	if err = json.Unmarshal(rr.Body.Bytes(), &state); err != nil || state.Revision != 2 || state.Status != "completed" || len(state.Steps) != 2 || state.Reply != "操作完成" {
 		t.Fatal(err, rr.Body.String())
+	}
+}
+
+func TestTodoWriteAppendOnly(t *testing.T) {
+	w := &assistWorkspace{emit: func(string, any) {}}
+	// 1. Initial creation
+	_, out := w.execute(context.Background(), aiToolCall{Tool: "todo_write", Tasks: []string{"步骤一", "步骤二"}, Completed: []int{}}, Workflow{}, false)
+	if !out.OK || len(w.tasks) != 2 {
+		t.Fatalf("initial todo_write failed: %+v", out)
+	}
+	// 2. Status-only update (omitting tasks)
+	_, out = w.execute(context.Background(), aiToolCall{Tool: "todo_write", Completed: []int{1}}, Workflow{}, false)
+	if !out.OK || len(w.tasks) != 2 || len(w.completed) != 1 || w.completed[0] != 1 {
+		t.Fatalf("status-only update failed: %+v tasks=%v completed=%v", out, w.tasks, w.completed)
+	}
+	// 3. Reject modifying an existing item
+	_, out = w.execute(context.Background(), aiToolCall{Tool: "todo_write", Tasks: []string{"步骤一改写", "步骤二"}, Completed: []int{1}}, Workflow{}, false)
+	if out.OK || w.tasks[0] != "步骤一" {
+		t.Fatalf("expected modification rejection, got ok=%v tasks=%v", out.OK, w.tasks)
+	}
+	// 4. Reject deleting an existing item
+	_, out = w.execute(context.Background(), aiToolCall{Tool: "todo_write", Tasks: []string{"步骤一"}, Completed: []int{1}}, Workflow{}, false)
+	if out.OK || len(w.tasks) != 2 {
+		t.Fatalf("expected deletion rejection, got ok=%v tasks=%v", out.OK, w.tasks)
+	}
+	// 5. Allow appending a new item at the end
+	_, out = w.execute(context.Background(), aiToolCall{Tool: "todo_write", Tasks: []string{"步骤一", "步骤二", "步骤三"}, Completed: []int{1, 2}}, Workflow{}, false)
+	if !out.OK || len(w.tasks) != 3 || w.tasks[2] != "步骤三" || len(w.completed) != 2 {
+		t.Fatalf("append failed: %+v tasks=%v completed=%v", out, w.tasks, w.completed)
 	}
 }

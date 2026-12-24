@@ -250,14 +250,7 @@ func runWorkflowAssistAgent(
 	}
 	executor := agentExecutor{cb: cb, deviceCtx: deviceCtx, readOnlyMode: readOnlyMode, action: action, graph: currentGraph, images: currentImages, models: models, reg: registerTools(tools, graph.Manifest.ID, deviceID)}
 	guard := assistGuard{}
-	failedChecks := 0
-	for round := 0; ; round++ {
-		if round >= 48 {
-			return aiAssistResult{}, fmt.Errorf("%w：已达到 48 轮执行上限", errAssistPause)
-		}
-		if reason := guard.limit(); reason != nil {
-			return aiAssistResult{}, reason
-		}
+	for {
 		if err := ctx.Err(); err != nil {
 			return aiAssistResult{}, err
 		}
@@ -465,9 +458,6 @@ func runWorkflowAssistAgent(
 				Tool:  call.Tool,
 				Label: describeToolCall(call),
 			}
-			if call.Tool == "run_draft_debug" && failedChecks >= 4 {
-				return aiAssistResult{}, fmt.Errorf("%w：已完成三轮修复尝试，请核实失败现场后继续", errAssistPause)
-			}
 			if cb.OnToolCall != nil {
 				cb.OnToolCall(step)
 			}
@@ -476,7 +466,7 @@ func runWorkflowAssistAgent(
 				return aiAssistResult{}, err
 			}
 			if len(readResults) == 0 && executor.reg[toolName].parallel {
-				readResults = executor.reads(ctx, wireCalls[index:], 121-guard.calls)
+				readResults = executor.reads(ctx, wireCalls[index:], len(wireCalls)-index)
 			}
 			var toolOut aiToolOutput
 			if len(readResults) > 0 {
@@ -487,12 +477,6 @@ func runWorkflowAssistAgent(
 			}
 			if err := ctx.Err(); err != nil {
 				return aiAssistResult{}, err
-			}
-			if toolOut.Unknown {
-				return aiAssistResult{}, fmt.Errorf("%w：%s，需核实设备操作结果", errAssistPause, toolOut.Summary)
-			}
-			if call.Tool == "run_draft_debug" && !toolOut.OK {
-				failedChecks++
 			}
 			guard.record(toolOut)
 			if toolOut.OK {
@@ -513,9 +497,6 @@ func runWorkflowAssistAgent(
 			toolSteps = append(toolSteps, step)
 			if cb.OnToolResult != nil {
 				cb.OnToolResult(step)
-			}
-			if !toolOut.OK && (strings.Contains(toolOut.Summary, "草稿已在其他窗口更新") || strings.Contains(toolOut.Summary, "设备离线")) {
-				return aiAssistResult{}, fmt.Errorf("%w：%s", errAssistPause, toolOut.Summary)
 			}
 
 			messages = append(messages, aiChatMessage{

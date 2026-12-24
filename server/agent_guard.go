@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -163,11 +162,5 @@ func (g *assistGuard) checkSwipe(ctx context.Context, e *agentExecutor, call aiT
 }
 
 func (g *assistGuard) limit() error {
-	switch {
-	case g.stuck:
-		return fmt.Errorf("%w：工具序列重复五次且未观察到进展", errAssistPause)
-	case g.calls >= 120:
-		return fmt.Errorf("%w：已达到 120 次工具调用上限", errAssistPause)
-	}
 	return nil
 }

@@ -48,7 +48,7 @@ var workspaceDescriptions = map[string]string{
 	"search_docs":         "搜索内置节点规则及使用说明。query 为关键词",
 	"search_runs":         "按关键词查询历史运行事件和错误",
 	"web_search":          "自主联网查询公开资料。query 仅包含公开关键词，严禁发送私有数据、日志、凭据或设备标识",
-	"todo_write":          "以 tasks 字符串数组更新完整任务计划，completed 是从 1 开始的已完成步骤编号数组",
+	"todo_write":          "创建或更新任务计划：首次调用通过 tasks 建立步骤清单；已有清单后仅通过 completed（从 1 开始的已完成编号）更新状态，仅更新状态时可省略 tasks；如需补充步骤只允许在原清单末尾追加，禁止修改或删除已有步骤",
 	"todo_read":           "读取本次任务计划",
 	"save_template_image": "将本轮用户上传的 PNG 原图保存到当前插件。name 为目标 PNG 文件名",
 	"copy_template":       "从 source 指定的插件 ID 复制名为 name 的模板到当前插件",
@@ -81,7 +81,7 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 		case "todo_write":
 			props["tasks"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "maxItems": 30}
 			props["completed"] = gin.H{"type": "array", "items": gin.H{"type": "integer", "minimum": 1}, "maxItems": 30}
-			required = []string{"tasks", "completed"}
+			required = []string{"completed"}
 		case "todo_read":
 		case "save_template_image", "copy_template":
 			required = []string{"name"}
@@ -136,7 +136,10 @@ func toolAnswer(s string, err error) aiToolOutput {
 func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workflow, ro bool) (WorkflowImage, aiToolOutput) {
 	var none WorkflowImage
 	q := strings.TrimSpace(c.Query)
-	db := w.db.WithContext(ctx)
+	var db *gorm.DB
+	if w.db != nil {
+		db = w.db.WithContext(ctx)
+	}
 	switch c.Tool {
 	case "sandbox_exec":
 		if !w.sandboxReady(ro) {
@@ -160,17 +163,33 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 		return none, w.review(ctx, c, graph)
 	case "todo_write", "todo_read":
 		if c.Tool == "todo_write" {
-			if len(c.Tasks) > 30 || len(strings.Join(c.Tasks, "")) > 6000 {
+			nextTasks := w.tasks
+			if len(w.tasks) == 0 {
+				nextTasks = c.Tasks
+			} else if len(c.Tasks) > 0 {
+				if len(c.Tasks) < len(w.tasks) {
+					return none, toolAnswer("", errors.New("禁止删除或缩短已有任务项，仅支持更新 completed 状态或在原清单末尾追加新步骤"))
+				}
+				for i := range w.tasks {
+					if strings.TrimSpace(c.Tasks[i]) != strings.TrimSpace(w.tasks[i]) {
+						return none, toolAnswer("", errors.New("禁止修改已有任务项，仅支持更新 completed 状态或在原清单末尾追加新步骤"))
+					}
+				}
+				if len(c.Tasks) > len(w.tasks) {
+					nextTasks = append(append([]string(nil), w.tasks...), c.Tasks[len(w.tasks):]...)
+				}
+			}
+			if len(nextTasks) > 30 || len(strings.Join(nextTasks, "")) > 6000 {
 				return none, toolAnswer("", errors.New("任务清单过长"))
 			}
 			seen := map[int]bool{}
 			for _, idx := range c.Completed {
-				if idx < 1 || idx > len(c.Tasks) || seen[idx] {
+				if idx < 1 || idx > len(nextTasks) || seen[idx] {
 					return none, toolAnswer("", errors.New("已完成步骤编号无效"))
 				}
 				seen[idx] = true
 			}
-			w.tasks = c.Tasks
+			w.tasks = nextTasks
 			w.completed = c.Completed
 			w.emit("tasks", gin.H{"tasks": w.tasks, "completed": w.completed})
 		}
