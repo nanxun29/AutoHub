@@ -304,17 +304,24 @@ func sandboxGetInfo(ctx context.Context, cfg effectiveSandboxConfig) (sandboxInf
 	if err != nil {
 		return sandboxInfo{}, err
 	}
-	var env struct {
-		HomeDir string      `json:"home_dir"`
-		Data    sandboxInfo `json:"data"`
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return sandboxInfo{}, fmt.Errorf("沙箱信息响应格式无效：%s", shortText(strings.TrimSpace(string(raw)), 120))
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return sandboxInfo{}, errors.New("沙箱信息响应格式无效")
+	var homeDir string
+	if v, ok := m["home_dir"].(string); ok && strings.TrimSpace(v) != "" {
+		homeDir = strings.TrimSpace(v)
 	}
-	if env.Data.HomeDir != "" {
-		return env.Data, nil
+	if homeDir == "" {
+		if data, ok := m["data"].(map[string]any); ok {
+			if v, ok := data["home_dir"].(string); ok && strings.TrimSpace(v) != "" {
+				homeDir = strings.TrimSpace(v)
+			} else if v, ok := data["workspace"].(string); ok && strings.TrimSpace(v) != "" {
+				homeDir = strings.TrimSpace(v)
+			}
+		}
 	}
-	return sandboxInfo{HomeDir: env.HomeDir}, nil
+	return sandboxInfo{HomeDir: homeDir}, nil
 }
 
 func truncateSandboxOutput(s string) string {

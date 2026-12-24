@@ -102,3 +102,15 @@ func TestResolveAISandboxConfigAutoDiscovery(t *testing.T) {
 		t.Fatalf("expected auto-discovered sandbox %s, got %+v", srv.URL, cfg)
 	}
 }
+
+func TestSandboxGetInfoStringData(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"message":"ok","data":"running","home_dir":"/home/gem"}`))
+	}))
+	defer srv.Close()
+
+	info, err := sandboxGetInfo(context.Background(), effectiveSandboxConfig{BaseURL: srv.URL})
+	if err != nil || info.HomeDir != "/home/gem" {
+		t.Fatalf("unexpected info: %+v, err=%v", info, err)
+	}
+}
