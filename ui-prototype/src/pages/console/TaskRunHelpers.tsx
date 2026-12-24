@@ -39,7 +39,7 @@ export function PairingGuidePanel({
   return (
     <Flex vertical gap={16}>
       <Steps
-        direction="vertical"
+        orientation="vertical"
         size="small"
         current={expired ? 0 : 1}
         items={[
@@ -329,7 +329,7 @@ export function MobileFilterDrawer({
       open={open}
       title={`${title}${activeCount > 0 ? `（已选 ${activeCount} 项）` : ''}`}
       placement="bottom"
-      height="auto"
+      size="default"
       onClose={onCancel}
       footer={
         <Flex justify="space-between" gap={8}>

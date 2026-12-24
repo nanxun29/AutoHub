@@ -289,8 +289,8 @@
 .workflow-link-grip { fill: var(--workflow-surface); stroke: var(--workflow-edge); stroke-width: 2.5; }
 .workflow-link-hit { fill: transparent; pointer-events: all; cursor: grab; touch-action: none; }
 
-@media (max-width: 1120px) {
-  .workflow-header { flex-wrap: wrap; height: auto; padding-block: 6px; }
+@media (max-width: 1360px) {
+  .workflow-header { flex-wrap: wrap; height: auto; min-height: 52px; padding-block: 6px; }
   .workflow-header .workflow-name { min-width: 100px; }
   .workflow-header > .ant-space { flex-wrap: wrap; margin-inline-start: auto; }
 }
@@ -340,11 +340,11 @@
 .workflow-palette .ant-btn[draggable="true"]:active { cursor: grabbing; }
 .workflow-drop-modal .workflow-palette { max-height: min(40dvh, 350px); }
 .workflow-palette .ant-btn[draggable="false"] { cursor: pointer; }
-.workflow-palette .anticon { color: #1677ff; font-size: 16px; }
+.workflow-palette .anticon { color: var(--workflow-primary); font-size: 16px; }
 .workflow-app-list { max-height: 49vh; overflow: auto; overscroll-behavior: contain; }
 .workflow-app-list .ant-btn { height: auto; justify-content: flex-start; text-align: start; padding: 8px; gap: 12px; }
 .workflow-app-list .ant-btn > span:last-child { white-space: normal; overflow-wrap: anywhere; }
-.workflow-app-list .ant-btn[aria-pressed=true] { background: #1677ff14; color: #1677ff; }
+.workflow-app-list .ant-btn[aria-pressed=true] { background: color-mix(in srgb, var(--workflow-primary) 12%, transparent); color: var(--workflow-primary); }
 .workflow-app-list .ant-avatar { flex-shrink: 0; }
 .workflow-guide { position: absolute; pointer-events: none; border: 0 dashed var(--workflow-primary); }
 
@@ -361,7 +361,7 @@
   height: 100dvh !important;
   max-height: 100dvh !important;
   border-radius: 0 !important;
-  z-index: 1000 !important;
+  z-index: 900 !important;
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
@@ -390,6 +390,9 @@
   .workflow-narrow-bar .ant-btn {
     flex: 1;
     min-height: 40px;
+  }
+  .workflow-status {
+    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }
   .workflow-zoom {
     margin-bottom: 58px;

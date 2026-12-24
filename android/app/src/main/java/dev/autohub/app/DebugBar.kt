@@ -94,33 +94,65 @@ class DebugBar(private val context: Context, private val send: (JSONObject) -> U
         if (!overlay) return
         main.post {
             if (!active) return@post
+            val density = context.resources.displayMetrics.density
+            fun dp(v: Int): Int = (v * density + 0.5f).toInt()
+            val metrics = wm.currentWindowMetrics
+            val topInset = metrics.windowInsets.getInsets(
+                android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout()
+            ).top
+            val maxBarWidth = (metrics.bounds.width() - dp(24)).coerceAtLeast(dp(220))
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(0xee17352b.toInt())
-                setPadding(12, 6, 12, 6)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xee17352b.toInt())
+                    cornerRadius = dp(12).toFloat()
+                }
+                setPadding(dp(12), dp(8), dp(12), dp(8))
             }
             label = TextView(context).apply {
                 setTextColor(android.graphics.Color.WHITE)
+                textSize = 13f
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                maxWidth = maxBarWidth - dp(24)
                 text = "准备调试"
+                setPadding(0, 0, 0, dp(6))
                 root.addView(this)
             }
-            val controls = LinearLayout(context)
-            fun control(name: String, action: () -> Unit) {
+            val controls = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            fun control(name: String, danger: Boolean = false, action: () -> Unit) {
                 controls.addView(Button(context).apply {
                     text = name
-                    minWidth = 0
-                    minimumWidth = 0
+                    textSize = 12f
+                    isAllCaps = false
+                    setTextColor(android.graphics.Color.WHITE)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(if (danger) 0xffb91c1c.toInt() else 0x33ffffff)
+                        cornerRadius = dp(8).toFloat()
+                    }
+                    minWidth = dp(48)
+                    minimumWidth = dp(48)
+                    minHeight = dp(40)
+                    minimumHeight = dp(40)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                        marginEnd = dp(6)
+                    }
                     setOnClickListener { action() }
                 })
             }
             control("暂停") { applyControl("pause") }
             control("继续") { applyControl("resume") }
             control("单步") { applyControl("step") }
-            control("停止", stop)
+            control("停止", danger = true, action = stop)
             root.addView(controls)
             val params = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
-            params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = topInset + dp(8)
+            }
             runCatching { wm.addView(root, params); panel = root }.onFailure {
                 active = false
                 gate.resume()

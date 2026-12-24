@@ -242,7 +242,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
           <Button>{enabled?'启用分组':'停用分组'}</Button>
         </Popconfirm>)}
       </Flex>
-      <Modal width={880} title="未来 14 天的调度日历" open={!!calendar} footer={null} onCancel={()=>setCalendar(undefined)}>
+      <Modal width={880} className="hub-modal-scroll" title="未来 14 天的调度日历" open={!!calendar} footer={null} onCancel={()=>setCalendar(undefined)}>
         <Flex vertical gap={12}>
           <Typography.Text type="secondary">按本地时间显示计划触发窗口，含随机延迟。同台设备的窗口重叠标为冲突。实际运行时长可能产生其他冲突。</Typography.Text>
           <Checkbox checked={conflictsOnly} onChange={e=>filterConflicts(e.target.checked)}>仅显示冲突或维护时段</Checkbox>

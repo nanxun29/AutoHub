@@ -1106,6 +1106,18 @@ function Manager({
     };
   });
   const aiFabDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  useEffect(() => {
+    const clampFab = () => {
+      const bottomPad = window.innerWidth <= 767 ? 128 : 56;
+      setAiFabPos((prev) => {
+        const nextX = Math.max(12, Math.min(prev.x, Math.max(12, window.innerWidth - 56)));
+        const nextY = Math.max(12, Math.min(prev.y, Math.max(12, window.innerHeight - bottomPad)));
+        return nextX === prev.x && nextY === prev.y ? prev : { x: nextX, y: nextY };
+      });
+    };
+    window.addEventListener('resize', clampFab);
+    return () => window.removeEventListener('resize', clampFab);
+  }, []);
   const editingWorkflow = pathname === '/plugin-editor';
   const workflowId = new URLSearchParams(search).get('id') ?? '';
   const page = findRouteMeta(pathname);
@@ -2193,6 +2205,7 @@ function Manager({
       <div className="hub-workspace" data-theme={dark ? 'dark' : 'light'} data-density={compact ? 'compact' : 'standard'}>
         <ProLayout
           {...defaultSettings}
+          colorPrimary={dark ? '#69c9aa' : '#176953'}
           layout="side"
           fixedHeader
           siderWidth={216}
@@ -3352,9 +3365,19 @@ function Manager({
 
 export default function Workspace() {
   const [compact, setCompact] = useState(() => localStorage.getItem('autohub-density') === 'compact');
-  useEffect(() => localStorage.setItem('autohub-density', compact ? 'compact' : 'standard'), [compact]);
+  useEffect(() => {
+    const density = compact ? 'compact' : 'standard';
+    localStorage.setItem('autohub-density', density);
+    document.documentElement.dataset.density = density;
+  }, [compact]);
   const [dark, setDark] = useState(() => localStorage.getItem('autohub-theme') === 'dark');
-  useEffect(() => localStorage.setItem('autohub-theme', dark ? 'dark' : 'light'), [dark]);
+  useEffect(() => {
+    const mode = dark ? 'dark' : 'light';
+    localStorage.setItem('autohub-theme', mode);
+    document.documentElement.dataset.theme = mode;
+    document.documentElement.style.colorScheme = mode;
+    document.body.style.backgroundColor = dark ? '#111514' : '#f5f7f6';
+  }, [dark]);
   return (
     <ConfigProvider
       locale={zhCN}

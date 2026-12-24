@@ -15,7 +15,7 @@ import (
 
 const aiSearchSettingsSchema = `CREATE TABLE IF NOT EXISTS ai_search_settings (
     id integer PRIMARY KEY CHECK (id = 1),
-    search_order text NOT NULL DEFAULT 'tavily,searxng,wikipedia,native',
+    search_order text NOT NULL DEFAULT 'tavily,searxng,bing,wikipedia,native',
     tavily_api_key text NOT NULL DEFAULT '',
     searxng_url text NOT NULL DEFAULT '',
     updated_at timestamptz NOT NULL DEFAULT now()
@@ -24,11 +24,12 @@ const aiSearchSettingsSchema = `CREATE TABLE IF NOT EXISTS ai_search_settings (
 var validSearchEngines = map[string]bool{
 	"tavily":    true,
 	"searxng":   true,
+	"bing":      true,
 	"wikipedia": true,
 	"native":    true,
 }
 
-var defaultSearchEngineOrder = []string{"tavily", "searxng", "wikipedia", "native"}
+var defaultSearchEngineOrder = []string{"tavily", "searxng", "bing", "wikipedia", "native"}
 
 type AISearchSettings struct {
 	ID           int       `gorm:"primaryKey" json:"-"`
@@ -179,32 +180,73 @@ func (s *server) saveAISearchConfig(c *gin.Context) {
 
 func (s *server) testAISearchConfig(c *gin.Context) {
 	noStore(c)
-	c.Request.Body = httpMax(c, 8<<10)
+	c.Request.Body = httpMax(c, 16<<10)
 	var input struct {
-		Query string `json:"query"`
+		Query             string   `json:"query"`
+		Order             []string `json:"order"`
+		TavilyAPIKey      string   `json:"tavilyApiKey"`
+		ClearTavilyAPIKey bool     `json:"clearTavilyApiKey"`
+		SearxngURL        *string  `json:"searxngUrl"`
 	}
 	_ = c.ShouldBindJSON(&input)
 	q := strings.TrimSpace(input.Query)
 	if q == "" {
 		q = "Android ADB"
 	}
-	var cfg AIConfig
-	_ = s.db.WithContext(c.Request.Context()).Order("is_default DESC, updated_at DESC").First(&cfg).Error
-	ws := &assistWorkspace{
-		db:   s.db,
-		cfg:  cfg,
-		emit: func(string, any) {},
+	eff := resolveAISearchConfig(c.Request.Context(), s.db)
+	if input.Order != nil {
+		eff.Order = normalizeSearchOrderList(input.Order)
 	}
-	start := time.Now()
-	out, err := ws.web(c.Request.Context(), q)
-	latency := time.Since(start).Milliseconds()
-	if err != nil {
-		c.JSON(200, gin.H{"ok": false, "latencyMs": latency, "error": err.Error()})
-		return
+	if input.ClearTavilyAPIKey {
+		eff.TavilyAPIKey = ""
+	} else if strings.TrimSpace(input.TavilyAPIKey) != "" {
+		eff.TavilyAPIKey = strings.TrimSpace(input.TavilyAPIKey)
 	}
-	preview := strings.TrimSpace(out)
-	if len([]rune(preview)) > 240 {
-		preview = string([]rune(preview)[:240]) + "…"
+	if input.SearxngURL != nil {
+		eff.SearxngURL = strings.TrimRight(strings.TrimSpace(*input.SearxngURL), "/")
 	}
-	c.JSON(200, gin.H{"ok": true, "latencyMs": latency, "preview": preview})
+
+	var aiCfg AIConfig
+	_ = s.db.WithContext(c.Request.Context()).Order("is_default DESC, updated_at DESC").First(&aiCfg).Error
+
+	type engineResult struct {
+		Engine    string `json:"engine"`
+		OK        bool   `json:"ok"`
+		LatencyMs int64  `json:"latencyMs"`
+		Count     int    `json:"count,omitempty"`
+		Error     string `json:"error,omitempty"`
+	}
+	results := make([]engineResult, 0, len(eff.Order))
+	anyOK := false
+	for _, engine := range eff.Order {
+		start := time.Now()
+		hits, err := querySearchEngine(c.Request.Context(), engine, q, eff, aiCfg)
+		latency := time.Since(start).Milliseconds()
+		if err != nil {
+			results = append(results, engineResult{
+				Engine:    engine,
+				OK:        false,
+				LatencyMs: latency,
+				Error:     err.Error(),
+			})
+			continue
+		}
+		if len(hits) == 0 {
+			results = append(results, engineResult{
+				Engine:    engine,
+				OK:        false,
+				LatencyMs: latency,
+				Error:     "返回结果为空",
+			})
+			continue
+		}
+		anyOK = true
+		results = append(results, engineResult{
+			Engine:    engine,
+			OK:        true,
+			LatencyMs: latency,
+			Count:     len(hits),
+		})
+	}
+	c.JSON(200, gin.H{"ok": anyOK, "results": results})
 }

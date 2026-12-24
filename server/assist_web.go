@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +17,41 @@ import (
 var secretQuery = regexp.MustCompile(`(?i)(bearer\s|sk-[\w-]{10}|password|api[_-]?key|token=|://[^/ ]+@|[\w.+-]+@[\w.-]+\.)`)
 
 type searchHit struct{ Title, URL, Content string }
+
+func querySearchEngine(ctx context.Context, engine, q string, cfg effectiveSearchConfig, aiCfg AIConfig) ([]searchHit, error) {
+	endpoint, key, body := "", "", map[string]any(nil)
+	switch engine {
+	case "tavily":
+		key = cfg.TavilyAPIKey
+		if key == "" {
+			return nil, errors.New("未配置 Tavily API Key")
+		}
+		endpoint = "https://api.tavily.com/search"
+		body = map[string]any{"query": q, "max_results": 5}
+	case "searxng":
+		base := cfg.SearxngURL
+		if base == "" {
+			return nil, errors.New("未配置 SearXNG 服务地址")
+		}
+		endpoint = base + "/search?format=json&q=" + url.QueryEscape(q)
+	case "bing":
+		endpoint = "https://cn.bing.com/search?format=rss&q=" + url.QueryEscape(q)
+	case "wikipedia":
+		endpoint = "https://zh.wikipedia.org/w/api.php?action=opensearch&format=json&limit=5&search=" + url.QueryEscape(q)
+	case "native":
+		if strings.TrimSpace(aiCfg.BaseURL) == "" {
+			return nil, errors.New("未配置默认 AI 模型")
+		}
+		endpoint = strings.TrimSuffix(aiEndpointURL(aiCfg.BaseURL), "/chat/completions") + "/responses"
+		key = aiCfg.APIKey
+		body = map[string]any{"model": aiCfg.Model, "input": q, "tools": []any{map[string]string{"type": "web_search"}}, "tool_choice": "required", "store": false}
+	default:
+		return nil, errors.New("未知搜索渠道")
+	}
+	sub, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return requestSearch(sub, engine, endpoint, key, body)
+}
 
 func (w *assistWorkspace) web(ctx context.Context, q string) (string, error) {
 	if q == "" || len(q) > 512 || secretQuery.MatchString(q) {
@@ -36,40 +72,16 @@ func (w *assistWorkspace) web(ctx context.Context, q string) (string, error) {
 		if time.Now().Before(w.cooldown[engine]) {
 			continue
 		}
-		endpoint, key, body := "", "", map[string]any(nil)
-		switch engine {
-		case "tavily":
-			key = cfg.TavilyAPIKey
-			if key == "" {
-				continue
-			}
-			endpoint = "https://api.tavily.com/search"
-			body = map[string]any{"query": q, "max_results": 5}
-		case "searxng":
-			base := cfg.SearxngURL
-			if base == "" {
-				continue
-			}
-			endpoint = base + "/search?format=json&q=" + url.QueryEscape(q)
-		case "wikipedia":
-			endpoint = "https://zh.wikipedia.org/w/api.php?action=opensearch&format=json&limit=5&search=" + url.QueryEscape(q)
-		case "native":
-			if strings.TrimSpace(w.cfg.BaseURL) == "" {
-				continue
-			}
-			endpoint = strings.TrimSuffix(aiEndpointURL(w.cfg.BaseURL), "/chat/completions") + "/responses"
-			key = w.cfg.APIKey
-			body = map[string]any{"model": w.cfg.Model, "input": q, "tools": []any{map[string]string{"type": "web_search"}}, "tool_choice": "required", "store": false}
-		default:
+		if (engine == "tavily" && cfg.TavilyAPIKey == "") ||
+			(engine == "searxng" && cfg.SearxngURL == "") ||
+			(engine == "native" && strings.TrimSpace(w.cfg.BaseURL) == "") {
 			continue
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		w.emit("status", map[string]any{"stage": "正在搜索 · " + engine + " · " + q})
-		sub, cancel := context.WithTimeout(ctx, 15*time.Second)
-		hits, err := requestSearch(sub, engine, endpoint, key, body)
-		cancel()
+		hits, err := querySearchEngine(ctx, engine, q, cfg, w.cfg)
 		if err != nil {
 			if w.cooldown == nil {
 				w.cooldown = map[string]time.Time{}
@@ -117,8 +129,10 @@ func requestSearch(ctx context.Context, engine, endpoint, key string, body map[s
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "AutoHub/1.0 (https://github.com/nanxun29/AutoHub)")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; AutoHub/1.0)")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -127,7 +141,39 @@ func requestSearch(ctx context.Context, engine, endpoint, key string, body map[s
 	if res.StatusCode != 200 {
 		return nil, errors.New(res.Status)
 	}
-	dec := json.NewDecoder(io.LimitReader(res.Body, 2<<20))
+	limited := io.LimitReader(res.Body, 2<<20)
+	if engine == "bing" {
+		var rss struct {
+			Channel struct {
+				Items []struct {
+					Title       string `xml:"title"`
+					Link        string `xml:"link"`
+					Description string `xml:"description"`
+				} `xml:"item"`
+			} `xml:"channel"`
+		}
+		if err := xml.NewDecoder(limited).Decode(&rss); err != nil {
+			return nil, errors.New("Bing RSS 响应解析失败")
+		}
+		hits := make([]searchHit, 0, min(5, len(rss.Channel.Items)))
+		for _, item := range rss.Channel.Items {
+			link := strings.TrimSpace(item.Link)
+			title := strings.TrimSpace(item.Title)
+			if link == "" || title == "" {
+				continue
+			}
+			hits = append(hits, searchHit{
+				Title:   title,
+				URL:     link,
+				Content: strings.TrimSpace(item.Description),
+			})
+			if len(hits) >= 5 {
+				break
+			}
+		}
+		return hits, nil
+	}
+	dec := json.NewDecoder(limited)
 	var hits []searchHit
 	if engine == "wikipedia" {
 		var v []json.RawMessage

@@ -312,37 +312,38 @@ export default function OverviewDashboard({
           <Card
             key="devices"
             title="设备概况与快捷入口"
-            extra={
-              <Space wrap>
-                <Segmented
-                  size="small"
-                  aria-label="筛选设备状态"
-                  value={deviceFilter}
-                  onChange={(v) => setDeviceFilter(String(v))}
-                  options={[
-                    { label: `全部 (${deviceEntries.length})`, value: 'all' },
-                    { label: '在线', value: 'online' },
-                    { label: '忙碌', value: 'busy' },
-                    { label: '离线', value: 'offline' },
-                    { label: '待核实', value: 'unconfirmed' },
-                    { label: '未知/异常', value: 'unknown' },
-                  ]}
-                />
-                <Link to="/devices">全部设备</Link>
-              </Space>
-            }
+            extra={<Link to="/devices">全部设备</Link>}
           >
-            {filteredDevices.length === 0 ? (
-              <HubEmptyState
-                kind={data.devices.length === 0 ? 'first_use' : 'no_match'}
-                title={data.devices.length === 0 ? '尚未配对设备' : '没有符合条件的设备'}
-                onResetFilters={data.devices.length > 0 ? () => setDeviceFilter('all') : undefined}
-                primaryAction={data.devices.length === 0 ? <Button type="primary" onClick={onOpenPair}>配对设备</Button> : undefined}
-              />
-            ) : (
-              <Row gutter={[12, 12]}>
-                {filteredDevices.map(({ device, state, guidance }) => {
-                  const screenCap = canUseDeviceLiveScreen(device);
+            <Flex vertical gap={12}>
+              {data.devices.length > 0 && (
+                <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+                  <Segmented
+                    size="small"
+                    aria-label="筛选设备状态"
+                    value={deviceFilter}
+                    onChange={(v) => setDeviceFilter(String(v))}
+                    options={[
+                      { label: `全部 (${deviceEntries.length})`, value: 'all' },
+                      { label: '在线', value: 'online' },
+                      { label: '忙碌', value: 'busy' },
+                      { label: '离线', value: 'offline' },
+                      { label: '待核实', value: 'unconfirmed' },
+                      { label: '未知/异常', value: 'unknown' },
+                    ]}
+                  />
+                </div>
+              )}
+              {filteredDevices.length === 0 ? (
+                <HubEmptyState
+                  kind={data.devices.length === 0 ? 'first_use' : 'no_match'}
+                  title={data.devices.length === 0 ? '尚未配对设备' : '没有符合条件的设备'}
+                  onResetFilters={data.devices.length > 0 ? () => setDeviceFilter('all') : undefined}
+                  primaryAction={data.devices.length === 0 ? <Button type="primary" onClick={onOpenPair}>配对设备</Button> : undefined}
+                />
+              ) : (
+                <Row gutter={[12, 12]}>
+                  {filteredDevices.map(({ device, state, guidance }) => {
+                    const screenCap = canUseDeviceLiveScreen(device);
                   return (
                     <Col xs={24} md={12} xl={8} key={device.id}>
                       <Card size="small">
@@ -376,6 +377,7 @@ export default function OverviewDashboard({
                 })}
               </Row>
             )}
+            </Flex>
           </Card>
         );
 

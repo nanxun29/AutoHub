@@ -83,7 +83,7 @@ export default function ProjectBackup() {
       </Space>
       {!incoming && warning}
     </Flex>
-    <Modal width={740} open={!!incoming} title={plan?.applied?'恢复结果':'恢复项目'} closable={!busy} maskClosable={!busy}
+    <Modal width={740} className="hub-modal-scroll" open={!!incoming} title={plan?.applied?'恢复结果':'恢复项目'} closable={!busy} maskClosable={!busy}
       onCancel={()=>{if (!busy) {setIncoming(undefined);setPlan(undefined);setError('');}}}
       footer={plan?.applied?<Button onClick={()=>{setIncoming(undefined);setPlan(undefined);}}>完成</Button>:<Space>
         {plan && <Button disabled={busy} onClick={()=>setPlan(undefined)}>修改范围</Button>}
@@ -96,7 +96,7 @@ export default function ProjectBackup() {
         {warning}
         {!plan && <Choices available={groups.filter(k=>incoming.info.groups[k])} selected={restoreGroups} change={setRestoreGroups}
           sensitive={restoreSecrets} toggle={setRestoreSecrets} allowSecrets={incoming.info.secrets} disabled={busy} />}
-        {plan && <Table size="small" pagination={false} rowKey="key" dataSource={Object.entries(plan.counts).map(([key,count])=>({key,name:tableNames[key]||key,...count,skipped:count.rows-count.added}))}
+        {plan && <Table size="small" scroll={{x:480}} pagination={false} rowKey="key" dataSource={Object.entries(plan.counts).map(([key,count])=>({key,name:tableNames[key]||key,...count,skipped:count.rows-count.added}))}
           columns={[{title:'内容',dataIndex:'name'},{title:'备份记录',dataIndex:'rows'},{title:plan.applied?'已恢复':'将恢复',dataIndex:'added'},{title:'跳过',dataIndex:'skipped'}]} />}
       </Flex>}
     </Modal>

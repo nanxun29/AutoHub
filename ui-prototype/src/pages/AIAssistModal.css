@@ -1004,7 +1004,7 @@
 /* Floating draggable & resizable AI window */
 .ai-float-window {
   position: fixed;
-  z-index: 1000;
+  z-index: 980;
   display: flex;
   flex-direction: column;
   background: var(--ai-chat-card-bg);

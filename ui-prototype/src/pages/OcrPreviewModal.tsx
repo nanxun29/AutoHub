@@ -309,8 +309,8 @@ export default function OcrPreviewModal({
                       padding: '6px 10px',
                       borderRadius: 6,
                       cursor: 'pointer',
-                      border: selected === idx ? '1px solid #1677ff' : '1px solid var(--ant-color-border-secondary, #f0f0f0)',
-                      background: matched ? '#f6ffed' : undefined,
+                      border: selected === idx ? '1px solid var(--ant-color-primary, #176953)' : '1px solid var(--ant-color-border-secondary, #f0f0f0)',
+                      background: matched ? 'var(--ant-color-success-bg, rgba(21, 128, 61, 0.12))' : undefined,
                     }}
                   >
                     <Space wrap size={4} style={{ minWidth: 0, flex: 1 }}>

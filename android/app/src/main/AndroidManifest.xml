@@ -13,8 +13,8 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
-    <application android:name=".AutoHubApplication" android:allowBackup="false" android:label="${appLabel}" android:supportsRtl="true" android:usesCleartextTraffic="true">
-        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+    <application android:name=".AutoHubApplication" android:allowBackup="false" android:label="${appLabel}" android:supportsRtl="true" android:theme="@style/Theme.AutoHub" android:usesCleartextTraffic="true">
+        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
         <service android:name=".ConnectionService" android:exported="false" android:foregroundServiceType="dataSync|specialUse">

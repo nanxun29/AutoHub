@@ -58,7 +58,7 @@ export default function AgentContext({plugin, configId, rows, usage, nextModel, 
     if (memory) { setContent(response.summary); setSuggested(true); }
     else setPreview({...response,plugin,prefix:prefix.map(({id,role,content})=>({id,role,content}))});
   });
-  return <Modal open title="上下文与项目记忆" onCancel={close} footer={null} width={640} centered styles={{body:{overflowWrap:'anywhere'}}}>
+  return <Modal open title="上下文与项目记忆" className="hub-modal-scroll" onCancel={close} footer={null} width={640} centered styles={{body:{overflowWrap:'anywhere'}}}>
     {error && <Alert type="error" title={error} />}
     <Tabs defaultActiveKey={initialTab} items={[
       {key:'context',label:'上下文用量',children:(

@@ -170,7 +170,7 @@ export default function NotificationSettings() {
     ]} />
     <Modal title={editing === 'new' ? '新增通知接收端' : '编辑通知接收端'} open={!!editing} forceRender onCancel={() => setEditing(undefined)}
       onOk={() => form.submit()} confirmLoading={saving}>
-      {error && editing && <Alert type="error" title={error} />}
+      {error && editing && <Alert type="error" title={error} style={{ marginBottom: 12 }} />}
       <Form form={form} layout="vertical" onFinish={(v) => { void save(v, editing === 'new' ? undefined : editing); }}>
         <Form.Item name="name" label="接收端名称" rules={[{ required: true }]}><Input maxLength={80} /></Form.Item>
         <Form.Item name="transport" label="通知方式" rules={[{ required: true }]}><Select options={[

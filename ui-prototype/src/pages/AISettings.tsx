@@ -1,6 +1,15 @@
-import { ApiOutlined as TestIcon, ArrowDownOutlined, ArrowUpOutlined, DownOutlined as MenuIcon, EditOutlined as EditIcon, GlobalOutlined } from '@ant-design/icons';
 import {
-  Alert,
+  ApiOutlined as TestIcon,
+  ArrowDownOutlined,
+  ArrowUpOutlined,
+  CheckCircleFilled,
+  CloseCircleFilled,
+  DownOutlined as MenuIcon,
+  EditOutlined as EditIcon,
+  GlobalOutlined,
+  LoadingOutlined,
+} from '@ant-design/icons';
+import {
   App,
   Button,
   Card,
@@ -16,6 +25,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -63,7 +73,14 @@ type TestState = {
   ticket: number;
 };
 
-type SearchEngineKey = 'tavily' | 'searxng' | 'wikipedia' | 'native';
+type SearchEngineKey = 'tavily' | 'searxng' | 'bing' | 'wikipedia' | 'native';
+
+type SearchEngineTestState = {
+  status: 'testing' | 'ok' | 'error';
+  latencyMs?: number;
+  count?: number;
+  error?: string;
+};
 
 type AISearchConfig = {
   order: SearchEngineKey[];
@@ -79,11 +96,12 @@ type AISearchConfig = {
 const SEARCH_ENGINE_META: Record<SearchEngineKey, { label: string; desc: string }> = {
   tavily: { label: 'Tavily', desc: '专为 AI 设计的联网搜索（需配置 Tavily API Key）' },
   searxng: { label: 'SearXNG', desc: '自建聚合搜索引擎（需配置 SearXNG 服务地址）' },
+  bing: { label: 'Bing', desc: '必应公开搜索（免配置）' },
   wikipedia: { label: 'Wikipedia', desc: '中文维基百科公开词条检索（免配置）' },
   native: { label: '模型原生搜索', desc: '复用当前默认模型的 /responses web_search 能力' },
 };
 
-const ALL_SEARCH_ENGINES: SearchEngineKey[] = ['tavily', 'searxng', 'wikipedia', 'native'];
+const ALL_SEARCH_ENGINES: SearchEngineKey[] = ['tavily', 'searxng', 'bing', 'wikipedia', 'native'];
 
 export default function AISettings() {
   const { message, modal } = App.useApp();
@@ -111,7 +129,7 @@ export default function AISettings() {
   const [searchLoading, setSearchLoading] = useState(true);
   const [searchSaving, setSearchSaving] = useState(false);
   const [searchTesting, setSearchTesting] = useState(false);
-  const [searchTestResult, setSearchTestResult] = useState<{ ok: boolean; latencyMs?: number; preview?: string; error?: string } | null>(null);
+  const [searchTestStates, setSearchTestStates] = useState<Partial<Record<SearchEngineKey, SearchEngineTestState>>>({});
 
   const loadSearchConfig = useCallback(async () => {
     setSearchLoading(true);
@@ -152,6 +170,13 @@ export default function AISettings() {
       if (enabled) return prev.includes(engine) ? prev : [...prev, engine];
       return prev.filter((e) => e !== engine);
     });
+    if (!enabled) {
+      setSearchTestStates((prev) => {
+        const next = { ...prev };
+        delete next[engine];
+        return next;
+      });
+    }
   };
 
   const moveSearchEngine = (engine: SearchEngineKey, delta: -1 | 1) => {
@@ -168,7 +193,7 @@ export default function AISettings() {
 
   const handleSaveSearchConfig = async () => {
     setSearchSaving(true);
-    setSearchTestResult(null);
+    setSearchTestStates({});
     try {
       const body: Record<string, unknown> = {
         order: searchOrder,
@@ -193,16 +218,40 @@ export default function AISettings() {
   };
 
   const handleTestSearchConfig = async () => {
+    if (searchOrder.length === 0) {
+      message.warning('请先启用至少一个联网搜索渠道');
+      return;
+    }
     setSearchTesting(true);
-    setSearchTestResult(null);
+    const pending: Partial<Record<SearchEngineKey, SearchEngineTestState>> = {};
+    for (const eng of searchOrder) pending[eng] = { status: 'testing' };
+    setSearchTestStates(pending);
     try {
-      const res = await api<{ ok: boolean; latencyMs?: number; preview?: string; error?: string }>(
+      const res = await api<{
+        ok: boolean;
+        results?: Array<{ engine: SearchEngineKey; ok: boolean; latencyMs?: number; count?: number; error?: string }>;
+      }>(
         '/ai/search-config/test',
-        json('POST', { query: 'Android ADB' }),
+        json('POST', {
+          query: 'Android ADB',
+          order: searchOrder,
+          tavilyApiKey: clearTavilyKey ? '' : tavilyKeyInput.trim(),
+          clearTavilyApiKey: clearTavilyKey,
+          searxngUrl: searxngUrlInput.trim(),
+        }),
       );
-      setSearchTestResult(res);
+      const next: Partial<Record<SearchEngineKey, SearchEngineTestState>> = {};
+      for (const item of res.results ?? []) {
+        next[item.engine] = item.ok
+          ? { status: 'ok', latencyMs: item.latencyMs, count: item.count }
+          : { status: 'error', latencyMs: item.latencyMs, error: item.error || '不可用' };
+      }
+      setSearchTestStates(next);
     } catch (err) {
-      setSearchTestResult({ ok: false, error: (err as Error).message });
+      const errMsg = (err as Error).message;
+      const failed: Partial<Record<SearchEngineKey, SearchEngineTestState>> = {};
+      for (const eng of searchOrder) failed[eng] = { status: 'error', error: errMsg };
+      setSearchTestStates(failed);
     } finally {
       setSearchTesting(false);
     }
@@ -586,6 +635,7 @@ export default function AISettings() {
                 const enabledIdx = searchOrder.indexOf(engine);
                 const enabled = enabledIdx >= 0;
                 const meta = SEARCH_ENGINE_META[engine];
+                const st = searchTestStates[engine];
                 return (
                   <Flex
                     key={engine}
@@ -609,6 +659,21 @@ export default function AISettings() {
                         <Space size={6}>
                           <Typography.Text strong>{meta.label}</Typography.Text>
                           {enabled && <Tag color="blue" style={{ marginInlineEnd: 0 }}>#{enabledIdx + 1}</Tag>}
+                          {st?.status === 'testing' && (
+                            <Tooltip title="正在测试…">
+                              <LoadingOutlined style={{ color: 'var(--ant-color-primary, #176953)' }} />
+                            </Tooltip>
+                          )}
+                          {st?.status === 'ok' && (
+                            <Tooltip title={`可用${st.latencyMs != null ? ` · ${formatDuration(st.latencyMs)}` : ''}${st.count ? ` · ${st.count} 条结果` : ''}`}>
+                              <CheckCircleFilled style={{ color: 'var(--ant-color-success, #52c41a)' }} />
+                            </Tooltip>
+                          )}
+                          {st?.status === 'error' && (
+                            <Tooltip title={sanitizeSensitiveText(st.error || '测试失败')}>
+                              <CloseCircleFilled style={{ color: 'var(--ant-color-error, #ff4d4f)' }} />
+                            </Tooltip>
+                          )}
                         </Space>
                         <div>
                           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -695,25 +760,6 @@ export default function AISettings() {
               </Typography.Text>
             </div>
           </Flex>
-
-          {searchTestResult && (
-            <Alert
-              showIcon
-              closable
-              onClose={() => setSearchTestResult(null)}
-              type={searchTestResult.ok ? 'success' : 'error'}
-              title={
-                searchTestResult.ok
-                  ? `联网搜索可用（耗时 ${formatDuration(searchTestResult.latencyMs ?? 0)}）`
-                  : '联网搜索测试失败'
-              }
-              description={
-                searchTestResult.ok
-                  ? <Typography.Paragraph ellipsis={{ rows: 3 }} style={{ marginBottom: 0, fontSize: 12 }}>{searchTestResult.preview}</Typography.Paragraph>
-                  : sanitizeSensitiveText(searchTestResult.error || '请检查渠道配置与网络连通性')
-              }
-            />
-          )}
         </Flex>
       </Card>
 

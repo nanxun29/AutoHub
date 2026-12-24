@@ -832,6 +832,28 @@ export default function AIAssistModal({
   const [panelWidth, setPanelWidth] = useState<number>(() => loadPanelWidth());
   const [floatRect, setFloatRect] = useState(() => loadFloatRect());
   useEffect(() => {
+    const clampOnResize = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      setFloatRect((prev) => {
+        const width = Math.max(360, Math.min(prev.width, Math.max(360, vw - 24)));
+        const height = Math.max(380, Math.min(prev.height, Math.max(380, vh - 24)));
+        const x = Math.max(12, Math.min(prev.x, Math.max(12, vw - width - 12)));
+        const y = Math.max(12, Math.min(prev.y, Math.max(12, vh - height - 12)));
+        return x === prev.x && y === prev.y && width === prev.width && height === prev.height
+          ? prev
+          : { x, y, width, height };
+      });
+      setPanelWidth((prev) => {
+        const maxW = Math.max(340, Math.round(vw * 0.85));
+        return prev > maxW ? maxW : prev;
+      });
+    };
+    clampOnResize();
+    window.addEventListener('resize', clampOnResize);
+    return () => window.removeEventListener('resize', clampOnResize);
+  }, []);
+  useEffect(() => {
     onDisplayLayoutChange?.({ mode: displayMode, width: panelWidth });
   }, [displayMode, panelWidth, onDisplayLayoutChange]);
   const updateDisplayMode = (mode: PanelDisplayMode) => {
@@ -2503,7 +2525,7 @@ export default function AIAssistModal({
             </Flex>
           }
           content={
-            <div className="ai-session-list">
+            <div className="ai-session-list" style={themeVars}>
               {sessionsLoading && sessions.length === 0 ? (
                 <Flex justify="center" style={{ padding: '16px 0' }}>
                   <Spin size="small" />
@@ -3206,7 +3228,7 @@ export default function AIAssistModal({
   );
 
   const headerTitle = (
-    <div className="ai-header-title">
+    <div className="ai-header-title" style={themeVars}>
       <RobotOutlined />
       <span>AI 流程助手</span>
       {activeSessionTitle && activeSessionTitle !== DEFAULT_SESSION_TITLE && (
@@ -3249,7 +3271,7 @@ export default function AIAssistModal({
     <Drawer
       open={open}
       placement={effectiveMode}
-      size={responsiveDrawer.fullscreen ? responsiveDrawer.width : panelWidth}
+      size={responsiveDrawer.fullscreen ? responsiveDrawer.width : Math.min(panelWidth, Math.max(340, Math.round((typeof window !== 'undefined' ? window.innerWidth : 1280) * 0.85)))}
       rootClassName={responsiveDrawer.fullscreen ? 'workflow-assistant ai-drawer-fullscreen' : 'workflow-assistant'}
       mask={responsiveDrawer.fullscreen}
       keyboard={!slashMenuOpen && !mentionMenuOpen}
