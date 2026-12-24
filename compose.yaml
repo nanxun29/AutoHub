@@ -7,6 +7,8 @@ services:
       POSTGRES_DB: autohub
     ports:
       - "127.0.0.1:5432:5432"
+    networks:
+      - db-net
     volumes:
       - autohub-data:/var/lib/postgresql/data
     healthcheck:
@@ -14,5 +16,34 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Optional isolated AIO Sandbox (agent-infra/sandbox) for AI script/command execution.
+  # Start with: docker compose --profile sandbox up -d sandbox
+  # Mainland China mirror:
+  #   AUTOHUB_SANDBOX_IMAGE=enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:1.11.0
+  # SECURITY: Never expose port 8080 publicly (binds 127.0.0.1 only, isolated from db-net, zero backend secrets).
+  sandbox:
+    profiles: ["sandbox"]
+    image: ${AUTOHUB_SANDBOX_IMAGE:-ghcr.io/agent-infra/sandbox:1.11.0}
+    security_opt:
+      - seccomp=unconfined
+    ports:
+      - "127.0.0.1:18080:8080"
+    networks:
+      - sandbox-net
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 256
+    healthcheck:
+      test: [CMD-SHELL, curl -fsS http://127.0.0.1:8080/v1/sandbox >/dev/null || exit 1]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  db-net:
+  sandbox-net:
+
 volumes:
   autohub-data:

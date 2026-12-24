@@ -1111,6 +1111,9 @@ type aiToolCall struct {
 	JS          string                 `json:"js,omitempty"`
 	Index       int                    `json:"index,omitempty"`
 	Command     string                 `json:"command,omitempty"`
+	Cwd         string                 `json:"cwd,omitempty"`
+	File        string                 `json:"file,omitempty"`
+	Content     string                 `json:"content,omitempty"`
 }
 
 func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool, hasTestRecognition bool) []aiToolDefinition {
@@ -1633,6 +1636,12 @@ func describeToolCall(call aiToolCall) string {
 		return "保存上传的 PNG"
 	case "copy_template":
 		return "复制模板"
+	case "sandbox_exec":
+		return "沙箱执行命令"
+	case "sandbox_read_file":
+		return "读取沙箱文件"
+	case "sandbox_write_file":
+		return "写入沙箱文件"
 	case "ask_user":
 		return "向用户确认"
 	case "validate_workflow":
@@ -3359,6 +3368,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		DeviceID           string                `json:"deviceId"`
 		AllowDeviceControl bool                  `json:"allowDeviceControl"`
 		AllowShell         bool                  `json:"allowShell"`
+		AllowSandbox       bool                  `json:"allowSandbox"`
 		Action             string                `json:"action"`
 		EditTargets        []editTarget          `json:"editTargets"`
 		SelectedNodeID     string                `json:"selectedNodeId"`
@@ -3476,7 +3486,8 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 			history = append([]aiAssistHistoryItem{{Role: "user", Content: sb.String()}}, history...)
 		}
 	}
-	ws := &assistWorkspace{db: s.db, plugin: pluginID, plugins: selectedPlugins, global: input.GlobalSearch, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
+	sandboxCfg := resolveAISandboxConfig(c.Request.Context(), s.db)
+	ws := &assistWorkspace{db: s.db, plugin: pluginID, plugins: selectedPlugins, global: input.GlobalSearch, allowSandbox: input.AllowSandbox && !input.ReadOnly, sandboxCfg: sandboxCfg, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
 	if isUnsaved {
 		ws.revision = 0
 	} else if ws.revision == 0 && input.TaskID == "" {

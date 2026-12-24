@@ -27,16 +27,18 @@ type assistWorkspace struct {
 	deviceID, parentID, attachmentID            string
 
 	cooldown map[string]time.Time
-	db       *gorm.DB
-	plugin   string
-	plugins  []string
-	global   bool
-	revision int64
-	png      []byte
-	cfg      AIConfig
-	docs     string
-	emit     func(string, any)
-	tasks    []string
+	db           *gorm.DB
+	plugin       string
+	plugins      []string
+	global       bool
+	allowSandbox bool
+	sandboxCfg   effectiveSandboxConfig
+	revision     int64
+	png          []byte
+	cfg          AIConfig
+	docs         string
+	emit         func(string, any)
+	tasks        []string
 }
 
 var workspaceDescriptions = map[string]string{
@@ -50,13 +52,22 @@ var workspaceDescriptions = map[string]string{
 	"todo_read":           "读取本次任务计划",
 	"save_template_image": "将本轮用户上传的 PNG 原图保存到当前插件。name 为目标 PNG 文件名",
 	"copy_template":       "从 source 指定的插件 ID 复制名为 name 的模板到当前插件",
+	"sandbox_exec":        "在隔离的 AIO Sandbox 容器中执行 Shell 命令、Python 或 Node.js 脚本（用于数据处理、脚本验证或调试外部接口，不影响服务端与手机）。",
+	"sandbox_read_file":   "读取隔离沙箱（AIO Sandbox）中的文件内容，file 为绝对路径（如 /home/gem/result.json）。",
+	"sandbox_write_file":  "向隔离沙箱（AIO Sandbox）写入脚本或数据文件，file 为绝对路径（如 /home/gem/script.py），content 为文件内容。",
 }
 
 func (w *assistWorkspace) handles(name string) bool { return workspaceDescriptions[name] != "" }
+func (w *assistWorkspace) sandboxReady(ro bool) bool {
+	return !ro && w.allowSandbox && w.sandboxCfg.Enabled && strings.TrimSpace(w.sandboxCfg.BaseURL) != ""
+}
 func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 	var out []aiToolDefinition
-	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template"} {
+	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template", "sandbox_exec", "sandbox_read_file", "sandbox_write_file"} {
 		if name == "save_template_image" && (ro || len(w.png) == 0 || w.revision <= 0) || name == "copy_template" && (ro || !w.global || w.revision <= 0) {
+			continue
+		}
+		if (name == "sandbox_exec" || name == "sandbox_read_file" || name == "sandbox_write_file") && !w.sandboxReady(ro) {
 			continue
 		}
 		props := gin.H{}
@@ -77,6 +88,18 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 			if name == "copy_template" {
 				required = append(required, "source")
 			}
+		case "sandbox_exec":
+			props["command"] = gin.H{"type": "string", "description": "要在沙箱内执行的 Shell 命令或脚本调用（如 python3 /home/gem/a.py）"}
+			props["cwd"] = gin.H{"type": "string", "description": "可选工作目录，如 /home/gem"}
+			props["timeoutSec"] = gin.H{"type": "integer", "minimum": 1, "description": "可选超时秒数"}
+			required = []string{"command"}
+		case "sandbox_read_file":
+			props["file"] = gin.H{"type": "string", "description": "沙箱内绝对路径，如 /home/gem/output.txt"}
+			required = []string{"file"}
+		case "sandbox_write_file":
+			props["file"] = gin.H{"type": "string", "description": "沙箱内绝对路径，如 /home/gem/run.py"}
+			props["content"] = gin.H{"type": "string", "description": "要写入的文本内容"}
+			required = []string{"file", "content"}
 		default:
 			required = []string{"query"}
 		}
@@ -115,6 +138,24 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 	q := strings.TrimSpace(c.Query)
 	db := w.db.WithContext(ctx)
 	switch c.Tool {
+	case "sandbox_exec":
+		if !w.sandboxReady(ro) {
+			return none, toolAnswer("", errors.New("未开启沙箱执行权限或未在 AI 设置中配置 AIO Sandbox"))
+		}
+		s, err := sandboxExecShell(ctx, w.sandboxCfg, c.Command, c.Cwd, c.TimeoutSec)
+		return none, toolAnswer(s, err)
+	case "sandbox_read_file":
+		if !w.sandboxReady(ro) {
+			return none, toolAnswer("", errors.New("未开启沙箱执行权限或未在 AI 设置中配置 AIO Sandbox"))
+		}
+		s, err := sandboxReadFile(ctx, w.sandboxCfg, c.File)
+		return none, toolAnswer(s, err)
+	case "sandbox_write_file":
+		if !w.sandboxReady(ro) {
+			return none, toolAnswer("", errors.New("未开启沙箱执行权限或未在 AI 设置中配置 AIO Sandbox"))
+		}
+		s, err := sandboxWriteFile(ctx, w.sandboxCfg, c.File, c.Content)
+		return none, toolAnswer(s, err)
 	case "parallel_review":
 		return none, w.review(ctx, c, graph)
 	case "todo_write", "todo_read":

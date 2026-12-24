@@ -747,6 +747,7 @@ const PANEL_MODE_KEY = 'autohub:ai-panel-mode';
 const PANEL_WIDTH_KEY = 'autohub:ai-panel-width';
 const FLOAT_RECT_KEY = 'autohub:ai-float-rect';
 const ALLOW_SHELL_KEY = 'autohub:ai-allow-shell';
+const ALLOW_SANDBOX_KEY = 'autohub:ai-allow-sandbox';
 
 function loadPanelMode(): PanelDisplayMode {
   try {
@@ -789,6 +790,14 @@ function loadFloatRect(): { x: number; y: number; width: number; height: number 
 function loadAllowShell(): boolean {
   try {
     return window.localStorage.getItem(ALLOW_SHELL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function loadAllowSandbox(): boolean {
+  try {
+    return window.localStorage.getItem(ALLOW_SANDBOX_KEY) === '1';
   } catch {
     return false;
   }
@@ -865,6 +874,7 @@ export default function AIAssistModal({
   const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
   const [allowControl, setAllowControl] = useState(true);
   const [allowShell, setAllowShell] = useState<boolean>(() => loadAllowShell());
+  const [allowSandbox, setAllowSandbox] = useState<boolean>(() => loadAllowSandbox());
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>(() => (saved && pluginId.trim() ? [pluginId.trim()] : []));
   useEffect(() => {
     setSelectedPlugins(saved && pluginId.trim() ? [pluginId.trim()] : []);
@@ -1802,6 +1812,7 @@ export default function AIAssistModal({
           deviceId: deviceId ?? '',
           allowDeviceControl: Boolean(deviceId && allowControl && !effectiveReadOnly),
           allowShell: Boolean(deviceId && allowShell && !effectiveReadOnly),
+          allowSandbox: Boolean(allowSandbox && !effectiveReadOnly),
           action: action ?? '',
         }),
         signal: controller.signal,
@@ -3162,6 +3173,14 @@ export default function AIAssistModal({
                   disabled={!deviceId || effectiveReadOnly || loading} onChange={(checked) => {
                     setAllowShell(checked);
                     try { window.localStorage.setItem(ALLOW_SHELL_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
+                  }}/>
+              </Flex>
+              <Flex justify="space-between" align="center">
+                <span>允许沙箱执行</span>
+                <Switch size="small" aria-label="允许沙箱执行" checked={Boolean(allowSandbox && !effectiveReadOnly)}
+                  disabled={effectiveReadOnly || loading} onChange={(checked) => {
+                    setAllowSandbox(checked);
+                    try { window.localStorage.setItem(ALLOW_SANDBOX_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
                   }}/>
               </Flex>
               <Flex justify="space-between" align="center">

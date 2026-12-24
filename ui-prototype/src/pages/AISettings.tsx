@@ -4,6 +4,7 @@ import {
   ArrowUpOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
+  CodeOutlined,
   DownOutlined as MenuIcon,
   EditOutlined as EditIcon,
   GlobalOutlined,
@@ -93,6 +94,19 @@ type AISearchConfig = {
   updatedAt?: string;
 };
 
+type AISandboxConfig = {
+  enabled: boolean;
+  baseUrl: string;
+  urlFromEnv: boolean;
+  envBaseUrl?: string;
+  autoDetected?: boolean;
+  detectedUrl?: string;
+  hasApiKey: boolean;
+  apiKeyHint: string;
+  keyFromEnv: boolean;
+  updatedAt?: string;
+};
+
 const SEARCH_ENGINE_META: Record<SearchEngineKey, { label: string; desc: string }> = {
   tavily: { label: 'Tavily', desc: '专为 AI 设计的联网搜索（需配置 Tavily API Key）' },
   searxng: { label: 'SearXNG', desc: '自建聚合搜索引擎（需配置 SearXNG 服务地址）' },
@@ -131,6 +145,33 @@ export default function AISettings() {
   const [searchTesting, setSearchTesting] = useState(false);
   const [searchTestStates, setSearchTestStates] = useState<Partial<Record<SearchEngineKey, SearchEngineTestState>>>({});
 
+  // AIO Sandbox settings state
+  const [sandboxCfg, setSandboxCfg] = useState<AISandboxConfig | null>(null);
+  const [sandboxEnabled, setSandboxEnabled] = useState(false);
+  const [sandboxUrlInput, setSandboxUrlInput] = useState('');
+  const [sandboxKeyInput, setSandboxKeyInput] = useState('');
+  const [clearSandboxKey, setClearSandboxKey] = useState(false);
+  const [sandboxLoading, setSandboxLoading] = useState(true);
+  const [sandboxSaving, setSandboxSaving] = useState(false);
+  const [sandboxTesting, setSandboxTesting] = useState(false);
+  const [sandboxTestState, setSandboxTestState] = useState<{ status: 'testing' | 'ok' | 'error'; latencyMs?: number; homeDir?: string; error?: string } | null>(null);
+
+  const loadSandboxConfig = useCallback(async () => {
+    setSandboxLoading(true);
+    try {
+      const res = await api<AISandboxConfig>('/ai/sandbox-config');
+      setSandboxCfg(res);
+      setSandboxEnabled(Boolean(res.enabled));
+      setSandboxUrlInput(res.baseUrl ?? '');
+      setSandboxKeyInput('');
+      setClearSandboxKey(false);
+    } catch {
+      // Keep defaults if endpoint not ready
+    } finally {
+      setSandboxLoading(false);
+    }
+  }, []);
+
   const loadSearchConfig = useCallback(async () => {
     setSearchLoading(true);
     try {
@@ -163,7 +204,58 @@ export default function AISettings() {
   useEffect(() => {
     void refresh();
     void loadSearchConfig();
-  }, [refresh, loadSearchConfig]);
+    void loadSandboxConfig();
+  }, [refresh, loadSearchConfig, loadSandboxConfig]);
+
+  const handleSaveSandboxConfig = async () => {
+    setSandboxSaving(true);
+    setSandboxTestState(null);
+    try {
+      const body: Record<string, unknown> = {
+        enabled: sandboxEnabled,
+        baseUrl: sandboxUrlInput.trim(),
+        clearApiKey: clearSandboxKey,
+      };
+      if (!clearSandboxKey && sandboxKeyInput.trim()) {
+        body.apiKey = sandboxKeyInput.trim();
+      }
+      const res = await api<AISandboxConfig>('/ai/sandbox-config', json('PUT', body));
+      setSandboxCfg(res);
+      setSandboxEnabled(Boolean(res.enabled));
+      setSandboxUrlInput(res.baseUrl ?? '');
+      setSandboxKeyInput('');
+      setClearSandboxKey(false);
+      message.success('已保存沙箱配置');
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setSandboxSaving(false);
+    }
+  };
+
+  const handleTestSandboxConfig = async () => {
+    setSandboxTesting(true);
+    setSandboxTestState({ status: 'testing' });
+    try {
+      const res = await api<{ ok: boolean; latencyMs?: number; homeDir?: string; error?: string }>(
+        '/ai/sandbox-config/test',
+        json('POST', {
+          baseUrl: sandboxUrlInput.trim(),
+          apiKey: clearSandboxKey ? '' : sandboxKeyInput.trim(),
+          clearApiKey: clearSandboxKey,
+        }),
+      );
+      setSandboxTestState(
+        res.ok
+          ? { status: 'ok', latencyMs: res.latencyMs, homeDir: res.homeDir }
+          : { status: 'error', latencyMs: res.latencyMs, error: res.error || '连通性测试失败' },
+      );
+    } catch (err) {
+      setSandboxTestState({ status: 'error', error: (err as Error).message });
+    } finally {
+      setSandboxTesting(false);
+    }
+  };
 
   const toggleSearchEngine = (engine: SearchEngineKey, enabled: boolean) => {
     setSearchOrder((prev) => {
@@ -758,6 +850,122 @@ export default function AISettings() {
               <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
                 需在 SearXNG 中启用 JSON 输出格式（format=json）
               </Typography.Text>
+            </div>
+          </Flex>
+        </Flex>
+      </Card>
+
+      <Card
+        loading={sandboxLoading && !sandboxCfg}
+        title={
+          <Space size={8}>
+            <CodeOutlined />
+            <span>代码与命令沙箱（AIO Sandbox）</span>
+            {sandboxTestState?.status === 'testing' && (
+              <Tooltip title="正在测试连通性…">
+                <LoadingOutlined style={{ color: 'var(--ant-color-primary, #176953)' }} />
+              </Tooltip>
+            )}
+            {sandboxTestState?.status === 'ok' && (
+              <Tooltip title={`连通正常${sandboxTestState.latencyMs != null ? ` · ${formatDuration(sandboxTestState.latencyMs)}` : ''}${sandboxTestState.homeDir ? ` · ${sandboxTestState.homeDir}` : ''}`}>
+                <CheckCircleFilled style={{ color: 'var(--ant-color-success, #52c41a)' }} />
+              </Tooltip>
+            )}
+            {sandboxTestState?.status === 'error' && (
+              <Tooltip title={sanitizeSensitiveText(sandboxTestState.error || '测试失败')}>
+                <CloseCircleFilled style={{ color: 'var(--ant-color-error, #ff4d4f)' }} />
+              </Tooltip>
+            )}
+          </Space>
+        }
+        extra={
+          <Space>
+            <Button
+              size="small"
+              icon={<TestIcon />}
+              loading={sandboxTesting}
+              onClick={() => void handleTestSandboxConfig()}
+            >
+              测试连通性
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              loading={sandboxSaving}
+              onClick={() => void handleSaveSandboxConfig()}
+            >
+              保存沙箱配置
+            </Button>
+          </Space>
+        }
+      >
+        <Flex vertical gap={14}>
+          <Flex align="center" justify="space-between" gap={12}>
+            <div>
+              <Typography.Text strong>启用隔离沙箱执行</Typography.Text>
+              <div>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  允许 AI 在独立的 AIO Sandbox 容器中执行 Python/Node/Shell 脚本与读写文件；请仅绑定内网或 127.0.0.1，勿将 8080 端口暴露公网。
+                </Typography.Text>
+              </div>
+            </div>
+            <Switch checked={sandboxEnabled} onChange={setSandboxEnabled} />
+          </Flex>
+
+          <Flex gap={16} wrap>
+            <div style={{ flex: '1 1 260px', minWidth: 240 }}>
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                沙箱服务地址
+              </Typography.Text>
+              <Input
+                value={sandboxUrlInput}
+                allowClear
+                placeholder={
+                  sandboxCfg?.urlFromEnv
+                    ? `环境变量：${sandboxCfg.envBaseUrl || '已设置 AUTOHUB_SANDBOX_URL'}`
+                    : sandboxCfg?.autoDetected && sandboxCfg.detectedUrl
+                      ? `已自动识别：${sandboxCfg.detectedUrl}（留空直接使用）`
+                      : '留空自动识别 http://sandbox:8080 或 http://127.0.0.1:18080'
+                }
+                onChange={(e) => setSandboxUrlInput(e.target.value)}
+              />
+              <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                {sandboxCfg?.autoDetected && sandboxCfg.detectedUrl
+                  ? `已自动发现运行中的沙箱（${sandboxCfg.detectedUrl}），无需手动填写`
+                  : 'Docker Compose 同网段或本机 18080 端口启动后将自动识别，也可手动覆盖'}
+              </Typography.Text>
+            </div>
+
+            <div style={{ flex: '1 1 260px', minWidth: 240 }}>
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                沙箱 API Key（可选）
+              </Typography.Text>
+              <Input.Password
+                value={sandboxKeyInput}
+                disabled={clearSandboxKey}
+                autoComplete="new-password"
+                placeholder={
+                  sandboxCfg?.hasApiKey
+                    ? `已保存（${sandboxCfg.apiKeyHint}），留空保持不变`
+                    : sandboxCfg?.keyFromEnv
+                      ? '当前使用环境变量 AUTOHUB_SANDBOX_API_KEY，输入可覆盖'
+                      : '内网部署可留空'
+                }
+                onChange={(e) => setSandboxKeyInput(e.target.value)}
+              />
+              {sandboxCfg?.hasApiKey && (
+                <div style={{ marginTop: 6 }}>
+                  <Checkbox
+                    checked={clearSandboxKey}
+                    onChange={(e) => {
+                      setClearSandboxKey(e.target.checked);
+                      if (e.target.checked) setSandboxKeyInput('');
+                    }}
+                  >
+                    清除已保存的沙箱 API Key
+                  </Checkbox>
+                </div>
+              )}
             </div>
           </Flex>
         </Flex>

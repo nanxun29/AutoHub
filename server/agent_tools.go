@@ -38,6 +38,12 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 		case "device_shell":
 			p.resources = []string{"device/" + device}
 			p.timeout = 35 * time.Second
+		case "sandbox_exec", "sandbox_write_file":
+			p.resources = []string{"sandbox/default"}
+			p.timeout = 60 * time.Second
+		case "sandbox_read_file":
+			p.parallel = true
+			p.timeout = 20 * time.Second
 		case "capture_widgets", "capture_ocr", "capture_webview_dom", "device_action", "webview_action", "list_apps", "test_recognition", "run_draft_debug":
 			p.resources = []string{"device/" + device}
 			p.timeout = 30 * time.Second
