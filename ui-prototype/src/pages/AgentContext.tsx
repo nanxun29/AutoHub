@@ -63,9 +63,6 @@ export default function AgentContext({plugin, configId, rows, usage, nextModel, 
     <Tabs defaultActiveKey={initialTab} items={[
       {key:'context',label:'上下文用量',children:(
         <Flex vertical gap={14}>
-          {nextWindow && <Typography.Text type="secondary">
-            {busy ? '下轮' : '当前'}模型 · {nextModel} · {nextWindow.toLocaleString()} tokens
-          </Typography.Text>}
           {usage?.Window && capacity ? <>
             <Flex align="center" gap={16} wrap>
               <Progress type="circle" size={80} strokeColor={usage.Tokens/capacity >= 0.85 ? token.colorWarning : token.colorPrimary} percent={Math.min(100, Math.round(100*usage.Tokens/capacity))}/>

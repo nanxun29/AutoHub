@@ -49,6 +49,7 @@ type aiChatThreadSummary struct {
 	Title        string    `json:"title"`
 	MessageCount int       `json:"messageCount"`
 	Revision     int64     `json:"revision"`
+	Running      bool      `json:"running"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
@@ -170,6 +171,7 @@ func (s *server) listAIChatThreads(c *gin.Context) {
 			Title:        title,
 			MessageCount: countJSONArrayItems(t.Messages),
 			Revision:     t.Revision,
+			Running:      aiSessions.isRunning(scopeID, t.ID),
 			CreatedAt:    t.CreatedAt,
 			UpdatedAt:    t.UpdatedAt,
 		})
@@ -235,7 +237,35 @@ func (s *server) getAIChatThread(c *gin.Context) {
 	if strings.TrimSpace(rec.Title) == "" {
 		rec.Title = defaultAIThreadTitle
 	}
-	c.JSON(200, rec)
+	resp := gin.H{
+		"id":        rec.ID,
+		"scopeId":   rec.ScopeID,
+		"title":     rec.Title,
+		"messages":  rec.Messages,
+		"compact":   rec.Compact,
+		"revision":  rec.Revision,
+		"createdAt": rec.CreatedAt,
+		"updatedAt": rec.UpdatedAt,
+		"running":   false,
+	}
+	if run := aiSessions.get(scopeID, sessionID); run != nil {
+		msgs, rev, lastSeq, running, assistantID, tasks, completed, stage, progress, retries := run.liveState()
+		if running {
+			resp["messages"] = msgs
+			if rev > rec.Revision {
+				resp["revision"] = rev
+			}
+			resp["running"] = true
+			resp["activeAssistantId"] = assistantID
+			resp["lastSeq"] = lastSeq
+			resp["tasks"] = tasks
+			resp["completed"] = completed
+			resp["stage"] = stage
+			resp["progress"] = progress
+			resp["retries"] = retries
+		}
+	}
+	c.JSON(200, resp)
 }
 
 func (s *server) saveAIChatThread(c *gin.Context) {
@@ -368,6 +398,10 @@ func (s *server) deleteAIChatThread(c *gin.Context) {
 	noStore(c)
 	scopeID := strings.TrimSpace(c.Param("id"))
 	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	if run := aiSessions.get(scopeID, sessionID); run != nil {
+		run.stop()
+		aiSessions.removeIfSame(run)
+	}
 	op := s.db.WithContext(c.Request.Context()).
 		Where("id = ? AND scope_id = ?", sessionID, scopeID).
 		Delete(&AIChatThread{})

@@ -708,7 +708,7 @@ class Repository(private val context: Context) {
                             try {
                                 debugBar.start(id, debug, breakpoints)
                                 val initialVars = item.optJSONObject("configuration")?.optJSONObject("vars")?.toString().orEmpty()
-                                maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, if (debug) node else "", initialVars)) { reports.trySend(it) }
+                                maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, node, initialVars)) { reports.trySend(it) }
                             } finally {
                                 debugBar.finish()
                                 reports.close()

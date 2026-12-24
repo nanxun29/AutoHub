@@ -244,3 +244,30 @@ func TestTodoWriteAppendOnly(t *testing.T) {
 		t.Fatalf("append failed: %+v tasks=%v completed=%v", out, w.tasks, w.completed)
 	}
 }
+
+func TestIsolateSingleNodeDraft(t *testing.T) {
+	wf := Workflow{
+		Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主任务", Entry: "n1"}}},
+		Nodes: []WorkflowNode{
+			{ID: "n1", Label: "节点1", Recognition: "DirectHit", Action: "DoNothing", Next: "n2", OnError: "n3"},
+			{ID: "n2", Label: "节点2", Recognition: "DirectHit", Action: "DoNothing", NextBranches: []string{"n3"}},
+			{ID: "n3", Label: "节点3", Recognition: "DirectHit", Action: "DoNothing", RecognitionOptions: RecognitionOptions{ROIReference: "n1"}},
+		},
+	}
+	isolated, ok := isolateSingleNodeDraft(wf, "n1")
+	if !ok {
+		t.Fatal("expected n1 to be isolated")
+	}
+	if isolated.Nodes[0].Next != "" || isolated.Nodes[0].OnError != "" || len(isolated.Nodes[0].NextBranches) != 0 {
+		t.Fatalf("expected n1 links cleared, got %+v", isolated.Nodes[0])
+	}
+	if wf.Nodes[0].Next != "n2" {
+		t.Fatal("original workflow was mutated")
+	}
+	if _, ok := isolateSingleNodeDraft(wf, "n3"); ok {
+		t.Fatal("expected node with ROIReference to defer to Android isolateNode")
+	}
+	if _, ok := isolateSingleNodeDraft(wf, "sub:n1"); ok {
+		t.Fatal("expected subflow node to defer to Android isolateNode")
+	}
+}

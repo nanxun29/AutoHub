@@ -342,6 +342,7 @@ type ChatSessionMeta = {
   title: string;
   messageCount: number;
   revision: number;
+  running?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -1113,6 +1114,7 @@ export default function AIAssistModal({
     sessionId: string;
     scope: string;
     scopeKey: string;
+    serverManaged?: boolean;
     controller: AbortController;
     assistantId: string;
     taskId: string;
@@ -1199,7 +1201,6 @@ export default function AIAssistModal({
   const effectiveReadOnly = locked || permissionMode === 'readonly';
   const readOnlyNow = useRef(effectiveReadOnly);
   readOnlyNow.current = effectiveReadOnly;
-  const [lostDevice,setLostDevice] = useState(false);
 
   const handlePermissionChange = (mode: PermissionMode) => {
     setPermissionMode(mode);
@@ -1213,6 +1214,14 @@ export default function AIAssistModal({
   }, [graph.nodes, selectedNodeId]);
 
   const onlineDevices = useMemo(() => devices.filter((d) => online(d)), [devices]);
+  const deviceOptions = useMemo(() => {
+    const list = onlineDevices.map((d) => ({ value: d.id, label: d.name }));
+    if (deviceId && !list.some((item) => item.value === deviceId)) {
+      const existing = devices.find((d) => d.id === deviceId);
+      if (existing) list.unshift({ value: existing.id, label: existing.name });
+    }
+    return list;
+  }, [onlineDevices, devices, deviceId]);
 
   const slashQuery = useMemo(() => {
     const match = input.match(/^\/([a-zA-Z]*)$/);
@@ -1302,17 +1311,24 @@ export default function AIAssistModal({
     if (slashMenuOpen) commandList.current?.children[slashActiveIdx]?.scrollIntoView({block:'nearest'});
   }, [slashActiveIdx, slashMenuOpen]);
 
-  useEffect(() => {
-    if (deviceId && !onlineDevices.some((d) => d.id === deviceId)) {
-      setLostDevice(true);
-      setDeviceId(undefined);
-    }
-  }, [onlineDevices, deviceId]);
-
   const loadServerThread = async (scope: string, sessionId: string) => {
     const state = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
     syncState.current = state;
-    const res = await api<{ id: string; title?: string; messages?: ChatMessage[]; revision?: number; compact?: StoredSummary }>(
+    const res = await api<{
+      id: string;
+      title?: string;
+      messages?: ChatMessage[];
+      revision?: number;
+      compact?: StoredSummary;
+      running?: boolean;
+      activeAssistantId?: string;
+      lastSeq?: number;
+      tasks?: string[];
+      completed?: number[];
+      stage?: string;
+      progress?: Usage;
+      retries?: number;
+    }>(
       `/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sessionId)}`,
     );
     if (syncState.current !== state) return;
@@ -1331,11 +1347,30 @@ export default function AIAssistModal({
     const stored = stripHeavyFields(remote);
     state.written = JSON.stringify([sessionId, stored, persistSummary(restored, scope, remote, stored)]);
     setSyncError('');
+    activeSessionRef.current = sessionId;
     setActiveSessionId(sessionId);
     writeActiveSessionId(scopeKey, sessionId);
     setMessages(remote);
     setVisibleCount(30);
     setError('');
+    if (res.running && res.activeAssistantId) {
+      void subscribeServerSession(
+        scope,
+        sessionId,
+        res.activeAssistantId,
+        res.lastSeq ?? 0,
+        remote,
+        state.revision,
+        '',
+        {
+          initialTasks: res.tasks ?? [],
+          initialCompleted: res.completed ?? [],
+          initialStage: res.stage ?? '',
+          initialProgress: res.progress,
+          initialRetries: res.retries ?? 0,
+        },
+      );
+    }
   };
 
   // Handle plugin/scope switches & unsaved -> saved first-save migration.
@@ -1788,6 +1823,345 @@ export default function AIAssistModal({
     }
   };
 
+  const subscribeServerSession = async (
+    scope: string,
+    sid: string,
+    assistantId: string,
+    afterSeq: number,
+    initialMessages: ChatMessage[],
+    initialRevision: number,
+    taskId: string,
+    opts?: {
+      initialTasks?: string[];
+      initialCompleted?: number[];
+      initialStage?: string;
+      initialProgress?: Usage;
+      initialRetries?: number;
+    },
+  ) => {
+    if (bgStreamsRef.current.has(sid)) return;
+    const controller = new AbortController();
+    const stream: ActiveSessionStream = {
+      sessionId: sid,
+      scope,
+      scopeKey,
+      serverManaged: true,
+      controller,
+      assistantId,
+      taskId,
+      syncState: syncState.current,
+      compact,
+      messages: initialMessages,
+      tasks: opts?.initialTasks ?? [],
+      completed: opts?.initialCompleted ?? [],
+      stage: opts?.initialStage ?? '',
+      progress: opts?.initialProgress,
+      retries: opts?.initialRetries ?? 0,
+      outcome: '',
+      error: '',
+    };
+    stream.syncState.revision = Math.max(stream.syncState.revision, initialRevision);
+    bgStreamsRef.current.set(sid, stream);
+    syncStreamingIds();
+    setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, running: true } : s)));
+
+    const isActive = () => activeSessionRef.current === sid;
+    const updateStreamMessages = (updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      stream.messages = updater(stream.messages);
+      if (isActive()) setMessages(stream.messages);
+    };
+    const markSynced = (rev?: number) => {
+      if (typeof rev === 'number' && rev > 0) {
+        stream.syncState.revision = rev;
+      }
+      const stored = stripHeavyFields(stream.messages);
+      stream.syncState.written = JSON.stringify([sid, stored, persistSummary(stream.compact, scope, stream.messages, stored)]);
+    };
+    const appendErrorToAssistant = (errText: string) => {
+      const note = errText.trim();
+      if (!note) return;
+      updateStreamMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== assistantId) return m;
+          const nextContent = m.content ? `${m.content}\n\n${note}` : note;
+          return {
+            ...m,
+            content: nextContent,
+            parts: [...(m.parts ?? []), { type: 'text', text: note }],
+          };
+        }),
+      );
+    };
+    const finalizeRunningSteps = (reason: string) => {
+      updateStreamMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== assistantId) return m;
+          const patchStep = (s: ToolStep): ToolStep =>
+            s.status === 'running' ? { ...s, status: 'done', ok: false, summary: s.summary || reason } : s;
+          return {
+            ...m,
+            toolSteps: m.toolSteps?.map(patchStep),
+            parts: m.parts?.map((p) => (p.type === 'tool' ? { type: 'tool', step: patchStep(p.step) } : p)),
+          };
+        }),
+      );
+    };
+
+    if (isActive()) {
+      setProgress(stream.progress);
+      setRetries(stream.retries);
+      setTaskNotice('');
+      setSnapshot(undefined);
+      setTasks(stream.tasks);
+      setCompleted(stream.completed);
+      setLoading(true);
+      setOutcome('');
+      setStreamingId(assistantId);
+      setStreamingStage(stream.stage);
+      setError('');
+      setMessages(stream.messages);
+    }
+
+    const toolStarts = new Map<string, number>();
+    let reasoningStart: number | undefined;
+    let reasoningMs = 0;
+    const finishReasoning = () => {
+      if (reasoningStart == null) return;
+      reasoningMs += performance.now() - reasoningStart;
+      reasoningStart = undefined;
+      const duration = Math.round(reasoningMs);
+      updateStreamMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, reasoningMs: duration } : m)));
+    };
+
+    let undoRecordedForTurn = false;
+    let syncedLiveThisTurn = false;
+    let needReloadOnSync = false;
+    let pendingText = '';
+    let frame = 0;
+    const flushText = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (!pendingText) return;
+      const chunk = pendingText;
+      pendingText = '';
+      updateStreamMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? { ...m, content: m.content + chunk, parts: appendTextPart(m.parts, chunk) }
+            : m,
+        ),
+      );
+    };
+
+    const handleEventBlock = (block: string) => {
+      const lines = block.split('\n');
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/\r$/, '');
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(dataLines.join('\n'));
+      } catch {
+        return;
+      }
+      if (eventName !== 'delta') flushText();
+      if (eventName === 'sync') {
+        if (parsed?.running === false) needReloadOnSync = true;
+        return;
+      }
+      if (eventName === 'context') { stream.progress = parsed; if (isActive()) setProgress(parsed); return; }
+      if (eventName === 'retry') { stream.retries += 1; if (isActive()) setRetries(stream.retries); return; }
+      if (eventName === 'review') return;
+      if (eventName === 'tasks') {
+        stream.tasks = parsed.tasks ?? [];
+        stream.completed = parsed.completed ?? [];
+        if (isActive()) { setTasks(stream.tasks); setCompleted(stream.completed); }
+        return;
+      }
+      if (eventName === 'resources') { onResources(parsed.revision, parsed.images); return; }
+      if (eventName === 'reasoning') reasoningStart ??= performance.now();
+      else if (eventName !== 'status') finishReasoning();
+
+      if (eventName === 'delta' && typeof parsed.text === 'string' && parsed.text) {
+        stream.stage = '';
+        if (isActive()) setStreamingStage('');
+        pendingText += parsed.text;
+        if (!frame) frame = requestAnimationFrame(flushText);
+      } else if (eventName === 'reasoning' && typeof parsed.text === 'string' && parsed.text) {
+        updateStreamMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, reasoning: (m.reasoning ?? '') + parsed.text } : m)),
+        );
+      } else if (eventName === 'status' && typeof parsed.stage === 'string') {
+        stream.stage = parsed.stage;
+        if (isActive()) setStreamingStage(parsed.stage);
+      } else if (eventName === 'tool_call' && parsed?.id) {
+        stream.stage = '';
+        if (isActive()) setStreamingStage('');
+        toolStarts.set(parsed.id, performance.now());
+        const step: ToolStep = { id: parsed.id, tool: parsed.tool, label: parsed.label || parsed.tool, status: 'running' };
+        updateStreamMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? { ...m, toolSteps: [...(m.toolSteps ?? []), step], parts: [...(m.parts ?? []), { type: 'tool', step }] }
+              : m,
+          ),
+        );
+      } else if (eventName === 'tool_result' && parsed?.id) {
+        const start = toolStarts.get(parsed.id);
+        const durationMs = start == null ? undefined : Math.round(performance.now() - start);
+        toolStarts.delete(parsed.id);
+        updateStreamMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            const patchStep = (s: ToolStep): ToolStep =>
+              s.id === parsed.id
+                ? { ...s, status: 'done', durationMs, ok: Boolean(parsed.ok), summary: parsed.summary, imageBase64: parsed.imageBase64 }
+                : s;
+            return {
+              ...m,
+              toolSteps: (m.toolSteps ?? []).map(patchStep),
+              parts: (m.parts ?? []).map((p) => (p.type === 'tool' ? { type: 'tool', step: patchStep(p.step) } : p)),
+            };
+          }),
+        );
+      } else if (eventName === 'workflow_update' && parsed?.workflow) {
+        const wf = parsed.workflow as WorkflowPayload;
+        if (liveSync && !effectiveReadOnly && !readOnlyNow.current) {
+          onApply(scopedProposal(wf), { recordUndo: !undoRecordedForTurn });
+          undoRecordedForTurn = true;
+          syncedLiveThisTurn = true;
+        }
+        const liveProposal: ChatProposal = {
+          summary: parsed.summary || '已实时更新画布节点',
+          workflow: wf,
+          valid: Boolean(parsed.valid),
+          validationError: parsed.validationError,
+          applied: syncedLiveThisTurn,
+          liveSynced: syncedLiveThisTurn,
+        };
+        updateStreamMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, proposal: liveProposal } : m)));
+      } else if (eventName === 'ask_user' && parsed?.question) {
+        const q = parsed as ChatQuestion;
+        updateStreamMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, question: q } : m)));
+      } else if (eventName === 'done') {
+        const res = parsed as AssistResponse & { sessionRevision?: number };
+        stream.outcome = res.question ? '等待输入' : res.workflow && !res.valid ? '待修正' : '已完成';
+        if (isActive()) setOutcome(stream.outcome);
+        const replyText = (res.reply || res.summary || '已收到你的消息。').trim();
+        const proposal: ChatProposal | undefined = res.workflow
+          ? {
+              summary: res.summary || '已生成工作流修改方案',
+              changes: nodeChanges(graph, res.workflow),
+              workflow: res.workflow,
+              valid: res.valid,
+              validationError: res.validationError,
+              repaired: res.repaired,
+              applied: syncedLiveThisTurn,
+              liveSynced: syncedLiveThisTurn,
+            }
+          : undefined;
+        const finalToolMap = new Map(
+          (res.toolSteps ?? []).map((t) => [
+            t.id,
+            { id: t.id, tool: t.tool, label: t.label, status: 'done' as const, ok: t.ok, summary: t.summary, imageBase64: t.imageBase64 },
+          ]),
+        );
+        updateStreamMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            const nextParts: ChatPart[] = (m.parts ?? [])
+              .map((p): ChatPart =>
+                p.type === 'tool'
+                  ? { type: 'tool', step: { ...p.step, status: 'done', ...finalToolMap.get(p.step.id) } }
+                  : { type: 'text', text: p.text.trim() },
+              )
+              .filter((p) => p.type === 'tool' || p.text.length > 0);
+            if (nextParts.length === 0) {
+              for (const step of finalToolMap.values()) nextParts.push({ type: 'tool', step });
+              if (replyText) nextParts.push({ type: 'text', text: replyText });
+            } else if (nextParts[nextParts.length - 1].type === 'tool' && replyText) {
+              const prefix = nextParts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n\n');
+              const tail = replyText.startsWith(prefix) ? replyText.slice(prefix.length).trim() : replyText;
+              if (tail) nextParts.push({ type: 'text', text: tail });
+            }
+            return {
+              ...m,
+              content: replyText,
+              parts: nextParts,
+              reasoning: res.reasoning || m.reasoning,
+              model: res.model,
+              toolSteps: finalToolMap.size > 0 ? Array.from(finalToolMap.values()) : m.toolSteps,
+              proposal,
+              question: res.question ?? m.question,
+            };
+          }),
+        );
+        markSynced(res.sessionRevision);
+      } else if (eventName === 'stopped') {
+        stream.outcome = '已取消';
+        if (isActive()) setOutcome('已取消');
+        if (!parsed?.receivedAny) {
+          updateStreamMessages((prev) => prev.filter((m) => m.id !== assistantId));
+        } else {
+          finalizeRunningSteps('已手动停止');
+        }
+        markSynced(parsed?.sessionRevision);
+      } else if (eventName === 'error') {
+        stream.outcome = '执行失败';
+        if (isActive()) setOutcome('执行失败');
+        finalizeRunningSteps('执行中断');
+        appendErrorToAssistant(parsed?.error || 'AI 生成失败');
+        markSynced(parsed?.sessionRevision);
+      }
+    };
+
+    try {
+      const response = await fetch(
+        `/api/v1/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sid)}/stream?after=${afterSeq}`,
+        {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+        },
+      );
+      if (!response.ok || !response.body) {
+        if (response.status === 401) {
+          window.dispatchEvent(new Event('autohub:unauthorized'));
+        }
+        return;
+      }
+      await readAssistantStream(response.body, handleEventBlock, controller.signal);
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') {
+        return;
+      }
+    } finally {
+      flushText();
+      if (bgStreamsRef.current.get(sid) === stream) {
+        bgStreamsRef.current.delete(sid);
+        syncStreamingIds();
+      }
+      setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, running: false, updatedAt: new Date().toISOString() } : s)));
+      if (isActive()) {
+        setLoading(false);
+        setStreamingId(null);
+        setStreamingStage('');
+        if (needReloadOnSync) {
+          void loadServerThread(scope, sid);
+        }
+      }
+    }
+  };
+
   const sendHistory = async (
     historyMessages: ChatMessage[],
     action?: SlashActionKey,
@@ -1810,6 +2184,7 @@ export default function AIAssistModal({
                 title,
                 messageCount: historyMessages.length,
                 revision: 0,
+                running: Boolean(serverScopeId),
                 createdAt: now,
                 updatedAt: now,
               },
@@ -1818,7 +2193,6 @@ export default function AIAssistModal({
       );
     }
     if (busyTask || bgStreamsRef.current.has(sid)) return;
-    const controller = new AbortController();
     autoScrollRef.current = true;
     setShowScrollBottom(false);
 
@@ -1833,6 +2207,68 @@ export default function AIAssistModal({
       parts: [],
       createdAt: Date.now(),
     };
+
+    if (serverScopeId) {
+      const outgoing = applies(compact, memoryPlugin, historyMessages)
+        ? [{ role: 'user' as const, content: '历史进度摘要（以最新要求为准）\n' + compact.summary, proposal: undefined }, ...historyMessages.slice(compact.prefix.length)]
+        : historyMessages;
+      const historyPayload = outgoing.slice(-60).map((m) => ({
+        role: m.role,
+        content: m.proposal?.summary ? `${m.content}\n[已提供修改方案：${m.proposal.summary}]` : m.content,
+      }));
+      const threadPayload = stripHeavyFields(historyMessages);
+      const currentMeta = sessions.find((s) => s.id === sid);
+      const titleHint = currentMeta?.title && currentMeta.title !== DEFAULT_SESSION_TITLE
+        ? currentMeta.title
+        : deriveSessionTitle(historyMessages);
+      try {
+        const started = await api<{ sessionId: string; assistantId: string; revision: number; running: boolean }>(
+          `/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions/${encodeURIComponent(sid)}/runs`,
+          json('POST', {
+            taskId,
+            revision,
+            globalSearch,
+            pluginIds: selectedPlugins,
+            originalPNG: freshPNG,
+            attachmentID: lastUser?.attachmentId,
+            configId: configId ?? '',
+            messages: historyPayload,
+            threadMessages: threadPayload,
+            assistantId,
+            title: titleHint,
+            compact: persistSummary(compact, serverScopeId, historyMessages, threadPayload),
+            graph,
+            imageBase64: imageBase64 ?? '',
+            editTargets: editTargets.map(({ id, scope }) => ({ id, scope: scope || '' })),
+            selectedNodeId: selectedNodeId ?? '',
+            readOnly: effectiveReadOnly,
+            deviceId: deviceId ?? '',
+            allowDeviceControl: Boolean(deviceId && allowControl && !effectiveReadOnly),
+            allowShell: Boolean(deviceId && allowShell && !effectiveReadOnly),
+            allowSandbox: Boolean(allowSandbox && !effectiveReadOnly),
+            action: action ?? '',
+          }),
+        );
+        await subscribeServerSession(
+          serverScopeId,
+          sid,
+          started.assistantId || assistantId,
+          0,
+          [...historyMessages, { ...initialAssistantMsg, id: started.assistantId || assistantId }],
+          started.revision ?? 1,
+          taskId,
+        );
+      } catch (err) {
+        const errText = (err as Error).message || 'AI 会话启动失败';
+        setMessages([
+          ...historyMessages,
+          { ...initialAssistantMsg, content: errText, parts: [{ type: 'text', text: errText }] },
+        ]);
+      }
+      return;
+    }
+
+    const controller = new AbortController();
     const stream: ActiveSessionStream = {
       sessionId: sid,
       scope: serverScopeId,
@@ -2338,8 +2774,18 @@ export default function AIAssistModal({
   };
 
   const handleStop = async () => {
+    const sid = activeSessionRef.current;
+    const activeStream = sid ? bgStreamsRef.current.get(sid) : undefined;
+    if (serverScopeId && sid && (activeStream?.serverManaged || loading)) {
+      try {
+        await api(`/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions/${encodeURIComponent(sid)}/stop`, { method: 'POST' });
+        return;
+      } catch {
+        message.warning('停止请求未确认，请检查会话状态');
+        return;
+      }
+    }
     const id = activeTask.current;
-    const activeStream = activeSessionRef.current ? bgStreamsRef.current.get(activeSessionRef.current) : undefined;
     if (!id) { activeStream?.controller.abort(); return; }
     // A stop click can precede the response headers for a large attachment.
     for (let attempt = 0; attempt < 5 && activeTask.current === id; attempt++) {
@@ -2737,7 +3183,15 @@ export default function AIAssistModal({
           open={sessionsOpen}
           onOpenChange={(next) => {
             setSessionsOpen(next);
-            if (!next) setRenamingSessionId(null);
+            if (!next) {
+              setRenamingSessionId(null);
+            } else if (serverScopeId) {
+              api<{ sessions?: ChatSessionMeta[] }>(`/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions`)
+                .then((res) => {
+                  if (Array.isArray(res?.sessions)) setSessions(res.sessions);
+                })
+                .catch(() => { /* ignore transient refresh failure */ });
+            }
           }}
           title={
             <Flex align="center" justify="space-between" gap={8}>
@@ -2765,7 +3219,7 @@ export default function AIAssistModal({
                 sessions.map((s) => {
                   const isActive = s.id === activeSessionId;
                   const isRenaming = renamingSessionId === s.id;
-                  const isSessionStreaming = streamingSessionIds.includes(s.id);
+                  const isSessionStreaming = Boolean(s.running) || streamingSessionIds.includes(s.id);
                   return (
                     <div
                       key={s.id}
@@ -3269,18 +3723,19 @@ export default function AIAssistModal({
               allowClear
               size="small"
               aria-label="助手设备"
-              placeholder={onlineDevices.length > 0 ? '选择设备' : '暂无在线设备'}
-              disabled={onlineDevices.length === 0}
+              placeholder={deviceOptions.length > 0 ? '选择设备' : '暂无在线设备'}
+              disabled={deviceOptions.length === 0}
               variant="filled" style={{ maxWidth: '100%', width: 148 }}
               value={deviceId}
-              onChange={id=>{setLostDevice(false);setDeviceId(id);}}
-              options={onlineDevices.map((d) => ({ value: d.id, label: d.name }))}
+              onChange={(id) => setDeviceId(id)}
+              options={deviceOptions}
             />
             {plugins.length > 0 && (
               <Select
                 mode="multiple"
-                allowClear={false}
+                allowClear
                 showSearch={false}
+                menuItemSelectedIcon={null}
                 maxTagCount={1}
                 maxTagPlaceholder={(omitted) => `+${omitted.length}`}
                 size="small"
@@ -3295,7 +3750,6 @@ export default function AIAssistModal({
                 options={plugins.map((p) => ({ value: p.id, label: p.name || p.id }))}
               />
             )}
-          {lostDevice && <Typography.Text type="warning" role="status">设备已离线，请重新选择</Typography.Text>}
           {globalSearch && <Typography.Text type="secondary">搜索所有插件</Typography.Text>}
         </div>
           {mentionMenuOpen && (

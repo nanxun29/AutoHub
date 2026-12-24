@@ -1499,12 +1499,12 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 				Type: "function",
 				Function: aiToolFunctionSchema{
 					Name:        "run_draft_debug",
-					Description: "将当前画布工作流打包并在关联真机上直接试跑一次，等待运行结束并返回执行状态、日志和失败现场截图，用于闭环验证与自动修复。",
+					Description: "将当前画布工作流打包并在关联真机上直接试跑一次，等待运行结束并返回执行状态、日志和失败现场截图；传入 debugNode 时仅单独执行该单个节点（不继续执行后续节点）。",
 					Parameters: map[string]any{
 						"type": "object",
 						"properties": map[string]any{
 							"entry":      map[string]any{"type": "string", "description": "可选入口节点 id（留空则使用 manifest.tasks[0].entry）"},
-							"debugNode":  map[string]any{"type": "string", "description": "可选仅调试单个节点或从指定节点开始调试的节点 id"},
+							"debugNode":  map[string]any{"type": "string", "description": "可选：传入节点 id 时仅单独执行该节点（不触发后续 next/onError）"},
 							"timeoutSec": map[string]any{"type": "integer", "description": "可选超时时间（秒），不传则不限超时"},
 						},
 					},
@@ -2707,6 +2707,35 @@ func (s *server) makeRecentRunsFetcher(pluginID string) func(ctx context.Context
 	}
 }
 
+// isolateSingleNodeDraft prepares a single-node draft for top-level non-loop nodes
+// without cross-node ROI/coordinate dependencies so single-node AI runs work even
+// before an Android client APK upgrade. Updated Android clients also honor payload["node"].
+func isolateSingleNodeDraft(graph Workflow, debugNode string) (Workflow, bool) {
+	if debugNode == "" || strings.Contains(debugNode, ":") {
+		return graph, false
+	}
+	idx := -1
+	for i := range graph.Nodes {
+		if graph.Nodes[i].ID == debugNode {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return graph, false
+	}
+	n := graph.Nodes[idx]
+	if n.Loop != nil || n.BreakLoop || n.ReturnTo != "" || n.Subflow != nil ||
+		strings.TrimSpace(n.ROIReference) != "" || len(n.Coordinates) > 0 {
+		return graph, false
+	}
+	isolated := cloneWorkflow(graph)
+	isolated.Nodes[idx].Next = ""
+	isolated.Nodes[idx].NextBranches = nil
+	isolated.Nodes[idx].OnError = ""
+	return isolated, true
+}
+
 func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput {
 	return func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput {
 		debugNode = strings.TrimSpace(debugNode)
@@ -2716,14 +2745,21 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		if !s.debug.ready(deviceID) {
 			return aiToolOutput{OK: false, Summary: "设备未就绪", TextForLLM: "当前设备未建立调试通道或版本不支持草稿调试，请确认设备在线且 AutoHub 辅助服务已启动。"}
 		}
-		archive, err := packageWorkflow(graph, images, models...)
+		packGraph := graph
+		entry = strings.TrimSpace(entry)
+		if debugNode != "" {
+			if isolated, ok := isolateSingleNodeDraft(graph, debugNode); ok {
+				packGraph = isolated
+				entry = debugNode
+			}
+		}
+		archive, err := packageWorkflow(packGraph, images, models...)
 		if err != nil {
 			return aiToolOutput{OK: false, Summary: "草稿打包失败", TextForLLM: "当前草稿编译打包失败，请先修复校验错误：" + err.Error()}
 		}
 		if err := s.checkArchiveCapabilities(deviceID, archive); err != nil {
 			return aiToolOutput{OK: false, Summary: "设备能力不匹配", TextForLLM: err.Error()}
 		}
-		entry = strings.TrimSpace(entry)
 		taskName := graph.Manifest.Name
 		if entry == "" {
 			if len(graph.Manifest.Tasks) == 0 {
