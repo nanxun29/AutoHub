@@ -1106,6 +1106,7 @@ function Manager({
     };
   });
   const aiFabDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+  const aiFabSuppressClickRef = useRef(false);
   useEffect(() => {
     const clampFab = () => {
       const bottomPad = window.innerWidth <= 767 ? 128 : 56;
@@ -3294,55 +3295,71 @@ function Manager({
           </PageContainer>
         </ProLayout>
         {!globalAiOpen && (
-          <Tooltip title="AI 流程助手（可拖动位置）">
-            <button
-              type="button"
-              className="ai-global-fab"
-              aria-label="AI 流程助手"
-              style={{ left: aiFabPos.x, top: aiFabPos.y }}
-              onPointerDown={(e) => {
-                e.currentTarget.setPointerCapture(e.pointerId);
-                aiFabDragRef.current = {
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  origX: aiFabPos.x,
-                  origY: aiFabPos.y,
-                  moved: false,
-                };
-              }}
-              onPointerMove={(e) => {
-                const drag = aiFabDragRef.current;
-                if (!drag) return;
-                const dx = e.clientX - drag.startX;
-                const dy = e.clientY - drag.startY;
-                if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+          <button
+            type="button"
+            className="ai-global-fab"
+            aria-label="AI 流程助手"
+            title="AI 流程助手（可拖动位置）"
+            style={{ left: aiFabPos.x, top: aiFabPos.y }}
+            onPointerDown={(e) => {
+              aiFabSuppressClickRef.current = false;
+              aiFabDragRef.current = {
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: aiFabPos.x,
+                origY: aiFabPos.y,
+                moved: false,
+              };
+            }}
+            onPointerMove={(e) => {
+              const drag = aiFabDragRef.current;
+              if (!drag) return;
+              const dx = e.clientX - drag.startX;
+              const dy = e.clientY - drag.startY;
+              const threshold = e.pointerType === 'touch' ? 12 : 5;
+              if (!drag.moved && Math.hypot(dx, dy) < threshold) return;
+              if (!drag.moved) {
                 drag.moved = true;
-                const nx = Math.max(12, Math.min(window.innerWidth - 56, drag.origX + dx));
-                const ny = Math.max(12, Math.min(window.innerHeight - 56, drag.origY + dy));
-                setAiFabPos({ x: nx, y: ny });
-              }}
-              onPointerUp={(e) => {
-                const drag = aiFabDragRef.current;
-                aiFabDragRef.current = null;
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                }
-                if (!drag) return;
-                if (drag.moved) {
-                  const nx = Math.max(12, Math.min(window.innerWidth - 56, drag.origX + (e.clientX - drag.startX)));
-                  const ny = Math.max(12, Math.min(window.innerHeight - 56, drag.origY + (e.clientY - drag.startY)));
-                  try { localStorage.setItem('autohub:ai-fab-pos', JSON.stringify({ x: nx, y: ny })); } catch { /* ignore */ }
-                } else {
-                  setGlobalAiOpen(true);
-                  setGlobalAiNotice('');
-                }
-              }}
-            >
-              <Badge dot={Boolean(globalAiNotice)} size="small">
-                <RobotOutlined style={{ fontSize: 20, color: '#fff' }} />
-              </Badge>
-            </button>
-          </Tooltip>
+                aiFabSuppressClickRef.current = true;
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+              }
+              const bottomPad = window.innerWidth <= 767 ? 128 : 56;
+              const nx = Math.max(12, Math.min(window.innerWidth - 56, drag.origX + dx));
+              const ny = Math.max(12, Math.min(window.innerHeight - bottomPad, drag.origY + dy));
+              setAiFabPos({ x: nx, y: ny });
+            }}
+            onPointerUp={(e) => {
+              const drag = aiFabDragRef.current;
+              aiFabDragRef.current = null;
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+              }
+              if (drag?.moved) {
+                const bottomPad = window.innerWidth <= 767 ? 128 : 56;
+                const nx = Math.max(12, Math.min(window.innerWidth - 56, drag.origX + (e.clientX - drag.startX)));
+                const ny = Math.max(12, Math.min(window.innerHeight - bottomPad, drag.origY + (e.clientY - drag.startY)));
+                try { localStorage.setItem('autohub:ai-fab-pos', JSON.stringify({ x: nx, y: ny })); } catch { /* ignore */ }
+              }
+            }}
+            onPointerCancel={(e) => {
+              aiFabDragRef.current = null;
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+              }
+            }}
+            onClick={() => {
+              if (aiFabSuppressClickRef.current) {
+                aiFabSuppressClickRef.current = false;
+                return;
+              }
+              setGlobalAiOpen(true);
+              setGlobalAiNotice('');
+            }}
+          >
+            <Badge dot={Boolean(globalAiNotice)} size="small">
+              <RobotOutlined style={{ fontSize: 20, color: '#fff' }} />
+            </Badge>
+          </button>
         )}
         <AIAssistModal
           open={globalAiOpen}

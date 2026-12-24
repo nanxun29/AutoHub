@@ -395,7 +395,15 @@
     padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }
   .workflow-zoom {
-    margin-bottom: 58px;
+    left: auto !important;
+    right: 8px !important;
+    bottom: 8px !important;
+    margin: 0 !important;
+  }
+  .workflow-rail {
+    max-height: calc(100% - 16px);
+    overflow-y: auto;
+    scrollbar-width: none;
   }
 }
 
