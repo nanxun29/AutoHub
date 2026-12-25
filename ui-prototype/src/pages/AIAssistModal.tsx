@@ -1475,7 +1475,8 @@ export default function AIAssistModal({
 
   // Persist active session messages whenever a turn finishes or messages change.
   useEffect(() => {
-    if (streamingId) return;
+    if (streamingId || loading) return;
+    if (activeSessionRef.current && bgStreamsRef.current.has(activeSessionRef.current)) return;
     if (sessionKeyRef.current !== scopeKey) return;
     if (serverScopeId) {
       if (serverHydratedKeyRef.current !== scopeKey) return;
@@ -2209,6 +2210,11 @@ export default function AIAssistModal({
     };
 
     if (serverScopeId) {
+      setLoading(true);
+      setStreamingId(assistantId);
+      setStreamingStage('');
+      setError('');
+      setMessages([...historyMessages, initialAssistantMsg]);
       const outgoing = applies(compact, memoryPlugin, historyMessages)
         ? [{ role: 'user' as const, content: '历史进度摘要（以最新要求为准）\n' + compact.summary, proposal: undefined }, ...historyMessages.slice(compact.prefix.length)]
         : historyMessages;
@@ -2260,6 +2266,8 @@ export default function AIAssistModal({
         );
       } catch (err) {
         const errText = (err as Error).message || 'AI 会话启动失败';
+        setLoading(false);
+        setStreamingId(null);
         setMessages([
           ...historyMessages,
           { ...initialAssistantMsg, content: errText, parts: [{ type: 'text', text: errText }] },
