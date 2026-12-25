@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Drawer, Flex, Form, Input, Popconfirm, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, displayTime, json } from '../api';
 
@@ -84,12 +84,6 @@ export default function SecretSettings() {
 
   return (
     <Flex vertical gap="middle">
-      <Alert
-        type="info"
-        showIcon
-        title="在流程节点、定时计划或锁屏密码中使用 {{secret.变量名}} 引用全局凭据"
-        description="标记为「敏感凭据」的项在保存后仅展示脱敏提示，且设备上报的执行日志中会自动将敏感值替换为 ***。"
-      />
       {error && !editing && <Alert closable type="error" title={error} onClose={() => setError('')} />}
       {notice && <Alert closable type="success" title={notice} onClose={() => setNotice('')} />}
       <Flex gap={8} wrap>
@@ -170,14 +164,20 @@ export default function SecretSettings() {
           },
         ]}
       />
-      <Modal
+      <Drawer
         title={editing === 'new' ? '新增凭据 / 变量' : `编辑「${editing?.name ?? ''}」`}
         open={!!editing}
         forceRender
-        width={480}
-        onCancel={() => setEditing(undefined)}
-        onOk={() => form.submit()}
-        confirmLoading={saving}
+        size={540}
+        onClose={() => setEditing(undefined)}
+        footer={
+          <Flex justify="end">
+            <Space>
+              <Button onClick={() => setEditing(undefined)}>取消</Button>
+              <Button type="primary" loading={saving} onClick={() => form.submit()}>保存</Button>
+            </Space>
+          </Flex>
+        }
       >
         {error && editing && <Alert type="error" title={error} style={{ marginBottom: 12 }} />}
         <Form form={form} layout="vertical" onFinish={(v) => void save(v)}>
@@ -231,7 +231,7 @@ export default function SecretSettings() {
             <Input maxLength={240} placeholder="例如：主力机锁屏密码" />
           </Form.Item>
         </Form>
-      </Modal>
+      </Drawer>
     </Flex>
   );
 }

@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Drawer, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, displayTime, json, type Device, type Workspace as WorkspaceData } from '../api';
 
@@ -141,12 +141,6 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
 
   return (
     <Flex vertical gap="middle">
-      <Alert
-        type="info"
-        showIcon
-        title="通过外部 HTTP 请求触发设备执行指定插件任务"
-        description={'支持 Apple 快捷指令、Home Assistant、CI/CD 或监控脚本以 GET/POST 调用触发 URL；POST JSON 支持通过 {"vars": {...}, "count": 1} 临时覆盖变量与次数。'}
-      />
       {error && !editing && <Alert closable type="error" title={error} onClose={() => setError('')} />}
       {notice && <Alert closable type="success" title={notice} onClose={() => setNotice('')} />}
       <Flex gap={8} wrap>
@@ -244,14 +238,20 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
           },
         ]}
       />
-      <Modal
+      <Drawer
         title={editing === 'new' ? '新增 Webhook 触发器' : '编辑 Webhook 触发器'}
         open={!!editing}
         forceRender
-        width={520}
-        onCancel={() => setEditing(undefined)}
-        onOk={() => form.submit()}
-        confirmLoading={saving}
+        size={540}
+        onClose={() => setEditing(undefined)}
+        footer={
+          <Flex justify="end">
+            <Space>
+              <Button onClick={() => setEditing(undefined)}>取消</Button>
+              <Button type="primary" loading={saving} onClick={() => form.submit()}>保存</Button>
+            </Space>
+          </Flex>
+        }
       >
         {error && editing && <Alert type="error" title={error} style={{ marginBottom: 12 }} />}
         <Form form={form} layout="vertical" onFinish={(v) => void save(v)}>
@@ -276,7 +276,7 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
             <Input.TextArea rows={2} placeholder={'keyword=测试\npin={{secret.unlock_pin}}'} />
           </Form.Item>
         </Form>
-      </Modal>
+      </Drawer>
       <Modal
         title={`Webhook 触发链接 — ${revealed?.name ?? ''}`}
         open={!!revealed}

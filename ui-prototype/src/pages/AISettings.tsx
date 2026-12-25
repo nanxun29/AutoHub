@@ -17,12 +17,12 @@ import {
   Card,
   Checkbox,
   Collapse,
+  Drawer,
   Dropdown,
   Flex,
   Form,
   Input,
   InputNumber,
-  Modal,
   Space,
   Switch,
   Table,
@@ -1009,16 +1009,19 @@ export default function AISettings() {
         ]}
       />
 
-      <Modal
+      <Drawer
         open={open}
         title={editing ? `编辑模型：${editing.name}` : '添加 AI 模型'}
-        okText="保存"
-        cancelText="取消"
-        confirmLoading={saving}
-        onOk={() => void handleSave()}
-        onCancel={requestCloseModal}
-        width={560}
-        className="hub-modal-scroll"
+        size={540}
+        onClose={requestCloseModal}
+        footer={
+          <Flex justify="end">
+            <Space>
+              <Button onClick={requestCloseModal}>取消</Button>
+              <Button type="primary" loading={saving} onClick={() => void handleSave()}>保存</Button>
+            </Space>
+          </Flex>
+        }
       >
         <Flex vertical gap={12}>
           {saveError && <UnifiedErrorPanel error={saveError} onRetry={() => void handleSave()} />}
@@ -1119,7 +1122,7 @@ export default function AISettings() {
             />
           </Form>
         </Flex>
-      </Modal>
+      </Drawer>
     </Flex>
   );
 }

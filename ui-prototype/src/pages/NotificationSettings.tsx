@@ -1,5 +1,5 @@
 import { PlusOutlined, ApiOutlined, EditOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Flex, Form, Input, InputNumber, Modal, Popconfirm, QRCode, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Card, Drawer, Flex, Form, Input, InputNumber, Modal, Popconfirm, QRCode, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, json } from '../api';
 
@@ -168,8 +168,21 @@ export default function NotificationSettings() {
         </Space>,
       },
     ]} />
-    <Modal title={editing === 'new' ? '新增通知接收端' : '编辑通知接收端'} open={!!editing} forceRender onCancel={() => setEditing(undefined)}
-      onOk={() => form.submit()} confirmLoading={saving}>
+    <Drawer
+      title={editing === 'new' ? '新增通知接收端' : '编辑通知接收端'}
+      open={!!editing}
+      forceRender
+      size={540}
+      onClose={() => setEditing(undefined)}
+      footer={
+        <Flex justify="end">
+          <Space>
+            <Button onClick={() => setEditing(undefined)}>取消</Button>
+            <Button type="primary" loading={saving} onClick={() => form.submit()}>保存</Button>
+          </Space>
+        </Flex>
+      }
+    >
       {error && editing && <Alert type="error" title={error} style={{ marginBottom: 12 }} />}
       <Form form={form} layout="vertical" onFinish={(v) => { void save(v, editing === 'new' ? undefined : editing); }}>
         <Form.Item name="name" label="接收端名称" rules={[{ required: true }]}><Input maxLength={80} /></Form.Item>
@@ -190,7 +203,7 @@ export default function NotificationSettings() {
           description="扫码授权成功后，请在微信中向该机器人发送任意一条消息以激活推送；收到人工处理通知时可直接回复验证码或「继续」。"
         />}
       </Form>
-    </Modal>
+    </Drawer>
     <Modal title="请保存接收端凭证" open={!!credential} onOk={() => setCredential(undefined)} onCancel={() => setCredential(undefined)} cancelButtonProps={{ style: { display: 'none' } }}>
       <Flex vertical gap="small">
         <Alert type="warning" title="凭证只在创建或轮换时显示。" />

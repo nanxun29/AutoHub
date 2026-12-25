@@ -1069,6 +1069,8 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
   const [nodePage, setNodePage] = useState<'fields'|'debug'>('fields');
   const [debugSource, setDebugSource] = useState<'draft'|'installed'>('draft');
   const editSeqRef = useRef(0);
+  const saveInFlightRef = useRef<Promise<unknown> | null>(null);
+  const latestRevisionRef = useRef(0);
   const [tab, setTab] = useState<typeof sideTools[number]['key']>();
   const [nodeFullscreen, setNodeFullscreen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1928,6 +1930,9 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
 
   async function save(): Promise<Draft> {
     if (!draft) throw new Error('草稿尚未加载');
+    if (saveInFlightRef.current) {
+      try { await saveInFlightRef.current; } catch {}
+    }
     if (draft.revision && !dirty) return draft;
     const { manifest, nodes, subflows: draftSubflows, revision } = draft;
     const currentVp = flow.current?.getViewport();
@@ -1940,22 +1945,42 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       openPanel('settings');
       throw new Error('请填写插件标识和名称');
     }
-    const saved = await api<Draft>(workflowPath(pluginId), json('PUT', {
+    const buildPayload = (rev: number) => ({
       manifest: { ...manifest, id: pluginId, name: manifest.name.trim(), version: manifest.version.trim() },
       nodes,
       subflows: syncedSubflows,
-      revision,
+      revision: rev,
       viewport,
       defaults: draft.defaults,
       taskDefaults: draft.taskDefaults,
-    }));
-    if (!draft.revision) { undo.current = []; redo.current = []; }
-    setDraft(saved);
-    setSaveError('');
-    setDirty(false);
-    // Keep the current canvas on the first save while making browser refresh reopen this draft.
-    if (!id) window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#${editorPath(saved.manifest.id)}`);
-    return saved;
+    });
+    const effectiveRev = revision > 0 ? Math.max(revision, latestRevisionRef.current) : revision;
+    const req = (async () => {
+      try {
+        return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(effectiveRev)));
+      } catch (err) {
+        if (effectiveRev > 0 && err instanceof APIError && err.status === 409) {
+          const latest = await api<Draft>(workflowPath(pluginId));
+          latestRevisionRef.current = Math.max(latestRevisionRef.current, latest.revision);
+          return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(latest.revision)));
+        }
+        throw err;
+      }
+    })();
+    saveInFlightRef.current = req;
+    try {
+      const saved = await req;
+      latestRevisionRef.current = Math.max(latestRevisionRef.current, saved.revision);
+      if (!draft.revision) { undo.current = []; redo.current = []; }
+      setDraft(saved);
+      setSaveError('');
+      setDirty(false);
+      // Keep the current canvas on the first save while making browser refresh reopen this draft.
+      if (!id) window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#${editorPath(saved.manifest.id)}`);
+      return saved;
+    } finally {
+      if (saveInFlightRef.current === req) saveInFlightRef.current = null;
+    }
   }
 
   function focusNode(nodeId: string, subflowId?: string | null) {
@@ -2312,6 +2337,9 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
   }, [dirty, jsonDirty]);
 
   useEffect(() => {
+    if (draft?.revision) {
+      latestRevisionRef.current = Math.max(latestRevisionRef.current, draft.revision);
+    }
     if (dirty) editSeqRef.current += 1;
   }, [draft, dirty]);
 
@@ -2320,26 +2348,45 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     const snapSeq = editSeqRef.current;
     const snapDraft = draft;
     const timer = window.setTimeout(() => {
+      if (saveInFlightRef.current) return;
       const pluginId = snapDraft.manifest.id.trim();
       if (!pluginId || !snapDraft.manifest.name.trim()) return;
-      void api<Draft>(workflowPath(pluginId), json('PUT', {
+      const buildPayload = (rev: number) => ({
         manifest: { ...snapDraft.manifest, id: pluginId, name: snapDraft.manifest.name.trim(), version: snapDraft.manifest.version.trim() },
         nodes: snapDraft.nodes,
         subflows: snapDraft.subflows,
-        revision: snapDraft.revision,
+        revision: rev,
         viewport: snapDraft.viewport,
         defaults: snapDraft.defaults,
         taskDefaults: snapDraft.taskDefaults,
-      })).then((saved) => {
+      });
+      const effectiveRev = Math.max(snapDraft.revision, latestRevisionRef.current);
+      const req = (async () => {
+        try {
+          return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(effectiveRev)));
+        } catch (err) {
+          if (err instanceof APIError && err.status === 409) {
+            const latest = await api<Draft>(workflowPath(pluginId));
+            latestRevisionRef.current = Math.max(latestRevisionRef.current, latest.revision);
+            return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(latest.revision)));
+          }
+          throw err;
+        }
+      })();
+      saveInFlightRef.current = req;
+      void req.then((saved) => {
+        latestRevisionRef.current = Math.max(latestRevisionRef.current, saved.revision);
         setSaveError('');
         if (editSeqRef.current === snapSeq) {
           setDraft(saved);
           setDirty(false);
         } else {
-          setDraft((cur) => cur && ({ ...cur, revision: saved.revision }));
+          setDraft((cur) => cur && ({ ...cur, revision: saved.revision, images: saved.images }));
         }
       }).catch((error) => {
         setSaveError(error instanceof Error ? error.message : '请检查网络连接');
+      }).finally(() => {
+        if (saveInFlightRef.current === req) saveInFlightRef.current = null;
       });
     }, 3000);
     return () => window.clearTimeout(timer);
@@ -3027,9 +3074,12 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       plugins={plugins}
       saved={draft.revision > 0}
       revision={draft.revision}
-      onResources={(revision, images) => setDraft(current =>
-        current && current.manifest.id === manifest.id && current.revision + 1 === revision
-          ? { ...current, images, revision } : current)}
+      onResources={(revision, images) => {
+        latestRevisionRef.current = Math.max(latestRevisionRef.current, revision);
+        setDraft(current =>
+          current && current.manifest.id === manifest.id && revision > current.revision
+            ? { ...current, images, revision } : current);
+      }}
       graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows }}
       selectedNodeId={selected}
       selectedRefs={activeNodes.filter(n=>group.length?group.includes(n.id):n.id===selected).map(n=>({id:n.id,label:n.label||n.id,scope:activeSubflowId}))}

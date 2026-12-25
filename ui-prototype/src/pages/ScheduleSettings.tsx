@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Collapse, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Drawer, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, displayTime, json, type Device, type Workspace as WorkspaceData } from '../api';
 import type { Receiver } from './NotificationSettings';
@@ -368,15 +368,20 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
           },
         ]}
       />
-      <Modal
+      <Drawer
         title={editing === 'new' ? '新增定时计划' : '编辑定时计划'}
         open={!!editing}
         forceRender
-        width={560}
-        className="hub-modal-scroll"
-        onCancel={() => setEditing(undefined)}
-        onOk={() => form.submit()}
-        confirmLoading={saving}
+        size={540}
+        onClose={() => setEditing(undefined)}
+        footer={
+          <Flex justify="end">
+            <Space>
+              <Button onClick={() => setEditing(undefined)}>取消</Button>
+              <Button type="primary" loading={saving} onClick={() => form.submit()}>保存</Button>
+            </Space>
+          </Flex>
+        }
       >
         {error && editing && <Alert type="error" title={error} style={{ marginBottom: 12 }} />}
         <Form form={form} layout="vertical" onFinish={(v) => void save(v)}>
@@ -544,7 +549,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
             ]}
           />
         </Form>
-      </Modal>
+      </Drawer>
     </Flex>
   );
 
