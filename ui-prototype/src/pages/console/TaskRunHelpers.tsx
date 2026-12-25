@@ -7,6 +7,8 @@ import {
   Flex,
   Input,
   Modal,
+  QRCode,
+  Select,
   Space,
   Steps,
   Tag,
@@ -20,12 +22,14 @@ import { formatDuration } from './terminology';
 // R12: Step-by-step pairing guide with expiry countdown and regeneration.
 export function PairingGuidePanel({
   pair,
+  devices,
   regenerating,
   onRegenerate,
 }: {
-  pair?: { code: string; expiresAt: string };
+  pair?: { code: string; expiresAt: string; deviceId?: string; deviceName?: string };
+  devices?: Device[];
   regenerating: boolean;
-  onRegenerate: () => void;
+  onRegenerate: (deviceId?: string) => void;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -35,16 +39,41 @@ export function PairingGuidePanel({
 
   const remainingMs = pair ? Date.parse(pair.expiresAt) - now : 0;
   const expired = !pair || remainingMs <= 0;
+  const targetDeviceId = pair?.deviceId || undefined;
+  const qrValue = pair ? `autohub://pair?url=${encodeURIComponent(window.location.origin)}&code=${pair.code}` : '';
 
   return (
     <Flex vertical gap={16}>
+      {devices && devices.length > 0 && (
+        <Flex vertical gap={6}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            配对目标（重装 App 后可选择现有设备重新配对）
+          </Typography.Text>
+          <Select
+            allowClear
+            placeholder="新增设备（默认）"
+            disabled={regenerating}
+            value={targetDeviceId}
+            onChange={(val) => onRegenerate(val || undefined)}
+            options={devices.map((d) => ({ value: d.id, label: d.name }))}
+          />
+        </Flex>
+      )}
+      {pair?.deviceId && (
+        <Alert
+          type="info"
+          showIcon
+          title={`正在重新配对到现有设备「${pair.deviceName || pair.deviceId}」`}
+          description="配对成功后将保留该设备的任务、定时计划与历史记录，旧凭据自动失效。"
+        />
+      )}
       <Steps
         orientation="vertical"
         size="small"
         current={expired ? 0 : 1}
         items={[
           { title: '生成一次性配对码', description: '配对码仅在有效期内可使用一次。' },
-          { title: '打开手机端 AutoHub', description: '进入手机端「设置 → 连接设置」，输入管理端地址与下方配对码。' },
+          { title: '打开手机端 AutoHub', description: '进入手机端「设置 → 连接与托管」，点击「扫码配对」扫描下方二维码，或手动输入服务地址与配对码。' },
           { title: '确认连接与权限', description: '配对成功后在手机端授予 Shizuku 或 Root 执行权限。' },
         ]}
       />
@@ -55,28 +84,39 @@ export function PairingGuidePanel({
           title="当前配对码已过期或尚未生成"
           description="请点击下方按钮重新生成新的配对码。"
           action={
-            <Button type="primary" size="small" loading={regenerating} onClick={onRegenerate}>
+            <Button type="primary" size="small" loading={regenerating} onClick={() => onRegenerate(targetDeviceId)}>
               重新生成
             </Button>
           }
         />
       ) : (
         <Card size="small">
-          <Descriptions
-            column={1}
-            size="small"
-            items={[
-              {
-                label: '配对码',
-                children: <Typography.Text copyable code style={{ fontSize: 16 }}>{pair.code}</Typography.Text>,
-              },
-              { label: '过期时间', children: displayTime(pair.expiresAt) },
-              { label: '剩余有效时间', children: <Tag color={remainingMs < 60_000 ? 'warning' : 'success'}>{formatDuration(remainingMs)}</Tag> },
-            ]}
-          />
-          <Button style={{ marginTop: 10 }} icon={ACTION_ICONS.refresh} loading={regenerating} onClick={onRegenerate}>
-            重新生成配对码
-          </Button>
+          <Flex gap={16} align="center" wrap>
+            <Flex vertical align="center" gap={4}>
+              <QRCode value={qrValue} size={160} bordered={false} />
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                手机端扫码一键配对
+              </Typography.Text>
+            </Flex>
+            <Flex vertical flex={1} style={{ minWidth: 200 }}>
+              <Descriptions
+                column={1}
+                size="small"
+                items={[
+                  {
+                    label: '配对码',
+                    children: <Typography.Text copyable code style={{ fontSize: 16 }}>{pair.code}</Typography.Text>,
+                  },
+                  { label: '服务地址', children: <Typography.Text copyable style={{ fontSize: 12 }}>{window.location.origin}</Typography.Text> },
+                  { label: '过期时间', children: displayTime(pair.expiresAt) },
+                  { label: '剩余有效时间', children: <Tag color={remainingMs < 60_000 ? 'warning' : 'success'}>{formatDuration(remainingMs)}</Tag> },
+                ]}
+              />
+              <Button style={{ marginTop: 10, alignSelf: 'flex-start' }} icon={ACTION_ICONS.refresh} loading={regenerating} onClick={() => onRegenerate(targetDeviceId)}>
+                重新生成配对码
+              </Button>
+            </Flex>
+          </Flex>
         </Card>
       )}
     </Flex>

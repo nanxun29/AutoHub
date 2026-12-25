@@ -107,6 +107,29 @@ func (s *server) workspace(c *gin.Context) {
 var pairingCodePattern = regexp.MustCompile(`^[0-9]{6}$`)
 
 func (s *server) createPairingCode(c *gin.Context) {
+	var input struct {
+		DeviceID string `json:"deviceId"`
+	}
+	if c.Request.Body != nil {
+		if err := json.NewDecoder(httpMax(c, 8<<10)).Decode(&input); err != nil && !errors.Is(err, io.EOF) {
+			fail(c, 400, "请求格式无效")
+			return
+		}
+	}
+	targetID := strings.TrimSpace(input.DeviceID)
+	targetName := ""
+	if targetID != "" {
+		var dev Device
+		if err := s.db.WithContext(c.Request.Context()).First(&dev, "id = ? AND revoked = false", targetID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				fail(c, 404, "目标设备不存在或已解除配对")
+				return
+			}
+			report(c, err)
+			return
+		}
+		targetName = dev.Name
+	}
 	expires := time.Now().Add(5 * time.Minute)
 	for range 8 {
 		number, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
@@ -115,14 +138,19 @@ func (s *server) createPairingCode(c *gin.Context) {
 		}
 		code := fmt.Sprintf("%06d", number.Int64())
 		result := s.db.WithContext(c.Request.Context()).Exec(`
-			INSERT INTO pairing_codes (hash, expires_at) VALUES (?, ?)
-			ON CONFLICT (hash) DO UPDATE SET expires_at = EXCLUDED.expires_at
-			WHERE pairing_codes.expires_at <= now()`, digest(code), expires)
+			INSERT INTO pairing_codes (hash, expires_at, target_device_id) VALUES (?, ?, ?)
+			ON CONFLICT (hash) DO UPDATE SET expires_at = EXCLUDED.expires_at, target_device_id = EXCLUDED.target_device_id
+			WHERE pairing_codes.expires_at <= now()`, digest(code), expires, targetID)
 		if report(c, result.Error) {
 			return
 		}
 		if result.RowsAffected == 1 {
-			c.JSON(201, gin.H{"code": code, "expiresAt": expires})
+			resp := gin.H{"code": code, "expiresAt": expires}
+			if targetID != "" {
+				resp["deviceId"] = targetID
+				resp["deviceName"] = targetName
+			}
+			c.JSON(201, resp)
 			return
 		}
 	}
@@ -144,21 +172,50 @@ func (s *server) pairDevice(c *gin.Context) {
 		return
 	}
 	secret := randomID() + randomID()
-	device := Device{ID: randomID(), Name: input.Name, TokenHash: digest(secret), LastSeen: time.Now(), Installed: JSON(`{}`)}
+	var deviceID string
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		result := tx.Where("hash = ? AND expires_at > now()", digest(input.Code)).Delete(&PairingCode{})
-		if result.Error != nil {
-			return result.Error
+		var pc PairingCode
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("hash = ? AND expires_at > now()", digest(input.Code)).
+			First(&pc).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return badRequest("配对码已使用或已过期")
+			}
+			return err
 		}
-		if result.RowsAffected != 1 {
-			return badRequest("配对码已使用或已过期")
+		if err := tx.Where("hash = ?", pc.Hash).Delete(&PairingCode{}).Error; err != nil {
+			return err
 		}
-		return tx.Create(&device).Error
+		targetID := strings.TrimSpace(pc.TargetDeviceID)
+		if targetID != "" {
+			res := tx.Model(&Device{}).
+				Where("id = ? AND revoked = false", targetID).
+				Updates(map[string]any{
+					"token_hash":      digest(secret),
+					"last_seen":       time.Now(),
+					"installed":       JSON(`{}`),
+					"offline_alerted": false,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return badRequest("目标设备不存在或已解除配对")
+			}
+			deviceID = targetID
+			return nil
+		}
+		device := Device{ID: randomID(), Name: input.Name, TokenHash: digest(secret), LastSeen: time.Now(), Installed: JSON(`{}`)}
+		if err := tx.Create(&device).Error; err != nil {
+			return err
+		}
+		deviceID = device.ID
+		return nil
 	})
 	if report(c, err) {
 		return
 	}
-	c.JSON(201, gin.H{"deviceId": device.ID, "token": secret})
+	c.JSON(201, gin.H{"deviceId": deviceID, "token": secret})
 }
 
 func available(device Device) bool {

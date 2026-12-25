@@ -13,10 +13,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.IBinder
+import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -262,6 +265,54 @@ class MainActivity : ComponentActivity() {
         }
         var search by rememberSaveable { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
+        fun handlePairingBitmap(bitmap: android.graphics.Bitmap?) {
+            if (bitmap == null) {
+                repository.notice.value = "未获取到图片"
+                return
+            }
+            scope.launch {
+                val raw = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    QrScanner.decodeQrFromBitmap(bitmap)
+                }
+                val parsed = raw?.let { QrScanner.parsePairingQr(it) }
+                if (parsed == null) {
+                    repository.notice.value = "未识别到有效的 AutoHub 配对二维码"
+                    return@launch
+                }
+                address = parsed.address
+                code = parsed.code
+                if (busy || paired) return@launch
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+                }
+                busy = true
+                runCatching { repository.pair(parsed.address, parsed.code, name) }
+                    .onSuccess { code = "" }
+                    .onFailure { repository.notice.value = it.message ?: "配对失败" }
+                busy = false
+            }
+        }
+        val cameraQrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+            if (bitmap != null) handlePairingBitmap(bitmap)
+        }
+        val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                cameraQrLauncher.launch(null)
+            } else {
+                repository.notice.value = "需要相机权限以拍摄配对二维码"
+            }
+        }
+        val galleryQrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    }.getOrNull()
+                }
+                handlePairingBitmap(bitmap)
+            }
+        }
         val latest = history.firstOrNull { it.optString("status") == "running" } ?: history.firstOrNull()
         val running = history.any { it.optString("status") == "running" }
         val tasks = remember(installed) { repository.localItems() }
@@ -580,6 +631,18 @@ class MainActivity : ComponentActivity() {
                                 Text(repository.connectionLabel())
                                 TextButton(onClick={copyText("配对信息",repository.connectionLabel())}) { Text("复制服务地址和设备编号") }
                             } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(enabled = !busy, onClick = {
+                                    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        cameraQrLauncher.launch(null)
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                }) { Text("扫码配对") }
+                                OutlinedButton(enabled = !busy, onClick = {
+                                    galleryQrLauncher.launch("image/*")
+                                }) { Text("相册识码") }
+                            }
                             OutlinedTextField(address, { address = it }, label = { Text("服务地址") }, placeholder = { Text("192.168.1.10:8080") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(code, { code = it.filter { digit -> digit in '0'..'9' }.take(6) }, label = { Text("6 位配对码") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())

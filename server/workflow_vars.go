@@ -7,6 +7,7 @@ import (
 
 const setVarAction = "AutoHubSetVar"
 const wakeUpAction = "AutoHubWakeUp"
+const screenOffAction = "AutoHubScreenOff"
 const clearInputAction = "AutoHubClearInput"
 const typeKeysAction = "AutoHubTypeKeys"
 const webViewAction = "AutoHubWebView"

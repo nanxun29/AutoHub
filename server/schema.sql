@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS devices (
   installed jsonb NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS pairing_codes (
-  hash text PRIMARY KEY, expires_at timestamptz NOT NULL
+  hash text PRIMARY KEY, expires_at timestamptz NOT NULL,
+  target_device_id text NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS plugins (
   id text PRIMARY KEY, draft jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()

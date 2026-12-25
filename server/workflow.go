@@ -208,6 +208,7 @@ func (s *server) releaseWorkflow(c *gin.Context, publish bool) {
 		return
 	}
 	if publish {
+		go s.autoUpdatePluginOnDevices(release.PluginID, release.Version)
 		c.JSON(201, release)
 	} else {
 		c.Status(204)

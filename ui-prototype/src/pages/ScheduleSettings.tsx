@@ -1,9 +1,17 @@
-import { Alert, Button, Checkbox, Collapse, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, displayTime, json, type Device, type Workspace as WorkspaceData } from '../api';
 import type { Receiver } from './NotificationSettings';
+import WebhookSettings from './WebhookSettings';
 
 type CalendarEntry = { id:string; name:string; deviceId:string; start:string; end:string; conflict:boolean; maintenance:boolean };
+type ScheduleHook = {
+  type: 'action' | 'plugin';
+  action?: 'WakeUp' | 'ScreenOff';
+  pin?: string;
+  pluginId?: string;
+  actionId?: string;
+};
 type SchedulePolicy = {
   minBattery?: number;
   chargingOnly?: boolean;
@@ -49,6 +57,8 @@ type Schedule = SchedulePolicy & {
   notifyReceiverId: string;
   notifyOn: 'never' | 'failed' | 'always';
   vars?: Record<string, string>;
+  preHook?: ScheduleHook | null;
+  postHook?: ScheduleHook | null;
   nextRunAt?: string;
   lastRunAt?: string;
   lastStatus: string;
@@ -69,7 +79,39 @@ type ScheduleForm = SchedulePolicy & {
   notifyReceiverId?: string;
   notifyOn: 'never' | 'failed' | 'always';
   varsText?: string;
+  preHookMode?: 'none' | 'WakeUp' | 'ScreenOff' | 'plugin';
+  preHookPin?: string;
+  preHookPluginAction?: string;
+  postHookMode?: 'none' | 'WakeUp' | 'ScreenOff' | 'plugin';
+  postHookPin?: string;
+  postHookPluginAction?: string;
 };
+
+function hookToForm(hook?: ScheduleHook | null): { mode: 'none' | 'WakeUp' | 'ScreenOff' | 'plugin'; pin: string; pluginAction?: string } {
+  if (!hook) return { mode: 'none', pin: '' };
+  if (hook.type === 'action' && (hook.action === 'WakeUp' || hook.action === 'ScreenOff')) {
+    return { mode: hook.action, pin: hook.pin || '' };
+  }
+  if (hook.type === 'plugin' && hook.pluginId && hook.actionId) {
+    return { mode: 'plugin', pin: '', pluginAction: `${hook.pluginId}:${hook.actionId}` };
+  }
+  return { mode: 'none', pin: '' };
+}
+
+function formToHook(mode?: string, pin?: string, pluginAction?: string): ScheduleHook | null {
+  if (mode === 'WakeUp') {
+    const trimmedPin = pin?.trim() || '';
+    return trimmedPin ? { type: 'action', action: 'WakeUp', pin: trimmedPin } : { type: 'action', action: 'WakeUp' };
+  }
+  if (mode === 'ScreenOff') {
+    return { type: 'action', action: 'ScreenOff' };
+  }
+  if (mode === 'plugin' && pluginAction && pluginAction.includes(':')) {
+    const [pluginId, actionId] = pluginAction.split(':');
+    return { type: 'plugin', pluginId, actionId };
+  }
+  return null;
+}
 
 function parseVarsText(raw?: string): Record<string, string> | undefined {
   const out: Record<string, string> = {};
@@ -173,8 +215,14 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         jitterMinutes: 5,
         retryLimit: 1,
         notifyOn: 'failed',
+        preHookMode: 'none',
+        preHookPin: '',
+        postHookMode: 'none',
+        postHookPin: '',
       });
     } else {
+      const pre = hookToForm(item.preHook);
+      const post = hookToForm(item.postHook);
       form.setFieldsValue({
         ...policyFields(item),
         name: item.name,
@@ -190,6 +238,12 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         notifyReceiverId: item.notifyReceiverId || undefined,
         notifyOn: item.notifyOn || 'failed',
         varsText: formatVarsText(item.vars),
+        preHookMode: pre.mode,
+        preHookPin: pre.pin,
+        preHookPluginAction: pre.pluginAction,
+        postHookMode: post.mode,
+        postHookPin: post.pin,
+        postHookPluginAction: post.pluginAction,
       });
     }
   }
@@ -217,6 +271,8 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         notifyReceiverId: values.notifyReceiverId ?? '',
         notifyOn: values.notifyReceiverId ? values.notifyOn : 'never',
         vars: parseVarsText(values.varsText),
+        preHook: formToHook(values.preHookMode, values.preHookPin, values.preHookPluginAction),
+        postHook: formToHook(values.postHookMode, values.postHookPin, values.postHookPluginAction),
       };
       const isEdit = editing && editing !== 'new';
       await api(isEdit ? `/schedules/${editing.id}` : '/schedules', json(isEdit ? 'PUT' : 'POST', body));
@@ -229,7 +285,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
     }
   }
 
-  return (
+  const scheduleContent = (
     <Flex vertical gap="middle">
       {receiverError && <Alert type="warning" title="通知渠道加载失败，将自动重试" action={<Button onClick={() => void refresh()}>重试</Button>} />}
       {error && !editing && <Alert closable type="error" title={error} onClose={() => setError('')} />}
@@ -416,10 +472,89 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
                   </>
                 ),
               },
+              {
+                key: 'hooks',
+                label: '启动前 / 结束后钩子（亮屏解锁、熄屏或插件）',
+                forceRender: true,
+                children: (
+                  <>
+                    <Form.Item name="preHookMode" label="启动前钩子（任务开始前执行）">
+                      <Select
+                        options={[
+                          { value: 'none', label: '无' },
+                          { value: 'WakeUp', label: '内置能力：亮屏解锁' },
+                          { value: 'ScreenOff', label: '内置能力：息屏锁屏' },
+                          { value: 'plugin', label: '执行已安装插件任务' },
+                        ]}
+                      />
+                    </Form.Item>
+                    <Form.Item noStyle shouldUpdate={(p, c) => p.preHookMode !== c.preHookMode}>
+                      {({ getFieldValue }) => {
+                        const mode = getFieldValue('preHookMode');
+                        if (mode === 'WakeUp') {
+                          return (
+                            <Form.Item name="preHookPin" label="锁屏密码 / PIN（可选，支持 {{secret.xxx}}）">
+                              <Input placeholder="留空仅亮屏滑动解锁，或填 {{secret.unlock_pin}}" />
+                            </Form.Item>
+                          );
+                        }
+                        if (mode === 'plugin') {
+                          return (
+                            <Form.Item name="preHookPluginAction" label="前置插件任务" rules={[{ required: true, message: '请选择前置插件任务' }]}>
+                              <Select placeholder="选择插件任务" options={taskOptions} />
+                            </Form.Item>
+                          );
+                        }
+                        return null;
+                      }}
+                    </Form.Item>
+                    <Form.Item name="postHookMode" label="结束后钩子（任务完成或失败后均执行）">
+                      <Select
+                        options={[
+                          { value: 'none', label: '无' },
+                          { value: 'ScreenOff', label: '内置能力：息屏锁屏' },
+                          { value: 'WakeUp', label: '内置能力：亮屏解锁' },
+                          { value: 'plugin', label: '执行已安装插件任务' },
+                        ]}
+                      />
+                    </Form.Item>
+                    <Form.Item noStyle shouldUpdate={(p, c) => p.postHookMode !== c.postHookMode}>
+                      {({ getFieldValue }) => {
+                        const mode = getFieldValue('postHookMode');
+                        if (mode === 'WakeUp') {
+                          return (
+                            <Form.Item name="postHookPin" label="锁屏密码 / PIN（可选，支持 {{secret.xxx}}）">
+                              <Input placeholder="留空仅亮屏滑动解锁，或填 {{secret.unlock_pin}}" />
+                            </Form.Item>
+                          );
+                        }
+                        if (mode === 'plugin') {
+                          return (
+                            <Form.Item name="postHookPluginAction" label="后置插件任务" rules={[{ required: true, message: '请选择后置插件任务' }]}>
+                              <Select placeholder="选择插件任务" options={taskOptions} />
+                            </Form.Item>
+                          );
+                        }
+                        return null;
+                      }}
+                    </Form.Item>
+                  </>
+                ),
+              },
             ]}
           />
         </Form>
       </Modal>
     </Flex>
+  );
+
+  return (
+    <Tabs
+      defaultActiveKey="schedules"
+      items={[
+        { key: 'schedules', label: '定时计划', children: scheduleContent },
+        { key: 'webhooks', label: 'Webhook 触发', children: <WebhookSettings devices={devices} versions={versions} /> },
+      ]}
+    />
   );
 }

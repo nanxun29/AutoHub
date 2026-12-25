@@ -371,7 +371,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != restoreAppAction && name != wakeUpAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != restoreAppAction && name != wakeUpAction && name != screenOffAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
@@ -385,7 +385,16 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			break
 		}
 		if name == wakeUpAction {
+			var wp struct {
+				Pin string `json:"pin"`
+			}
+			_ = read("custom_action_param", &wp)
 			node.Action = "WakeUp"
+			node.InputText = wp.Pin
+			break
+		}
+		if name == screenOffAction {
+			node.Action = "ScreenOff"
 			break
 		}
 		if name == clearInputAction {

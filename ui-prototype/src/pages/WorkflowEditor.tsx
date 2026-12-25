@@ -36,7 +36,7 @@ import type { Receiver } from './NotificationSettings';
 import AIAssistModal from './AIAssistModal';
 import { AIActFields, DefaultsFields, HttpRequestFields, SetVariableFields, SubflowCallFields, WebViewFields, type AIActSpec, type HttpRequestSpec, type SubflowCallSpec, type SubflowSummary, type VariableSpec, type WebViewSpec, type WorkflowDefaults } from './WorkflowAuxPanels';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'CallSubflow';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ScreenOff' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'CallSubflow';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[]; saveAs?: string; autoInput?: boolean };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
@@ -128,7 +128,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; elapsed?:number; breaks: st
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
   DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', RestoreApp:'恢复应用到前台', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
-  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', WebView: 'WebView DOM', CallSubflow: '调用子流程', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
+  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', WebView: 'WebView DOM', CallSubflow: '调用子流程', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ScreenOff: '息屏锁屏', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
 };
 const keyPresets = [
   { value: 4, label: '返回 (4)' }, { value: 3, label: '主页 (3)' }, { value: 187, label: '多任务 (187)' },
@@ -141,7 +141,7 @@ const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
   DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, RestoreApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
-  InputText: FontSizeOutlined, TypeKeys: KeyOutlined, WebView: CodeOutlined, CallSubflow: ApartmentOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
+  InputText: FontSizeOutlined, TypeKeys: KeyOutlined, WebView: CodeOutlined, CallSubflow: ApartmentOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ScreenOff: PoweroffOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
 };
 const recognitionIcons: Record<RecognitionSpec['recognition'], typeof AimOutlined> = {
   DirectHit: CheckCircleOutlined, ColorMatch: HighlightOutlined, TemplateMatch: PictureOutlined, OCR: ScanOutlined,
@@ -849,6 +849,9 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     </Field>}
     {step.action === 'TypeKeys' && <Field label="要逐键发送的文本（仅 ASCII，支持变量/索引/正则/拼接）">
       <Input.TextArea aria-label="要逐键发送的文本" rows={2} placeholder="模拟键盘逐字符按键，适合自定义验证码框/屏蔽粘贴的输入框，例如 {{sms_code}} 或 {{raw | regex('\\d{4}')}}" value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value })} />
+    </Field>}
+    {step.action === 'WakeUp' && <Field label="锁屏密码 / PIN（可选，支持 {{secret.xxx}}）">
+      <Input aria-label="锁屏密码或 PIN" placeholder="留空仅亮屏滑动解锁，或填写 {{secret.unlock_pin}}" value={step.inputText ?? ''} onChange={(event) => update({ inputText: event.target.value || undefined })} />
     </Field>}
     </details>
     <details><summary><RightOutlined />分组与备注</summary>

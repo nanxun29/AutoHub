@@ -434,6 +434,14 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	case "WakeUp":
 		fields["action"] = "Custom"
 		fields["custom_action"] = wakeUpAction
+		if strings.TrimSpace(n.InputText) != "" {
+			fields["custom_action_param"] = map[string]any{"pin": strings.TrimSpace(n.InputText)}
+		} else {
+			fields["custom_action_param"] = map[string]any{}
+		}
+	case "ScreenOff":
+		fields["action"] = "Custom"
+		fields["custom_action"] = screenOffAction
 		fields["custom_action_param"] = map[string]any{}
 	case "ClearInput":
 		fields["action"] = "Custom"

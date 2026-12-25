@@ -187,8 +187,16 @@ class MaaService : IMaaService.Stub() {
                     if (local.restoreApp(pkg) { synchronized(handles) { stopped } }) 1.toByte() else 0.toByte()
                 }.getOrDefault(0.toByte())
             }
-            val wakeUpAction = CustomAction { _, _, _, _, _, _, _, _ ->
-                if (local.wakeUp()) 1.toByte() else 0.toByte()
+            val wakeUpAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                val rawPin = runCatching {
+                    val s = params?.getString(0, "UTF-8").orEmpty()
+                    if (s.isNotBlank()) org.json.JSONObject(s).optString("pin") else ""
+                }.getOrDefault("")
+                val resolvedPin = if (rawPin.isNotEmpty()) variables.resolve(rawPin) else ""
+                if (local.wakeUp(resolvedPin)) 1.toByte() else 0.toByte()
+            }
+            val screenOffAction = CustomAction { _, _, _, _, _, _, _, _ ->
+                if (local.screenOff()) 1.toByte() else 0.toByte()
             }
             val clearInputAction = CustomAction { _, _, _, _, _, _, _, _ ->
                 if (local.clearInput()) 1.toByte() else 0.toByte()
@@ -413,6 +421,9 @@ class MaaService : IMaaService.Stub() {
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubRestoreAppV1", restoreAppAction, null).toInt() != 0)
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubWakeUp", wakeUpAction, null).toInt() != 0) {
                     "无法注册内置亮屏动作"
+                }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubScreenOff", screenOffAction, null).toInt() != 0) {
+                    "无法注册内置息屏动作"
                 }
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubClearInput", clearInputAction, null).toInt() != 0) {
                     "无法注册内置清空输入框动作"

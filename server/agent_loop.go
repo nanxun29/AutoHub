@@ -163,7 +163,7 @@ func runWorkflowAssistAgent(
 4. 常用 action：
    - "DoNothing"、"Click"（可选 target:[x,y]）、"LongPress"、"Swipe"（begin:[x,y], end:[x,y], duration:300）
    - "InputText"（inputText:"文本"，无障碍/剪贴板写入普通文本与中文）、"TypeKeys"（inputText:"{{sms_code}}"，模拟键盘逐字符按键，仅 ASCII，专用于自定义验证码框/屏蔽粘贴的输入框）、"ClearInput"（清空当前输入框）、"ClickKey"（keyCodes:[4] 静态系统键码，如4返回/3主页/66回车）
-   - "Sleep"（duration:1000，可选 durationMax:2000）、"WakeUp"（点亮并解锁屏幕）
+   - "Sleep"（duration:1000，可选 durationMax:2000）、"WakeUp"（点亮并解锁屏幕，可选 inputText 填锁屏 PIN 或 {{secret.xxx}}）、"ScreenOff"（息屏锁屏）
    - "StartApp" / "StopApp" / "RestoreApp"（仅在目标应用不在前台时打开并验证）（package:"com.example.app"）
 %s   - "StopTask"（终点节点，不可有 next/onError）
 5. 识别重试与策略（policy，与 loop 互斥）：

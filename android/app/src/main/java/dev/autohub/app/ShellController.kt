@@ -150,10 +150,23 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         }, { startApp(name) }, stopped, { SystemClock.sleep(300) })
     }.toInt() == 1
 
-    fun wakeUp(): Boolean = perform("点亮并解锁屏幕") {
+    fun wakeUp(pin: String = ""): Boolean = perform("点亮并解锁屏幕") {
         command(null, "/system/bin/input", "keyevent", "224")
-        SystemClock.sleep(150)
+        SystemClock.sleep(250)
         runCatching { command(null, "/system/bin/wm", "dismiss-keyguard") }
+        val cleanPin = pin.trim()
+        if (cleanPin.isNotEmpty()) {
+            SystemClock.sleep(300)
+            runCatching { command(null, "/system/bin/input", "swipe", "500", "1600", "500", "400", "200") }
+            SystemClock.sleep(350)
+            runCatching { command(null, "/system/bin/input", "text", cleanPin) }
+            SystemClock.sleep(150)
+            runCatching { command(null, "/system/bin/input", "keyevent", "66") }
+        }
+    }.toInt() == 1
+
+    fun screenOff(): Boolean = perform("息屏锁屏") {
+        command(null, "/system/bin/input", "keyevent", "223")
     }.toInt() == 1
 
     fun clearInput(): Boolean = perform("清空输入框") {

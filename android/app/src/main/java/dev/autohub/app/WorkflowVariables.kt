@@ -142,11 +142,12 @@ internal class WorkflowVariables(
 
     companion object {
         private fun isValidVarName(name: String): Boolean {
-            if (name.isEmpty() || name.length > 48) return false
-            val first = name[0]
+            val bare = if (name.startsWith("secret.")) name.removePrefix("secret.") else name
+            if (bare.isEmpty() || bare.length > 64) return false
+            val first = bare[0]
             if (!(first in 'A'..'Z' || first in 'a'..'z' || first == '_')) return false
-            for (i in 1 until name.length) {
-                val c = name[i]
+            for (i in 1 until bare.length) {
+                val c = bare[i]
                 if (!(c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '_')) return false
             }
             return true

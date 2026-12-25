@@ -75,6 +75,7 @@ import BackupSettings from './BackupSettings';
 import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
+import SecretSettings from './SecretSettings';
 import ScheduleSettings from './ScheduleSettings';
 import ActivityCenter from './console/ActivityCenter';
 import VersionLibrary from './VersionLibrary';
@@ -1162,7 +1163,7 @@ function Manager({
   const [logStatus, setLogStatus] = useState<string>();
   const [copyingTask, setCopyingTask] = useState<Task>();
   const [copyTargets, setCopyTargets] = useState<string[]>([]);
-  const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
+  const [pair, setPair] = useState<{ code: string; expiresAt: string; deviceId?: string; deviceName?: string }>();
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [debug, setDebug] = useState(false);
   const revision = useRef(0);
@@ -1470,10 +1471,13 @@ function Manager({
     }
   };
 
-  const generatePairingCode = async () => {
+  const generatePairingCode = async (targetDeviceId?: string) => {
     setRegeneratingPair(true);
     try {
-      const next = await api<{ code: string; expiresAt: string }>('/pairing-codes', { method: 'POST' });
+      const next = await api<{ code: string; expiresAt: string; deviceId?: string; deviceName?: string }>(
+        '/pairing-codes',
+        targetDeviceId ? json('POST', { deviceId: targetDeviceId }) : { method: 'POST' },
+      );
       setPair(next);
       openDetailWithSnapshot({ kind: 'pair' });
     } catch (failure) {
@@ -1504,6 +1508,7 @@ function Manager({
     '自动清理 保留时间 日志 截图 运行记录 天数 存储',
     '项目备份与恢复 插件 草稿 版本 资源 图片 ZIP 历史 下载 导入 导出',
     '配置备份与恢复 通知渠道 定时计划 AI 模型 敏感数据 下载 导入 导出',
+    '凭据与变量 密钥 密码 PIN secret 变量 脱敏',
   ].map((group) =>
     filter
       .trim()
@@ -1896,6 +1901,7 @@ function Manager({
                     { key: 'tasks', label: '管理任务', onClick: () => { handleSelectDevice(target.id); history.push('/tasks'); } },
                     { key: 'logs', label: '执行记录', onClick: () => { setLogDevice(target.id); setLogStatus(undefined); history.push('/logs'); } },
                     { key: 'diag', label: '诊断中心', onClick: () => history.push('/diagnostics') },
+                    { key: 'repair', label: '重新配对', onClick: () => void generatePairingCode(target.id) },
                     { type: 'divider' },
                     {
                       key: 'remove',
@@ -1987,9 +1993,29 @@ function Manager({
             </Form.Item>
             <Space>
               <Button type="primary" htmlType="submit">保存名称</Button>
+              <Button onClick={() => void generatePairingCode(target.id)}>重新配对</Button>
               <Button onClick={closeDetailAndRestore}>取消</Button>
             </Space>
           </Form>
+          <Card size="small">
+            <Flex align="center" justify="space-between" gap={12}>
+              <Flex vertical gap={2}>
+                <Typography.Text strong>自动更新已安装插件</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  开启后，插件发布新版本或设备上线同步清单时，自动为该设备推送最新正式版插件。
+                </Typography.Text>
+              </Flex>
+              <Switch
+                checked={target.autoUpdatePlugins !== false}
+                onChange={(checked) =>
+                  void action(async () => {
+                    await api(`/devices/${encodeURIComponent(target.id)}/auto-update`, json('PUT', { autoUpdatePlugins: checked }));
+                    notifySuccess(checked ? '已开启插件自动更新' : '已关闭插件自动更新');
+                  })
+                }
+              />
+            </Flex>
+          </Card>
           <DeviceHealth
             device={target}
             unconfirmed={data!.runs.some((r) => r.deviceId === target.id && r.status === 'unconfirmed')}
@@ -1999,7 +2025,14 @@ function Manager({
       );
     }
     if (detail.kind === 'pair') {
-      return <PairingGuidePanel pair={pair} regenerating={regeneratingPair} onRegenerate={() => void generatePairingCode()} />;
+      return (
+        <PairingGuidePanel
+          pair={pair}
+          devices={data!.devices}
+          regenerating={regeneratingPair}
+          onRegenerate={(deviceId) => void generatePairingCode(deviceId)}
+        />
+      );
     }
     if (detail.kind === 'plugin') {
       const existing = data!.plugins.find((plugin) => plugin.id === detail.id);
@@ -2559,6 +2592,9 @@ function Manager({
                       ) },
                       { key: '4', label: '配置备份', icon: NAV_ICONS.schedules, children: (
                         <BackupSettings />
+                      ) },
+                      { key: '5', label: '凭据与变量', icon: NAV_ICONS.settings, children: (
+                        <SecretSettings />
                       ) }
                     ].filter((_, index) => settingsGroups[index])}
                   />}

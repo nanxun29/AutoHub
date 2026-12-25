@@ -33,6 +33,93 @@ type RunFailureImage struct {
 	CreatedAt time.Time
 }
 
+type ScheduleHook struct {
+	Type     string `json:"type"`               // "action" | "plugin"
+	Action   string `json:"action,omitempty"`   // "WakeUp" | "ScreenOff"
+	Pin      string `json:"pin,omitempty"`      // optional PIN or {{secret.xxx}} for WakeUp
+	PluginID string `json:"pluginId,omitempty"` // target plugin for type="plugin"
+	ActionID string `json:"actionId,omitempty"` // target task actionId for type="plugin"
+}
+
+func (h *ScheduleHook) validate(label string) error {
+	if h == nil || strings.TrimSpace(h.Type) == "" {
+		return nil
+	}
+	switch h.Type {
+	case "action":
+		if h.Action != "WakeUp" && h.Action != "ScreenOff" {
+			return badRequest(label + "仅支持 WakeUp 或 ScreenOff 内置动作")
+		}
+		if len(h.Pin) > 128 {
+			return badRequest(label + "解锁密码过长")
+		}
+	case "plugin":
+		if strings.TrimSpace(h.PluginID) == "" || strings.TrimSpace(h.ActionID) == "" {
+			return badRequest(label + "需指定插件和任务入口")
+		}
+	default:
+		return badRequest(label + "类型无效")
+	}
+	return nil
+}
+
+func resolveScheduleHook(db *gorm.DB, raw *JSON, installed map[string]string) gin.H {
+	if raw == nil || len(*raw) == 0 {
+		return nil
+	}
+	var hook ScheduleHook
+	if json.Unmarshal(*raw, &hook) != nil || hook.Type == "" {
+		return nil
+	}
+	if hook.Type == "action" {
+		pin := strings.TrimSpace(hook.Pin)
+		if strings.HasPrefix(pin, "{{") && strings.HasSuffix(pin, "}}") {
+			key := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(pin, "{{"), "}}"))
+			if secrets := loadGlobalSecretMap(db); secrets != nil {
+				if val, ok := secrets[key]; ok {
+					pin = val
+				}
+			}
+		}
+		out := gin.H{"type": "action", "action": hook.Action}
+		if pin != "" {
+			out["pin"] = pin
+		}
+		return out
+	}
+	if hook.Type == "plugin" {
+		ver := installed[hook.PluginID]
+		if ver == "" {
+			return nil
+		}
+		var v Version
+		if err := db.Select("manifest").First(&v, "plugin_id = ? AND version = ?", hook.PluginID, ver).Error; err != nil {
+			return nil
+		}
+		var m Manifest
+		if json.Unmarshal(v.Manifest, &m) != nil {
+			return nil
+		}
+		entry := ""
+		for _, t := range m.Tasks {
+			if t.ID == hook.ActionID {
+				entry = t.Entry
+				break
+			}
+		}
+		if entry == "" {
+			return nil
+		}
+		return gin.H{
+			"type":     "plugin",
+			"pluginId": hook.PluginID,
+			"version":  ver,
+			"entry":    entry,
+		}
+	}
+	return nil
+}
+
 type Schedule struct {
 	SchedulePolicy   `gorm:"embedded"`
 	ID               string     `gorm:"primaryKey" json:"id"`
@@ -51,6 +138,8 @@ type Schedule struct {
 	NotifyReceiverID string     `json:"notifyReceiverId"`
 	NotifyOn         string     `json:"notifyOn"`
 	Vars             JSON       `json:"vars"`
+	PreHook          *JSON      `gorm:"column:pre_hook;type:jsonb" json:"preHook,omitempty"`
+	PostHook         *JSON      `gorm:"column:post_hook;type:jsonb" json:"postHook,omitempty"`
 	NextRunAt        *time.Time `json:"nextRunAt,omitempty"`
 	LastRunAt        *time.Time `json:"lastRunAt,omitempty"`
 	LastStatus       string     `json:"lastStatus"`
@@ -290,8 +379,18 @@ func (s *server) saveSchedule(c *gin.Context) {
 		NotifyReceiverID string            `json:"notifyReceiverId"`
 		NotifyOn         string            `json:"notifyOn"`
 		Vars             map[string]string `json:"vars"`
+		PreHook          *ScheduleHook     `json:"preHook,omitempty"`
+		PostHook         *ScheduleHook     `json:"postHook,omitempty"`
 	}
 	if !bind(c, &input) {
+		return
+	}
+	if err := input.PreHook.validate("启动前钩子"); err != nil {
+		fail(c, 400, err.Error())
+		return
+	}
+	if err := input.PostHook.validate("结束后钩子"); err != nil {
+		fail(c, 400, err.Error())
 		return
 	}
 	input.Name = strings.TrimSpace(input.Name)
@@ -349,6 +448,15 @@ func (s *server) saveSchedule(c *gin.Context) {
 	if enabled {
 		nextRun = computeNextScheduleRun(input.TimeOfDay, input.Weekdays, input.JitterMinutes, time.Now().In(loc))
 	}
+	var preHookJSON, postHookJSON *JSON
+	if input.PreHook != nil && input.PreHook.Type != "" {
+		j := encoded(input.PreHook)
+		preHookJSON = &j
+	}
+	if input.PostHook != nil && input.PostHook.Type != "" {
+		j := encoded(input.PostHook)
+		postHookJSON = &j
+	}
 	id := c.Param("id")
 	sched := Schedule{
 		SchedulePolicy:   input.SchedulePolicy,
@@ -368,6 +476,8 @@ func (s *server) saveSchedule(c *gin.Context) {
 		NotifyReceiverID: input.NotifyReceiverID,
 		NotifyOn:         input.NotifyOn,
 		Vars:             encoded(input.Vars),
+		PreHook:          preHookJSON,
+		PostHook:         postHookJSON,
 		NextRunAt:        nextRun,
 		UpdatedAt:        time.Now(),
 	}
@@ -590,6 +700,14 @@ func dispatchSchedule(db *gorm.DB, sched Schedule) (int, []string, error) {
 			ScheduleID:       sched.ID,
 			Priority:         sched.Priority,
 		}
+		dispatchItems := injectSecretsIntoItems(db, items)
+		payload := gin.H{"id": run.ID, "items": dispatchItems}
+		if pre := resolveScheduleHook(db, sched.PreHook, installed); pre != nil {
+			payload["preHook"] = pre
+		}
+		if post := resolveScheduleHook(db, sched.PostHook, installed); post != nil {
+			payload["postHook"] = post
+		}
 		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := enqueueRun(tx, &run, sched.ConflictPolicy == "queue"); err != nil {
 				return err
@@ -601,7 +719,7 @@ func dispatchSchedule(db *gorm.DB, sched Schedule) (int, []string, error) {
 				ID:       randomID(),
 				DeviceID: dev.ID,
 				Kind:     "run",
-				Payload:  encoded(gin.H{"id": run.ID, "items": items}),
+				Payload:  encoded(payload),
 			}).Error
 		})
 		if err != nil {

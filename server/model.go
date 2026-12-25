@@ -63,14 +63,16 @@ type Device struct {
 	LastSeen       time.Time  `json:"lastSeen"`
 	Revoked        bool       `json:"revoked"`
 	Installed      JSON       `json:"installed"`
-	ClientVersion  string     `json:"clientVersion,omitempty"`
-	ConnectedAt    *time.Time `json:"connectedAt,omitempty"`
-	OfflineAlerted bool       `json:"-"`
+	ClientVersion     string     `json:"clientVersion,omitempty"`
+	ConnectedAt       *time.Time `json:"connectedAt,omitempty"`
+	OfflineAlerted    bool       `json:"-"`
+	AutoUpdatePlugins bool       `gorm:"column:auto_update_plugins;default:true" json:"autoUpdatePlugins"`
 }
 
 type PairingCode struct {
-	Hash      string `gorm:"primaryKey"`
-	ExpiresAt time.Time
+	Hash           string `gorm:"primaryKey"`
+	ExpiresAt      time.Time
+	TargetDeviceID string
 }
 
 type Plugin struct {

@@ -2,6 +2,7 @@ export type Action = { id: string; name: string; entry: string };
 export type Manifest = { budgetSeconds?: number; id: string; name: string; version: string; description: string; tasks: Action[] };
 export type Device = {
   clientVersion?: string; connectedAt?: string; capabilities?: Record<string,boolean>;
+  autoUpdatePlugins?: boolean;
   health?: { clockOffsetSeconds?:number;deviceMillis?:number;battery:number; charging:boolean; freeBytes:number; controller:string; authorization:string; reportedAt:string };
   id: string; name: string; lastSeen: string; installed: Record<string, string> };
 export type Task = { id: string; deviceId: string; pluginId: string; actionId: string; name: string; configuration: { count: number; rows?: Record<string,string>[]; vars?: Record<string, string> }; position: number };

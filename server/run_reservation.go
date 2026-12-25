@@ -111,6 +111,8 @@ func promoteWaiting(db *gorm.DB, device string) error {
 		if err := tx.Model(&run).Updates(map[string]any{"status": run.Status, "updated_at": run.UpdatedAt}).Error; err != nil {
 			return err
 		}
-		return tx.Create(&Command{ID: run.ID, DeviceID: device, Kind: "run", Payload: encoded(run)}).Error
+		dispatchRun := run
+		dispatchRun.Items = encoded(injectSecretsIntoItems(tx, items))
+		return tx.Create(&Command{ID: run.ID, DeviceID: device, Kind: "run", Payload: encoded(dispatchRun)}).Error
 	})
 }

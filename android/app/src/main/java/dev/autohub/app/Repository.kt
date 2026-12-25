@@ -670,14 +670,55 @@ class Repository(private val context: Context) {
         stopRequested.set(false)
         activeRun = id
         record(id, "running", 0, 0, "设备已开始执行任务批次")
-        scope.launch { execute(id, run.items().objects(), run.optBoolean("debug"), run.optString("node"), run.optJSONObject("breakpoints")) }
+        scope.launch { execute(id, run.items().objects(), run.optBoolean("debug"), run.optString("node"), run.optJSONObject("breakpoints"), run.optJSONObject("preHook"), run.optJSONObject("postHook")) }
         true
     }
 
-    private suspend fun execute(id: String, items: List<JSONObject>, debug: Boolean, node: String, breakpoints: JSONObject?) {
+    private suspend fun executeHook(runId: String, hook: JSONObject?, label: String, current: Int, progress: Int) {
+        if (hook == null) return
+        val type = hook.optString("type")
+        if (type == "action") {
+            val act = hook.optString("action")
+            if (act == "WakeUp") {
+                record(runId, "running", current, progress, "$label：亮屏解锁")
+                val pin = hook.optString("pin").trim()
+                val cmd = buildString {
+                    append("input keyevent 224; sleep 0.25; wm dismiss-keyguard 2>/dev/null || true")
+                    if (pin.isNotEmpty()) {
+                        val safePin = pin.replace("'", "'\\''")
+                        append("; sleep 0.3; input swipe 500 1600 500 400 200; sleep 0.35; input text '")
+                        append(safePin)
+                        append("'; sleep 0.15; input keyevent 66")
+                    }
+                }
+                runCatching { maa.remoteAction(JSONObject().put("kind", "shell").put("command", cmd).toString()) }
+            } else if (act == "ScreenOff") {
+                record(runId, "running", current, progress, "$label：息屏锁屏")
+                runCatching { maa.remoteAction(JSONObject().put("kind", "shell").put("command", "input keyevent 223").toString()) }
+            }
+        } else if (type == "plugin") {
+            val pid = hook.optString("pluginId")
+            val ver = hook.optString("version")
+            val entry = hook.optString("entry")
+            if (pid.isNotEmpty() && ver.isNotEmpty() && entry.isNotEmpty()) {
+                val archive = packages.archive(pid, ver)
+                if (archive.isFile) {
+                    record(runId, "running", current, progress, "$label：执行插件 $pid")
+                    runCatching {
+                        maa.run(archive, entry, stopRequested::get, interventionBridge(runId, "", "")) { }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun execute(id: String, items: List<JSONObject>, debug: Boolean, node: String, breakpoints: JSONObject?, preHook: JSONObject? = null, postHook: JSONObject? = null) {
         var current = 0
         var progress = 0
         try {
+            if (preHook != null) {
+                executeHook(id, preHook, "启动前钩子", 0, 0)
+            }
             for ((index, item) in items.withIndex()) {
                 check(!stopRequested.get()) { "用户停止执行" }
                 current = index + 1
@@ -723,8 +764,14 @@ class Repository(private val context: Context) {
                 progress = current * 100 / items.size
                 record(id, "running", current, progress, "$name 已完成")
             }
+            if (postHook != null) {
+                runCatching { executeHook(id, postHook, "结束后钩子", current, 100) }
+            }
             record(id, "done", current, 100, "全部任务已完成")
         } catch (failure: Exception) {
+            if (postHook != null) {
+                runCatching { executeHook(id, postHook, "结束后钩子", current, progress) }
+            }
             val stopped = stopRequested.get()
             val reason = failure.message ?: "执行失败"
             val last = runCatching {

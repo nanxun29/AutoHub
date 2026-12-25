@@ -96,6 +96,7 @@ func (s *server) socket(c *gin.Context) {
 				if err := s.db.Model(&Device{}).Where("id = ? AND revoked = false", id).Update("installed", encoded(message.Installed)).Error; err != nil {
 					return
 				}
+				go s.autoUpdateDevicePlugins(id, message.Installed)
 			}
 		}
 	}()
@@ -237,6 +238,9 @@ func (s *server) receiveEvents(c *gin.Context) {
 	if len(input.RunID) != 32 || len(input.Events) == 0 || len(input.Events) > 100 {
 		fail(c, 400, "运行记录无效")
 		return
+	}
+	for i := range input.Events {
+		input.Events[i].Message = redactGlobalSecrets(c.Request.Context(), s.db, input.Events[i].Message)
 	}
 	device := c.GetString("device")
 	last := 0

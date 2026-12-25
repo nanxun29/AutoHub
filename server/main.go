@@ -155,7 +155,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema, "ALTER TABLE pairing_codes ADD COLUMN IF NOT EXISTS target_device_id text NOT NULL DEFAULT ''", globalSecretsSchema, webhooksSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS auto_update_plugins boolean NOT NULL DEFAULT true", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pre_hook jsonb, ADD COLUMN IF NOT EXISTS post_hook jsonb"} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -218,6 +218,8 @@ func (s *server) routes(web string) *gin.Engine {
 	api.Use(sameOrigin)
 	api.POST("/session", s.login)
 	api.POST("/pair", s.pairDevice)
+	api.POST("/hooks/:token", s.triggerWebhook)
+	api.GET("/hooks/:token", s.triggerWebhook)
 	api.GET("/notifications/:receiver/socket", s.receiverSocket)
 	api.POST("/interventions/:id/resolve", s.resolveIntervention)
 	device := api.Group("/device", s.requireDevice)
@@ -306,6 +308,16 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.GET("/ai/sandbox-config", s.getAISandboxConfig)
 	admin.PUT("/ai/sandbox-config", s.saveAISandboxConfig)
 	admin.POST("/ai/sandbox-config/test", s.testAISandboxConfig)
+	admin.GET("/secrets", s.listGlobalSecrets)
+	admin.POST("/secrets", s.saveGlobalSecret)
+	admin.PUT("/secrets/:name", s.saveGlobalSecret)
+	admin.DELETE("/secrets/:name", s.deleteGlobalSecret)
+	admin.GET("/webhooks", s.listWebhooks)
+	admin.POST("/webhooks", s.saveWebhook)
+	admin.PUT("/webhooks/:id", s.saveWebhook)
+	admin.DELETE("/webhooks/:id", s.deleteWebhook)
+	admin.POST("/webhooks/:id/rotate", s.rotateWebhookToken)
+	admin.PUT("/devices/:device/auto-update", s.updateDeviceAutoUpdate)
 	admin.GET("/settings/retention", s.retention)
 	admin.PUT("/settings/retention", s.retention)
 	admin.POST("/settings/retention/preview", s.retention)

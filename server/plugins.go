@@ -237,7 +237,7 @@ func validateArchive(data []byte) (Manifest, error) {
 						usesInstall = usesInstall || authored.Install != nil
 					} else if authored.Intervention != nil {
 						usesInteractive = true
-					} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" {
+					} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ScreenOff" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" {
 					} else {
 						return manifest, errors.New("不支持的自定义动作")
 					}
@@ -479,6 +479,7 @@ func (s *server) storePackage(c *gin.Context, expectedID string, fromArchive boo
 	if report(c, err) {
 		return
 	}
+	go s.autoUpdatePluginOnDevices(manifest.ID, manifest.Version)
 	c.JSON(201, version)
 }
 
