@@ -155,7 +155,9 @@ func (s *server) listAIChatThreads(c *gin.Context) {
 			if migrated.Title == defaultAIThreadTitle {
 				migrated.Title = "历史对话"
 			}
-			_ = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&migrated).Error
+			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&migrated).Error; err == nil {
+				_ = db.Where("plugin_id = ?", scopeID).Delete(&AIChatSession{}).Error
+			}
 			_ = db.Where("scope_id = ?", scopeID).Order("updated_at DESC, created_at DESC").Limit(100).Find(&threads).Error
 		}
 	}
@@ -407,6 +409,9 @@ func (s *server) deleteAIChatThread(c *gin.Context) {
 		Delete(&AIChatThread{})
 	if report(c, op.Error) {
 		return
+	}
+	if sessionID == "legacy-"+scopeID && scopeID != "" && scopeID != globalAIScopeID {
+		_ = s.db.WithContext(c.Request.Context()).Where("plugin_id = ?", scopeID).Delete(&AIChatSession{}).Error
 	}
 	c.Status(204)
 }
