@@ -306,6 +306,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.PUT("/ai/search-config", s.saveAISearchConfig)
 	admin.POST("/ai/search-config/test", s.testAISearchConfig)
 	admin.GET("/ai/sandbox-config", s.getAISandboxConfig)
+	admin.GET("/ai/media/:id", s.getAIMedia)
 	admin.PUT("/ai/sandbox-config", s.saveAISandboxConfig)
 	admin.POST("/ai/sandbox-config/test", s.testAISandboxConfig)
 	admin.GET("/secrets", s.listGlobalSecrets)

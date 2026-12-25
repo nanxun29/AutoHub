@@ -1,5 +1,5 @@
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
-import { Button, Tooltip } from 'antd';
+import { Button, Image, Tooltip } from 'antd';
 import type { ReactNode } from 'react';
 import { Fragment, useState } from 'react';
 
@@ -12,10 +12,18 @@ function isSafeURL(raw: string): boolean {
   }
 }
 
+function isSafeImageURL(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/api/v1/')) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
+  return isSafeURL(trimmed);
+}
+
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  // Order matters: inline code first, then links, bold, strikethrough, italic
-  const pattern = /(`[^`\n]+`)|(\[([^\]\n]+)\]\(([^)\s]+)\))|(\*\*([^*\n]+)\*\*)|(~~([^~\n]+)~~)|(\*([^*\n]+)\*)/g;
+  // Order matters: inline code first, then images, links, bold, strikethrough, italic
+  const pattern = /(`[^`\n]+`)|(!\[([^\]\n]*)\]\(([^)\s]+)\))|(\[([^\]\n]+)\]\(([^)\s]+)\))|(\*\*([^*\n]+)\*\*)|(~~([^~\n]+)~~)|(\*([^*\n]+)\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -27,8 +35,25 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     if (match[1]) {
       nodes.push(<code key={`${keyPrefix}-c-${idx++}`} className="ai-md-inline-code">{match[1].slice(1, -1)}</code>);
     } else if (match[2]) {
-      const label = match[3];
-      const href = match[4];
+      const alt = match[3] || '图片';
+      const src = match[4];
+      if (isSafeImageURL(src)) {
+        nodes.push(
+          <span key={`${keyPrefix}-img-${idx++}`} className="ai-md-image-wrap">
+            <Image
+              src={src}
+              alt={alt}
+              loading="lazy"
+              className="ai-md-image"
+            />
+          </span>,
+        );
+      } else {
+        nodes.push(<Fragment key={`${keyPrefix}-img-${idx++}`}>{match[2]}</Fragment>);
+      }
+    } else if (match[5]) {
+      const label = match[6];
+      const href = match[7];
       if (isSafeURL(href)) {
         nodes.push(
           <a key={`${keyPrefix}-a-${idx++}`} href={href} target="_blank" rel="noopener noreferrer">
@@ -36,14 +61,14 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           </a>,
         );
       } else {
-        nodes.push(<Fragment key={`${keyPrefix}-a-${idx++}`}>{match[2]}</Fragment>);
+        nodes.push(<Fragment key={`${keyPrefix}-a-${idx++}`}>{match[5]}</Fragment>);
       }
-    } else if (match[5]) {
-      nodes.push(<strong key={`${keyPrefix}-b-${idx++}`}>{renderInline(match[6], `${keyPrefix}-b-${idx}`)}</strong>);
-    } else if (match[7]) {
-      nodes.push(<del key={`${keyPrefix}-s-${idx++}`}>{renderInline(match[8], `${keyPrefix}-s-${idx}`)}</del>);
-    } else if (match[9]) {
-      nodes.push(<em key={`${keyPrefix}-i-${idx++}`}>{renderInline(match[10], `${keyPrefix}-i-${idx}`)}</em>);
+    } else if (match[8]) {
+      nodes.push(<strong key={`${keyPrefix}-b-${idx++}`}>{renderInline(match[9], `${keyPrefix}-b-${idx}`)}</strong>);
+    } else if (match[10]) {
+      nodes.push(<del key={`${keyPrefix}-s-${idx++}`}>{renderInline(match[11], `${keyPrefix}-s-${idx}`)}</del>);
+    } else if (match[12]) {
+      nodes.push(<em key={`${keyPrefix}-i-${idx++}`}>{renderInline(match[13], `${keyPrefix}-i-${idx}`)}</em>);
     }
     lastIndex = pattern.lastIndex;
   }

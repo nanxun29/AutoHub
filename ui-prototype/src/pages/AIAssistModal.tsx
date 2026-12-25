@@ -3692,15 +3692,21 @@ export default function AIAssistModal({
               )}
               {(attachedImage || readingImage) && (
                 <div className="ai-chat-attach-preview">
-                  {readingImage ? <Spin size="small"/> : <Image width={36} height={36} src={attachedImage} alt="待发送截图" />}
-                  <span>{readingImage?'处理截图中':original.current?.png?'已附带 PNG 原图':'已附带截图'}</span>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<CloseOutlined style={{ fontSize: 11 }} />}
-                    aria-label="移除截图" onClick={removeAttachment}
-                    style={{ width: 32, height: 32, minWidth: 32, padding: 0 }}
-                  />
+                  {readingImage ? (
+                    <div className="ai-chat-attach-loading">
+                      <Spin size="small" />
+                    </div>
+                  ) : (
+                    <Image width={48} height={48} src={attachedImage} alt="待发送截图" />
+                  )}
+                  <button
+                    type="button"
+                    className="ai-chat-attach-remove"
+                    aria-label="移除截图"
+                    onClick={removeAttachment}
+                  >
+                    <CloseOutlined />
+                  </button>
                 </div>
               )}
             </Flex>

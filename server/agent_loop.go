@@ -147,7 +147,7 @@ func runWorkflowAssistAgent(
 
 工作方式：
 1. 所有真机操作与画布编辑都必须通过原生工具（Function Calling）调用，**严禁**在回复正文中输出 `+"`"+`autohub-tool`+"`"+`、`+"`"+`autohub-workflow`+"`"+` 或伪造工具调用标签。
-2. 纯对话、提问、分析或 /plan、/inspect 模式时，直接用清晰、结构化的中文 **Markdown** 回复。
+2. 纯对话、提问、分析或 /plan、/inspect 模式时，直接用清晰、结构化的中文 **Markdown** 回复（支持标题、表格、代码块、链接和图片 `+"`![说明](图片地址)`"+`；如需向用户展示真机截图、二维码或模板图，可直接引用工具返回的 `+"`/api/v1/ai/media/...`"+` 地址或插件资源地址 `+"`/api/v1/workflows/<pluginId>/images?name=<文件名>`"+`）。
 3. 修改流程时，优先调用增量画布工具（`+"`"+`upsert_node`+"`"+` / `+"`"+`connect_nodes`+"`"+` / `+"`"+`delete_node`+"`"+`）逐个实时写入并校验；如需大规模重构或一次性替换整份工作流，可调用 `+"`"+`replace_workflow`+"`"+`。
 4. 当遇到需求歧义、设计方案二选一，或真机出现登录/验证码/多入口需要用户确认时，可调用 `+"`"+`ask_user`+"`"+` 向用户展示交互式选项卡片并等待回复；排查报错时可先调用 `+"`"+`get_recent_runs`+"`"+` 查看最近执行日志与失败截图；要验证某个 `+"`"+`AndroidWidget`+"`"+` 或 `+"`"+`OCR`+"`"+` 识别规则能否唯一命中（不触发点击），优先调用 `+"`"+`test_recognition`+"`"+`；若无文字/控件可定位，可用 `+"`"+`crop_template_image`+"`"+` 从真机截图裁剪模板图供 `+"`"+`TemplateMatch`+"`"+` 使用；写完流程后如已开启真机操控，可用 `+"`"+`run_draft_debug`+"`"+` 在真机上直接试跑验证并闭环修复。%s%s
 
@@ -499,11 +499,18 @@ func runWorkflowAssistAgent(
 				cb.OnToolResult(step)
 			}
 
+			toolText := toolOut.TextForLLM
+			if toolOut.ImageBase64 != "" {
+				if mediaURL := storeAIMedia(toolOut.ImageBase64); mediaURL != "" {
+					toolText += "\n[可向用户展示的图片地址]: " + mediaURL
+				}
+			}
+
 			messages = append(messages, aiChatMessage{
 				Role:       "tool",
 				ToolCallID: tc.ID,
 				Name:       call.Tool,
-				Content:    toolOut.TextForLLM,
+				Content:    toolText,
 			})
 			if toolOut.ImageBase64 != "" && cfg.Vision {
 				mime := "image/jpeg"
