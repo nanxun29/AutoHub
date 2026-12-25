@@ -3453,6 +3453,7 @@ export default function AIAssistModal({
                       <div className="ai-chat-inline-edit">
                         <Input.TextArea
                           autoFocus
+                          variant="borderless"
                           autoSize={{ minRows: 2, maxRows: 10 }}
                           value={editingDraft}
                           onChange={(e) => setEditingDraft(e.target.value)}
@@ -3467,23 +3468,18 @@ export default function AIAssistModal({
                           }}
                         />
                         <Flex justify="flex-end" gap={6} wrap>
-                          <Button size="small" onClick={handleCancelEdit}>
+                          <Button size="small" type="text" onClick={handleCancelEdit}>
                             取消
                           </Button>
                           {msg.role === 'user' ? (
-                            <>
-                              <Button size="small" onClick={() => void handleSaveEdit(msg.id, false)}>
-                                仅保存
-                              </Button>
-                              <Button
-                                size="small"
-                                type="primary"
-                                icon={<SendOutlined />}
-                                onClick={() => void handleSaveEdit(msg.id, true)}
-                              >
-                                保存并重发
-                              </Button>
-                            </>
+                            <Button
+                              size="small"
+                              type="primary"
+                              icon={<SendOutlined />}
+                              onClick={() => void handleSaveEdit(msg.id, true)}
+                            >
+                              保存并重发
+                            </Button>
                           ) : (
                             <Button
                               size="small"
@@ -3531,32 +3527,19 @@ export default function AIAssistModal({
 
                     {msg.proposal && (
                       msg.proposal.liveSynced ? (
-                        !isStreaming ? (
-                          <div className="ai-chat-proposal ai-chat-proposal-synced">
-                            <div className="ai-chat-proposal-head">
-                              <CheckCircleFilled style={{ color: token.colorSuccess, fontSize: 13 }} />
-                              <span className="ai-chat-proposal-title">已写入草稿</span>
-                              <span className="ai-chat-proposal-hint">可撤销</span>
-                            </div>
-                            <div className="ai-chat-proposal-summary">{msg.proposal.summary}</div>
-                            {msg.proposal.changes?.map(line => <div key={line} className="ai-chat-proposal-change">{line}</div>)}
-                            {msg.proposal.validationError && <Typography.Text type="danger" style={{ fontSize: 12 }}>校验提示：{msg.proposal.validationError}</Typography.Text>}
+                        !isStreaming && msg.proposal.validationError ? (
+                          <div className="ai-chat-proposal-error">
+                            <Typography.Text type="danger" style={{ fontSize: 12 }}>
+                              校验提示：{msg.proposal.validationError}
+                            </Typography.Text>
                           </div>
                         ) : null
                       ) : (
                         <div className="ai-chat-proposal">
-                          <Flex align="center" justify="space-between" gap={6} wrap>
-                            <Space size={4} wrap>
-                              <Tag color={msg.proposal.valid ? 'success' : 'warning'} style={{ marginInlineEnd: 0 }}>
-                                {msg.proposal.valid ? '校验通过' : '有校验提示'}
-                              </Tag>
-                              {msg.proposal.repaired && (
-                                <Tag color="blue" style={{ marginInlineEnd: 0 }}>已自修正</Tag>
-                              )}
-                              <Tag style={{ marginInlineEnd: 0 }}>
-                                节点数：{msg.proposal.workflow.nodes?.length ?? 0}
-                              </Tag>
-                            </Space>
+                          <Flex align="center" justify="space-between" gap={8} wrap>
+                            <Typography.Text style={{ fontSize: 12.5, flex: 1, minWidth: 0 }}>
+                              {msg.proposal.summary || `草稿变更（${msg.proposal.workflow.nodes?.length ?? 0} 个节点）`}
+                            </Typography.Text>
                             {msg.proposal.applied ? (
                               <Tag color="success" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
                                 已应用
@@ -3575,8 +3558,6 @@ export default function AIAssistModal({
                               </Tooltip>
                             )}
                           </Flex>
-                          <Typography.Text style={{ fontSize: 12.5 }}>{msg.proposal.summary}</Typography.Text>
-                          {msg.proposal.changes?.map(line=><div key={line}>{line}</div>)}
                           {msg.proposal.validationError && (
                             <Typography.Text type="danger" style={{ fontSize: 12 }}>
                               校验提示：{msg.proposal.validationError}
