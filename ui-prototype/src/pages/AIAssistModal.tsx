@@ -1311,9 +1311,12 @@ export default function AIAssistModal({
     if (slashMenuOpen) commandList.current?.children[slashActiveIdx]?.scrollIntoView({block:'nearest'});
   }, [slashActiveIdx, slashMenuOpen]);
 
-  const loadServerThread = async (scope: string, sessionId: string) => {
-    const state = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
-    syncState.current = state;
+  const loadServerThread = async (scope: string, sessionId: string, opts?: { silentIfUnchanged?: boolean }) => {
+    const prevRevision = activeSessionRef.current === sessionId ? syncState.current.revision : -1;
+    const state = { revision: prevRevision > 0 ? prevRevision : 0, written: syncState.current.written, queue: Promise.resolve(), blocked: false };
+    if (!opts?.silentIfUnchanged) {
+      syncState.current = state;
+    }
     const res = await api<{
       id: string;
       title?: string;
@@ -1331,7 +1334,13 @@ export default function AIAssistModal({
     }>(
       `/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sessionId)}`,
     );
-    if (syncState.current !== state) return;
+    if (opts?.silentIfUnchanged) {
+      if (activeSessionRef.current !== sessionId || bgStreamsRef.current.has(sessionId)) return;
+      if (!res.running && (res.revision ?? 1) === prevRevision) return;
+      syncState.current = state;
+    } else if (syncState.current !== state) {
+      return;
+    }
     const remote = Array.isArray(res?.messages)
       ? res.messages.filter(
           (item): item is ChatMessage =>
@@ -1351,7 +1360,7 @@ export default function AIAssistModal({
     setActiveSessionId(sessionId);
     writeActiveSessionId(scopeKey, sessionId);
     setMessages(remote);
-    setVisibleCount(30);
+    if (!opts?.silentIfUnchanged) setVisibleCount(30);
     setError('');
     if (res.running && res.activeAssistantId) {
       void subscribeServerSession(
@@ -1481,7 +1490,7 @@ export default function AIAssistModal({
       const sid = activeSessionRef.current;
       if (!sid) return;
       if (bgStreamsRef.current.has(sid)) return;
-      void loadServerThread(serverScopeId, sid);
+      void loadServerThread(serverScopeId, sid, { silentIfUnchanged: true }).catch(() => {});
     };
     document.addEventListener('visibilitychange', handleResume);
     window.addEventListener('online', handleResume);

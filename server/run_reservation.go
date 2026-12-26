@@ -65,11 +65,13 @@ func promoteWaiting(db *gorm.DB, device string) error {
 		if res.Error != nil || res.RowsAffected == 0 {
 			return res.Error
 		}
+		var scheduleRec *Schedule
 		if run.ScheduleID != "" {
 			var sc Schedule
 			if err := tx.First(&sc, "id=?", run.ScheduleID).Error; err != nil {
 				return err
 			}
+			scheduleRec = &sc
 			reason, err := sc.blocked(tx, device, time.Now())
 			if err != nil {
 				return err
@@ -111,8 +113,22 @@ func promoteWaiting(db *gorm.DB, device string) error {
 		if err := tx.Model(&run).Updates(map[string]any{"status": run.Status, "updated_at": run.UpdatedAt}).Error; err != nil {
 			return err
 		}
-		dispatchRun := run
-		dispatchRun.Items = encoded(injectSecretsIntoItems(tx, items))
-		return tx.Create(&Command{ID: run.ID, DeviceID: device, Kind: "run", Payload: encoded(dispatchRun)}).Error
+		dispatchItems := injectSecretsIntoItems(tx, items)
+		payload := map[string]any{
+			"id":       run.ID,
+			"deviceId": run.DeviceID,
+			"source":   run.Source,
+			"items":    dispatchItems,
+			"status":   run.Status,
+		}
+		if scheduleRec != nil {
+			if pre := resolveScheduleHook(tx, scheduleRec.PreHook, installed); pre != nil {
+				payload["preHook"] = pre
+			}
+			if post := resolveScheduleHook(tx, scheduleRec.PostHook, installed); post != nil {
+				payload["postHook"] = post
+			}
+		}
+		return tx.Create(&Command{ID: run.ID, DeviceID: device, Kind: "run", Payload: encoded(payload)}).Error
 	})
 }

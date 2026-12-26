@@ -1294,6 +1294,8 @@ function Manager({
     previousPage.current = pathname;
   }, [pathname, backgroundRefresh, login]);
 
+  const [streamEpoch, setStreamEpoch] = useState(0);
+
   useEffect(() => {
     if (!data || login) return;
     const stream = new EventSource('/api/v1/events?presence=1');
@@ -1302,6 +1304,9 @@ function Manager({
     let onlineIds = new Set(currentWorkspace.current?.devices.filter(online).map(d => d.id));
     const sync = () => {
       if (document.hidden) return;
+      if (stream.readyState === EventSource.CLOSED) {
+        setStreamEpoch((n) => n + 1);
+      }
       lastRefresh = Date.now();
       backgroundRefresh();
     };
@@ -1345,6 +1350,7 @@ function Manager({
       if (Date.now() - lastRefresh >= interval) sync();
     }, 5000);
     document.addEventListener('visibilitychange', sync);
+    window.addEventListener('online', sync);
     let batch: number | undefined;
     const changed = new Set<string>();
     stream.onmessage = (event) => {
@@ -1360,10 +1366,11 @@ function Manager({
     return () => {
       stream.close();
       document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('online', sync);
       clearInterval(timer);
       clearTimeout(batch);
     };
-  }, [!!data, backgroundRefresh, login]);
+  }, [!!data, backgroundRefresh, login, streamEpoch]);
 
   useEffect(() => {
     setEvents([]);

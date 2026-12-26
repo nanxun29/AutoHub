@@ -199,15 +199,20 @@ func (s *server) triggerWebhook(c *gin.Context) {
 	}
 
 	var overrideVars map[string]string
+	overrideCount := 0
 	if c.Request.Method == "POST" && c.Request.Body != nil {
 		var body struct {
-			Vars map[string]string `json:"vars"`
+			Vars  map[string]string `json:"vars"`
+			Count int               `json:"count"`
 		}
 		if err := json.NewDecoder(httpMax(c, 64<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 			fail(c, 400, "请求体 JSON 格式无效")
 			return
 		}
 		overrideVars = body.Vars
+		if body.Count > 0 {
+			overrideCount = min(5, max(1, body.Count))
+		}
 	}
 
 	db := s.db.WithContext(c.Request.Context())
@@ -271,13 +276,17 @@ func (s *server) triggerWebhook(c *gin.Context) {
 		mergedVars[k] = v
 	}
 
+	runCount := max(1, wh.Count)
+	if overrideCount > 0 {
+		runCount = overrideCount
+	}
 	items := []Item{{
 		Name:          wh.TaskName,
 		PluginID:      wh.PluginID,
 		Version:       ver,
 		ActionID:      wh.ActionID,
 		Entry:         entry,
-		Configuration: Configuration{Count: max(1, wh.Count), Vars: mergedVars},
+		Configuration: Configuration{Count: runCount, Vars: mergedVars},
 	}}
 	dispatchItems := injectSecretsIntoItems(db, items)
 	run := Run{
