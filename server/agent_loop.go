@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -453,10 +454,12 @@ func runWorkflowAssistAgent(
 				break
 			}
 
+			stepStartedAt := time.Now()
 			step := aiToolStep{
-				ID:    tc.ID,
-				Tool:  call.Tool,
-				Label: describeToolCall(call),
+				ID:        tc.ID,
+				Tool:      call.Tool,
+				Label:     describeToolCall(call),
+				StartedAt: stepStartedAt.UnixMilli(),
 			}
 			if cb.OnToolCall != nil {
 				cb.OnToolCall(step)
@@ -494,6 +497,7 @@ func runWorkflowAssistAgent(
 			step.OK = toolOut.OK
 			step.Summary = toolOut.Summary
 			step.ImageBase64 = toolOut.ImageBase64
+			step.DurationMs = time.Since(stepStartedAt).Milliseconds()
 			toolSteps = append(toolSteps, step)
 			if cb.OnToolResult != nil {
 				cb.OnToolResult(step)

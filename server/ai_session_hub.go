@@ -29,6 +29,7 @@ type sessionToolStep struct {
 	OK          *bool  `json:"ok,omitempty"`
 	Summary     string `json:"summary,omitempty"`
 	ImageBase64 string `json:"imageBase64,omitempty"`
+	StartedAt   int64  `json:"startedAt,omitempty"`
 	DurationMs  *int64 `json:"durationMs,omitempty"`
 }
 
@@ -376,12 +377,18 @@ func (r *activeSessionRun) emit(event string, payload any) {
 		r.stage = ""
 		if step, ok := payload.(aiToolStep); ok && step.ID != "" {
 			r.receivedAny = true
-			r.toolStarts[step.ID] = time.Now()
+			now := time.Now()
+			r.toolStarts[step.ID] = now
+			startedAt := step.StartedAt
+			if startedAt <= 0 {
+				startedAt = now.UnixMilli()
+			}
 			st := sessionToolStep{
-				ID:     step.ID,
-				Tool:   step.Tool,
-				Label:  step.Label,
-				Status: "running",
+				ID:        step.ID,
+				Tool:      step.Tool,
+				Label:     step.Label,
+				Status:    "running",
+				StartedAt: startedAt,
 			}
 			if st.Label == "" {
 				st.Label = st.Tool

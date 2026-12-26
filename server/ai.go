@@ -1003,6 +1003,8 @@ type aiToolStep struct {
 	OK          bool   `json:"ok"`
 	Summary     string `json:"summary"`
 	ImageBase64 string `json:"imageBase64,omitempty"`
+	StartedAt   int64  `json:"startedAt,omitempty"`
+	DurationMs  int64  `json:"durationMs,omitempty"`
 }
 
 type aiAssistResult struct {
@@ -1446,7 +1448,7 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 						"type": "object",
 						"properties": map[string]any{
 							"command":    map[string]any{"type": "string", "description": "要执行的 Shell 命令（不超过 2000 字符）"},
-							"timeoutSec": map[string]any{"type": "integer", "description": "可选超时时间（秒），不传则不限超时"},
+							"timeoutSec": map[string]any{"type": "integer", "description": "可选超时时间（秒），不传则默认 60 秒；传正整数则按指定时长生效（不设上限）"},
 						},
 						"required": []string{"command"},
 					},
@@ -1505,7 +1507,7 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 						"properties": map[string]any{
 							"entry":      map[string]any{"type": "string", "description": "可选入口节点 id（留空则使用 manifest.tasks[0].entry）"},
 							"debugNode":  map[string]any{"type": "string", "description": "可选：传入节点 id 时仅单独执行该节点（不触发后续 next/onError）"},
-							"timeoutSec": map[string]any{"type": "integer", "description": "可选超时时间（秒），不传则不限超时"},
+							"timeoutSec": map[string]any{"type": "integer", "description": "可选超时时间（秒），不传则默认 120 秒；传正整数则按指定时长生效（不设上限）"},
 						},
 					},
 				},
@@ -2357,10 +2359,14 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allo
 				msg := "用户未开启「允许执行 Shell」，无法在真机执行 Shell 命令。"
 				return aiToolOutput{OK: false, Summary: "未授权执行 Shell", TextForLLM: msg}
 			}
+			timeoutSec := call.TimeoutSec
+			if timeoutSec <= 0 {
+				timeoutSec = 60
+			}
 			payload := remoteActionPayload{
 				Action:     "shell",
 				Command:    call.Command,
-				TimeoutSec: call.TimeoutSec,
+				TimeoutSec: timeoutSec,
 			}
 			data, err := s.executeRemoteActionWithData(ctx, deviceID, payload)
 			if err != nil {
@@ -2815,10 +2821,10 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			return aiToolOutput{OK: false, Summary: "下发试跑失败", TextForLLM: "无法启动草稿试跑：" + err.Error()}
 		}
 
-		var deadline time.Time
-		if timeoutSec > 0 {
-			deadline = time.Now().Add(time.Duration(timeoutSec) * time.Second)
+		if timeoutSec <= 0 {
+			timeoutSec = 120
 		}
+		deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
 		ticker := time.NewTicker(1200 * time.Millisecond)
 		defer ticker.Stop()
 

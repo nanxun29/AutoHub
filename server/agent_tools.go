@@ -20,7 +20,7 @@ type toolRegistry map[string]toolPolicy
 func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry {
 	reg := toolRegistry{}
 	for _, d := range defs {
-		p := toolPolicy{schema: d, timeout: 10 * time.Second}
+		p := toolPolicy{schema: d, timeout: 15 * time.Second}
 		switch d.Function.Name {
 		case "parallel_review":
 			p.timeout = 120 * time.Second
@@ -36,15 +36,17 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 			p.resources = []string{"plugin/" + plugin, "device/" + device}
 			p.timeout = 30 * time.Second
 		case "device_shell":
-			p.resources = []string{"device/" + device}
-			p.timeout = 35 * time.Second
+			p.timeout = 60 * time.Second
 		case "sandbox_exec", "sandbox_write_file":
 			p.resources = []string{"sandbox/default"}
 			p.timeout = 60 * time.Second
 		case "sandbox_read_file":
 			p.parallel = true
 			p.timeout = 20 * time.Second
-		case "capture_widgets", "capture_ocr", "capture_webview_dom", "device_action", "webview_action", "list_apps", "test_recognition", "run_draft_debug":
+		case "run_draft_debug":
+			p.resources = []string{"device/" + device}
+			p.timeout = 120 * time.Second
+		case "capture_widgets", "capture_ocr", "capture_webview_dom", "device_action", "webview_action", "list_apps", "test_recognition":
 			p.resources = []string{"device/" + device}
 			p.timeout = 30 * time.Second
 		default:
@@ -59,6 +61,14 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 func (p toolPolicy) budget(call aiToolCall) time.Duration {
 	if call.TimeoutSec > 0 {
 		return time.Duration(call.TimeoutSec+15) * time.Second
+	}
+	if p.timeout > 0 {
+		switch p.schema.Function.Name {
+		case "device_shell", "sandbox_exec", "run_draft_debug":
+			return p.timeout + 15*time.Second
+		default:
+			return p.timeout
+		}
 	}
 	return 0
 }
@@ -112,7 +122,8 @@ func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutp
 	}
 	toolCtx := ctx
 	var cancel context.CancelFunc = func() {}
-	if limit := p.budget(call); limit > 0 {
+	limit := p.budget(call)
+	if limit > 0 {
 		toolCtx, cancel = context.WithTimeout(ctx, limit)
 	}
 	defer cancel()
@@ -129,7 +140,15 @@ func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutp
 	}
 	out := e.dispatch(toolCtx, call)
 	if toolCtx.Err() == context.DeadlineExceeded {
-		return toolAnswer("", fmt.Errorf("%s 执行超时（%ds）", call.Tool, call.TimeoutSec))
+		effectiveSec := call.TimeoutSec
+		if effectiveSec <= 0 {
+			if p.timeout > 0 {
+				effectiveSec = int(p.timeout / time.Second)
+			} else {
+				effectiveSec = int(limit / time.Second)
+			}
+		}
+		return toolAnswer("", fmt.Errorf("%s 执行超时（%ds）", call.Tool, effectiveSec))
 	}
 	return out
 }

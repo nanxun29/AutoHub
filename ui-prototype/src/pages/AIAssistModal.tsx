@@ -108,6 +108,7 @@ const SLASH_ACTIONS: SlashActionDef[] = [
 ];
 
 type ToolStep = {
+  startedAt?: number;
   durationMs?: number;
   id: string;
   tool: string;
@@ -497,7 +498,12 @@ function turnSections(parts: ChatPart[]): TurnSection[] {
 
 function elapsed(ms?: number) {
   if (ms == null) return '';
-  return ms < 100 ? '< 0.1 秒' : (ms / 1000).toFixed(1) + ' 秒';
+  if (ms < 100) return '< 0.1 秒';
+  if (ms >= 60_000) {
+    const totalSec = Math.floor(ms / 1000);
+    return `${Math.floor(totalSec / 60)} 分 ${totalSec % 60} 秒`;
+  }
+  return (ms / 1000).toFixed(1) + ' 秒';
 }
 
 function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean }) {
@@ -508,9 +514,23 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
   const [expanded, setExpanded] = useState<boolean>();
   const open = expanded ?? Boolean(running);
   const [limit, setLimit] = useState(12);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 200);
+    return () => window.clearInterval(timer);
+  }, [Boolean(running)]);
   const hidden = Math.max(0, steps.length - limit);
-  const total = steps.every(s => s.durationMs != null)
-    ? steps.reduce((sum, s) => sum + s.durationMs!, 0) : undefined;
+  const stepDuration = (s: ToolStep) =>
+    s.durationMs != null
+      ? s.durationMs
+      : s.status === 'running' && streaming && s.startedAt != null
+        ? Math.max(0, now - s.startedAt)
+        : undefined;
+  const durations = steps.map(stepDuration);
+  const total = durations.every(d => d != null)
+    ? durations.reduce((sum, d) => sum + d!, 0) : undefined;
   const single = steps.length === 1 ? steps[0] : undefined;
   const renderStepDetail = (step: ToolStep, indented: boolean) => (
     <>
@@ -563,7 +583,7 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
                       ? <CheckCircleOutlined style={{ color: token.colorSuccess }} />
                       : <CloseCircleOutlined style={{ color: token.colorError }} />}
                     <span className="ai-tool-title-label">{step.label}</span>
-                    <span className="ai-tool-time">{elapsed(step.durationMs)}</span>
+                    <span className="ai-tool-time">{elapsed(stepDuration(step))}</span>
                   </div>
                   {renderStepDetail(step, true)}
                 </div>
@@ -2051,7 +2071,8 @@ export default function AIAssistModal({
         stream.stage = '';
         if (isActive()) setStreamingStage('');
         toolStarts.set(parsed.id, performance.now());
-        const step: ToolStep = { id: parsed.id, tool: parsed.tool, label: parsed.label || parsed.tool, status: 'running' };
+        const startedAt = typeof parsed.startedAt === 'number' && parsed.startedAt > 0 ? parsed.startedAt : Date.now();
+        const step: ToolStep = { id: parsed.id, tool: parsed.tool, label: parsed.label || parsed.tool, status: 'running', startedAt };
         updateStreamMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
@@ -2061,7 +2082,9 @@ export default function AIAssistModal({
         );
       } else if (eventName === 'tool_result' && parsed?.id) {
         const start = toolStarts.get(parsed.id);
-        const durationMs = start == null ? undefined : Math.round(performance.now() - start);
+        const durationMs = typeof parsed.durationMs === 'number' && parsed.durationMs > 0
+          ? parsed.durationMs
+          : start == null ? undefined : Math.round(performance.now() - start);
         toolStarts.delete(parsed.id);
         updateStreamMessages((prev) =>
           prev.map((m) => {
@@ -2648,11 +2671,13 @@ export default function AIAssistModal({
           stream.stage = '';
           if (isActive()) setStreamingStage('');
           toolStarts.set(parsed.id, performance.now());
+          const startedAt = typeof parsed.startedAt === 'number' && parsed.startedAt > 0 ? parsed.startedAt : Date.now();
           const step: ToolStep = {
             id: parsed.id,
             tool: parsed.tool,
             label: parsed.label || parsed.tool,
             status: 'running',
+            startedAt,
           };
           updateStreamMessages((prev) =>
             prev.map((m) =>
@@ -2667,7 +2692,9 @@ export default function AIAssistModal({
           );
         } else if (eventName === 'tool_result' && parsed?.id) {
           const start = toolStarts.get(parsed.id);
-          const durationMs = start == null ? undefined : Math.round(performance.now() - start);
+          const durationMs = typeof parsed.durationMs === 'number' && parsed.durationMs > 0
+            ? parsed.durationMs
+            : start == null ? undefined : Math.round(performance.now() - start);
           toolStarts.delete(parsed.id);
           receivedAnyData = true;
           updateStreamMessages((prev) =>

@@ -91,7 +91,7 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 		case "sandbox_exec":
 			props["command"] = gin.H{"type": "string", "description": "要在沙箱内执行的 Shell 命令或脚本调用（如 python3 /home/gem/a.py）"}
 			props["cwd"] = gin.H{"type": "string", "description": "可选工作目录，如 /home/gem"}
-			props["timeoutSec"] = gin.H{"type": "integer", "minimum": 1, "description": "可选超时秒数"}
+			props["timeoutSec"] = gin.H{"type": "integer", "minimum": 1, "description": "可选超时秒数（不传则默认 60 秒，传正整数则按指定时长生效，不设上限）"}
 			required = []string{"command"}
 		case "sandbox_read_file":
 			props["file"] = gin.H{"type": "string", "description": "沙箱内绝对路径，如 /home/gem/output.txt"}
@@ -145,7 +145,11 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 		if !w.sandboxReady(ro) {
 			return none, toolAnswer("", errors.New("未开启沙箱执行权限或未在 AI 设置中配置 AIO Sandbox"))
 		}
-		s, err := sandboxExecShell(ctx, w.sandboxCfg, c.Command, c.Cwd, c.TimeoutSec)
+		timeoutSec := c.TimeoutSec
+		if timeoutSec <= 0 {
+			timeoutSec = 60
+		}
+		s, err := sandboxExecShell(ctx, w.sandboxCfg, c.Command, c.Cwd, timeoutSec)
 		return none, toolAnswer(s, err)
 	case "sandbox_read_file":
 		if !w.sandboxReady(ro) {
