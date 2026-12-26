@@ -204,6 +204,7 @@ class Repository(private val context: Context) {
 
     fun closeConnection() {
         synchronized(connection) { enabled = false; socket?.cancel(); socket = null; connected.value = false; previewJob?.cancel(); previewJob = null }
+        scope.launch(Dispatchers.IO) { maa.cancelRemoteAction() }
     }
 
     private fun reconnect() {
@@ -253,6 +254,9 @@ class Repository(private val context: Context) {
                         val id = message.optString("id")
                         val actionJson = message.optJSONObject("action")?.toString().orEmpty()
                         scope.launch { reportRemoteAction(webSocket, id, actionJson) }
+                    } else if (message.optString("kind") == "cancelRemoteAction") {
+                        val id = message.optString("id")
+                        scope.launch(Dispatchers.IO) { maa.cancelRemoteAction(id) }
                     } else if (incoming.trySend(message).isFailure) lost(webSocket)
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -292,6 +296,7 @@ class Repository(private val context: Context) {
             previewJob = null
             webSocket.cancel()
         }
+        scope.launch(Dispatchers.IO) { maa.cancelRemoteAction() }
         scope.launch { delay(2200); reconnect() }
     }
 
@@ -598,11 +603,17 @@ class Repository(private val context: Context) {
         if (!id.matches(Regex("[0-9a-f]{32}")) || socket !== source) return
         val outcome = runCatching {
             check(actionJson.isNotBlank()) { "远程操作参数为空" }
-            check(runLock.tryLock()) { "设备正忙，请稍后重试" }
-            try {
-                check(activeRun == null) { "设备正在执行任务，暂时无法远程操控" }
-                maa.remoteAction(actionJson)
-            } finally { runLock.unlock() }
+            val obj = JSONObject(actionJson).put("_id", id)
+            val isShell = obj.optString("action").trim().equals("shell", ignoreCase = true)
+            if (isShell) {
+                maa.remoteAction(obj.toString())
+            } else {
+                check(runLock.tryLock()) { "设备正忙，请稍后重试" }
+                try {
+                    check(activeRun == null) { "设备正在执行任务，暂时无法远程操控" }
+                    maa.remoteAction(obj.toString())
+                } finally { runLock.unlock() }
+            }
         }
         if (socket !== source) return
         val body = outcome.fold(

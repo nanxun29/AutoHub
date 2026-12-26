@@ -151,7 +151,13 @@ func (s *server) socket(c *gin.Context) {
 			}
 		case req := <-remoteActionCh:
 			_ = connection.SetWriteDeadline(time.Now().Add(4 * time.Second))
-			if connection.WriteJSON(gin.H{"kind": "remoteAction", "id": req.ID, "action": req.Action}) != nil {
+			var msg gin.H
+			if req.Cancel {
+				msg = gin.H{"kind": "cancelRemoteAction", "id": req.ID}
+			} else {
+				msg = gin.H{"kind": "remoteAction", "id": req.ID, "action": req.Action}
+			}
+			if connection.WriteJSON(msg) != nil {
 				return
 			}
 		case <-commands.C:

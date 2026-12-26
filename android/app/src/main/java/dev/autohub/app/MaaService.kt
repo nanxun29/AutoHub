@@ -28,6 +28,7 @@ class MaaService : IMaaService.Stub() {
     override fun destroy() { localRecorder.stop(); stop() }
 
     override fun stop() {
+        cancelActiveRemoteAction()
         synchronized(handles) {
             stopped = true
             active?.let { (maa, tasker) -> maa.MaaTaskerPostStop(tasker) }
@@ -103,15 +104,22 @@ class MaaService : IMaaService.Stub() {
         }
 
     override fun remoteAction(payloadJson: String): String {
-        if (!running.compareAndSet(false, true)) return "设备正在执行任务，暂时无法远程操控"
+        val isShell = runCatching {
+            org.json.JSONObject(payloadJson).optString("action").trim().equals("shell", ignoreCase = true)
+        }.getOrDefault(false)
+        if (!isShell && !running.compareAndSet(false, true)) return "设备正在执行任务，暂时无法远程操控"
         return try {
             val data = executeRemoteAction(payloadJson)
             if (data.isNotEmpty()) "OK:$data" else ""
         } catch (error: Exception) {
             error.message ?: "远程操控执行失败"
         } finally {
-            running.set(false)
+            if (!isShell) running.set(false)
         }
+    }
+
+    override fun cancelRemoteAction(id: String?) {
+        cancelActiveRemoteAction(id.orEmpty())
     }
 
     override fun execute(archive: ParcelFileDescriptor, ocr: AssetFileDescriptor, entry: String, libraryDirectory: String,

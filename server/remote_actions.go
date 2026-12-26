@@ -46,6 +46,7 @@ type remoteActionResult struct {
 
 type remoteActionEnvelope struct {
 	ID     string              `json:"id"`
+	Cancel bool                `json:"cancel,omitempty"`
 	Action remoteActionPayload `json:"action"`
 }
 
@@ -55,11 +56,12 @@ type remoteActionRequest struct {
 }
 
 type remoteActionPeer struct {
-	socket  *websocket.Conn
-	send    chan remoteActionEnvelope
-	done    chan struct{}
-	mu      sync.Mutex
-	pending *remoteActionRequest
+	socket    *websocket.Conn
+	send      chan remoteActionEnvelope
+	done      chan struct{}
+	mu        sync.Mutex
+	pending   map[string]*remoteActionRequest
+	exclusive *remoteActionRequest
 }
 
 type remoteActionStore struct {
@@ -85,9 +87,10 @@ func (s *remoteActionStore) connect(device string, socket *websocket.Conn, suppo
 		return nil
 	}
 	peer := &remoteActionPeer{
-		socket: socket,
-		send:   make(chan remoteActionEnvelope, 1),
-		done:   make(chan struct{}),
+		socket:  socket,
+		send:    make(chan remoteActionEnvelope, 16),
+		done:    make(chan struct{}),
+		pending: make(map[string]*remoteActionRequest),
 	}
 	s.peers[device] = peer
 	return peer
@@ -197,24 +200,45 @@ func (s *remoteActionStore) dispatch(ctx context.Context, device string, action 
 		id:    randomID(),
 		reply: make(chan remoteActionResult, 1),
 	}
+	isShell := action.Action == "shell"
 	peer.mu.Lock()
-	if peer.pending != nil {
+	if !isShell && peer.exclusive != nil {
 		peer.mu.Unlock()
 		return remoteActionResult{}, errors.New("设备正在执行上一条远程操作，请稍候")
 	}
-	peer.pending = req
+	if isShell && len(peer.pending) >= 16 {
+		peer.mu.Unlock()
+		return remoteActionResult{}, errors.New("并发 Shell 数量已达上限，请稍候")
+	}
+	if peer.pending == nil {
+		peer.pending = make(map[string]*remoteActionRequest)
+	}
+	peer.pending[req.id] = req
+	if !isShell {
+		peer.exclusive = req
+	}
 	peer.mu.Unlock()
+
+	sent := false
+	completed := false
 	defer func() {
 		peer.mu.Lock()
-		if peer.pending == req {
-			peer.pending = nil
+		delete(peer.pending, req.id)
+		if peer.exclusive == req {
+			peer.exclusive = nil
 		}
 		peer.mu.Unlock()
+		if sent && !completed {
+			select {
+			case peer.send <- remoteActionEnvelope{ID: req.id, Cancel: true}:
+			default:
+			}
+		}
 	}()
 
 	env := remoteActionEnvelope{ID: req.id, Action: action}
 	var timeoutCh <-chan time.Time
-	if action.Action == "shell" {
+	if isShell {
 		if action.TimeoutSec > 0 {
 			timer := time.NewTimer(time.Duration(action.TimeoutSec+10) * time.Second)
 			defer timer.Stop()
@@ -230,8 +254,10 @@ func (s *remoteActionStore) dispatch(ctx context.Context, device string, action 
 	for {
 		select {
 		case sendCh <- env:
+			sent = true
 			sendCh = nil
 		case res := <-req.reply:
+			completed = true
 			return res, nil
 		case <-ctx.Done():
 			return remoteActionResult{}, ctx.Err()
@@ -251,9 +277,9 @@ func (s *remoteActionStore) finish(device, id string, res remoteActionResult) bo
 		return false
 	}
 	peer.mu.Lock()
-	req := peer.pending
+	req := peer.pending[id]
 	peer.mu.Unlock()
-	if req == nil || req.id != id {
+	if req == nil {
 		return false
 	}
 	select {
@@ -278,13 +304,20 @@ func (s *server) finishRemoteAction(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (s *server) ensureDeviceIdle(ctx context.Context, deviceID string) error {
+func (s *server) ensureDeviceOnline(ctx context.Context, deviceID string) error {
 	var device Device
 	if err := s.db.WithContext(ctx).First(&device, "id = ? AND revoked = false", deviceID).Error; err != nil {
 		return errors.New("指定的设备不存在")
 	}
 	if !available(device) {
 		return errors.New("设备当前离线")
+	}
+	return nil
+}
+
+func (s *server) ensureDeviceIdle(ctx context.Context, deviceID string) error {
+	if err := s.ensureDeviceOnline(ctx, deviceID); err != nil {
+		return err
 	}
 	var active int64
 	if err := s.db.WithContext(ctx).Model(&Run{}).Where("device_id = ? AND status IN ?", deviceID,
@@ -468,8 +501,14 @@ func (s *server) listLauncherAppsSync(ctx context.Context, deviceID string) (lau
 }
 
 func (s *server) executeRemoteActionWithData(ctx context.Context, deviceID string, action remoteActionPayload) (string, error) {
-	if err := s.ensureDeviceIdle(ctx, deviceID); err != nil {
-		return "", err
+	if strings.EqualFold(strings.TrimSpace(action.Action), "shell") {
+		if err := s.ensureDeviceOnline(ctx, deviceID); err != nil {
+			return "", err
+		}
+	} else {
+		if err := s.ensureDeviceIdle(ctx, deviceID); err != nil {
+			return "", err
+		}
 	}
 	res, err := s.remoteActions.dispatch(ctx, deviceID, action)
 	if err != nil {

@@ -15,4 +15,5 @@ interface IMaaService {
     String ocrSnapshot(in ParcelFileDescriptor output, in AssetFileDescriptor ocr, String libraryDirectory) = 6;
     String remoteAction(String payloadJson) = 7;
     String localSteps(String target) = 8;
+    void cancelRemoteAction(String id) = 9;
 }

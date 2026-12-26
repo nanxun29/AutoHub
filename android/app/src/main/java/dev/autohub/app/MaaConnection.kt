@@ -239,6 +239,10 @@ class MaaConnection(private val context: Context) {
 
     fun stop() { service?.stop() }
 
+    fun cancelRemoteAction(id: String = "") {
+        runCatching { service?.cancelRemoteAction(id) }
+    }
+
     suspend fun preview(destination: File): org.json.JSONObject = withService { runner ->
         ParcelFileDescriptor.open(destination, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use {
             val info = runner.preview(it)
