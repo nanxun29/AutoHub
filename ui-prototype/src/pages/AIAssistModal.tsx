@@ -1104,9 +1104,9 @@ export default function AIAssistModal({
         const rest = prev.filter((x) => x.id !== sessionId);
         return [nextItem, ...rest];
       });
-    }).catch((e: Error) => {
-      state.blocked = true;
-      if (syncState.current === state) setSyncError('对话未同步。' + e.message);
+    }).catch(() => {
+      // Transient sync failure (e.g. network drop or proxy block): do not permanently block future syncs
+      // or show an intrusive top banner; the next edit or visibility resume will resync cleanly.
     });
   };
   type SyncStateObj = { revision: number; written: string; queue: Promise<void>; blocked: boolean };
@@ -1472,6 +1472,24 @@ export default function AIAssistModal({
       });
     return () => { canceled = true; };
   }, [open, serverScopeId, scopeKey, reloadCounter]);
+
+  // Re-sync active server session when mobile tab returns to foreground or network reconnects.
+  useEffect(() => {
+    if (!open || !serverScopeId) return;
+    const handleResume = () => {
+      if (document.visibilityState === 'hidden') return;
+      const sid = activeSessionRef.current;
+      if (!sid) return;
+      if (bgStreamsRef.current.has(sid)) return;
+      void loadServerThread(serverScopeId, sid);
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleResume);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
+  }, [open, serverScopeId]);
 
   // Persist active session messages whenever a turn finishes or messages change.
   useEffect(() => {
@@ -1937,6 +1955,8 @@ export default function AIAssistModal({
     let undoRecordedForTurn = false;
     let syncedLiveThisTurn = false;
     let needReloadOnSync = false;
+    let lastSeq = afterSeq;
+    let gotTerminal = false;
     let pendingText = '';
     let frame = 0;
     const flushText = () => {
@@ -1960,7 +1980,10 @@ export default function AIAssistModal({
       const dataLines: string[] = [];
       for (const rawLine of lines) {
         const line = rawLine.replace(/\r$/, '');
-        if (line.startsWith('event:')) {
+        if (line.startsWith('id:')) {
+          const seqNum = Number(line.slice(3).trim());
+          if (Number.isFinite(seqNum) && seqNum > lastSeq) lastSeq = seqNum;
+        } else if (line.startsWith('event:')) {
           eventName = line.slice(6).trim();
         } else if (line.startsWith('data:')) {
           dataLines.push(line.slice(5).trimStart());
@@ -2105,8 +2128,10 @@ export default function AIAssistModal({
             };
           }),
         );
+        gotTerminal = true;
         markSynced(res.sessionRevision);
       } else if (eventName === 'stopped') {
+        gotTerminal = true;
         stream.outcome = '已取消';
         if (isActive()) setOutcome('已取消');
         if (!parsed?.receivedAny) {
@@ -2116,6 +2141,7 @@ export default function AIAssistModal({
         }
         markSynced(parsed?.sessionRevision);
       } else if (eventName === 'error') {
+        gotTerminal = true;
         stream.outcome = '执行失败';
         if (isActive()) setOutcome('执行失败');
         finalizeRunningSteps('执行中断');
@@ -2124,26 +2150,78 @@ export default function AIAssistModal({
       }
     };
 
+    const waitBeforeReconnect = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted) { resolve(); return; }
+        let timer = 0;
+        const done = () => {
+          window.clearTimeout(timer);
+          controller.signal.removeEventListener('abort', done);
+          document.removeEventListener('visibilitychange', onVis);
+          window.removeEventListener('online', done);
+          resolve();
+        };
+        const onVis = () => {
+          if (document.visibilityState !== 'hidden') done();
+        };
+        controller.signal.addEventListener('abort', done, { once: true });
+        document.addEventListener('visibilitychange', onVis);
+        window.addEventListener('online', done, { once: true });
+        timer = window.setTimeout(() => {
+          if (document.visibilityState === 'hidden') return; // keep waiting until tab is visible
+          done();
+        }, ms);
+      });
+
     try {
-      const response = await fetch(
-        `/api/v1/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sid)}/stream?after=${afterSeq}`,
-        {
-          method: 'GET',
-          credentials: 'same-origin',
-          headers: { Accept: 'text/event-stream' },
-          signal: controller.signal,
-        },
-      );
-      if (!response.ok || !response.body) {
-        if (response.status === 401) {
-          window.dispatchEvent(new Event('autohub:unauthorized'));
+      const maxRetries = 8;
+      for (let attempt = 0; !gotTerminal && !controller.signal.aborted; attempt++) {
+        try {
+          const response = await fetch(
+            `/api/v1/plugins/${encodeURIComponent(scope)}/ai-sessions/${encodeURIComponent(sid)}/stream?after=${lastSeq}`,
+            {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers: { Accept: 'text/event-stream' },
+              signal: controller.signal,
+            },
+          );
+          if (response.status === 401) {
+            window.dispatchEvent(new Event('autohub:unauthorized'));
+            return;
+          }
+          if (response.status === 404) {
+            // Run already finished and was evicted from server hub; reload authoritative DB state.
+            needReloadOnSync = true;
+            break;
+          }
+          if (!response.ok || !response.body) {
+            if (attempt >= maxRetries) {
+              needReloadOnSync = true;
+              break;
+            }
+            await waitBeforeReconnect(Math.min(5000, 1000 * (attempt + 1)));
+            continue;
+          }
+          await readAssistantStream(response.body, handleEventBlock, controller.signal);
+        } catch (err) {
+          if ((err as Error).name === 'AbortError' || controller.signal.aborted) {
+            return;
+          }
+          if (attempt >= maxRetries) {
+            needReloadOnSync = true;
+            break;
+          }
+          await waitBeforeReconnect(Math.min(5000, 1000 * (attempt + 1)));
+          continue;
         }
-        return;
-      }
-      await readAssistantStream(response.body, handleEventBlock, controller.signal);
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') {
-        return;
+        if (!gotTerminal && !controller.signal.aborted) {
+          if (attempt >= maxRetries) {
+            needReloadOnSync = true;
+            break;
+          }
+          await waitBeforeReconnect(Math.min(5000, 1000 * (attempt + 1)));
+        }
       }
     } finally {
       flushText();
@@ -2156,7 +2234,7 @@ export default function AIAssistModal({
         setLoading(false);
         setStreamingId(null);
         setStreamingStage('');
-        if (needReloadOnSync) {
+        if (needReloadOnSync || (!gotTerminal && !controller.signal.aborted)) {
           void loadServerThread(scope, sid);
         }
       }
@@ -3374,11 +3452,6 @@ export default function AIAssistModal({
   const panelBody = (
       <div className="ai-chat-container" style={themeVars}>
         <div className="ai-task-strip" style={{ maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
-          {syncError && <Alert type="warning" title={syncError} action={<Popconfirm title="用服务器记录替换当前对话？请先复制未同步的内容。" onConfirm={()=>{
-            serverHydratedKeyRef.current='';
-            syncState.current={revision:0,written:'',queue:Promise.resolve(),blocked:false};
-            reloadSession(n=>n+1);
-          }}><Button disabled={loading} size="small">重新加载</Button></Popconfirm>} />}
           {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
             usage={progress} nextModel={nextModel?.name} nextWindow={nextWindow} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} initialTab={contextTab} />}
           {taskNotice && <div>{taskNotice}</div>}
