@@ -53,6 +53,29 @@ func (s *server) socket(c *gin.Context) {
 	if res.Error != nil || res.RowsAffected == 0 {
 		return
 	}
+	s.screens.connect(id, connection, captureReady, c.GetHeader(loopScreenCapabilityHeader) == "1", runtimeCapabilities{nested: c.GetHeader(nestedHeader) == "1", budget: c.GetHeader("X-AutoHub-Budget") == "1"})
+	defer s.screens.disconnect(id, connection)
+	s.interactive.connect(id, connection, c.GetHeader(interactiveHeader) == interactiveVersion)
+	defer s.interactive.disconnect(id, connection)
+	s.widgets.connect(id, connection, c.GetHeader(widgetCapabilityHeader) == "1", c.GetHeader("X-AutoHub-Widget-V2") == "1")
+	defer s.widgets.disconnect(id, connection)
+	s.ocr.connect(id, connection, c.GetHeader(ocrCapabilityHeader) == "1")
+	defer s.ocr.disconnect(id, connection)
+	var remoteActionCh chan remoteActionEnvelope
+	if peer := s.remoteActions.connect(id, connection, c.GetHeader(remoteActionCapabilityHeader) == "1"); peer != nil {
+		remoteActionCh = peer.send
+		defer s.remoteActions.disconnect(id, connection)
+	}
+	var appRequests chan string
+	if c.GetHeader(launcherHeader) == "1" {
+		appRequests = make(chan string)
+		peer := &launcherPeer{restoreApp: c.GetHeader(restoreAppHeader) == "1", installV2: c.GetHeader(installHeader) == "2", policies: c.GetHeader(policyHeader) == "1", appTests: c.GetHeader(appTestHeader) == "1", send: appRequests, done: make(chan struct{})}
+		s.launchers.Store(id, peer)
+		defer close(peer.done)
+		defer s.launchers.CompareAndDelete(id, peer)
+	} else {
+		s.launchers.Delete(id)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -69,7 +92,8 @@ func (s *server) socket(c *gin.Context) {
 				if result != "failed" && result != "success" && result != "accepted" {
 					result = "received"
 				}
-				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND (acknowledged_at IS NULL OR (kind = 'selfUpdate' AND result='accepted' AND ?='failed'))", message.ID, id, result).Updates(map[string]any{"acknowledged_at": time.Now(), "result": result, "result_message": shortText(cleanNote(message.Detail), 350)}).Error; err != nil {
+				detail := redactGlobalSecrets(c.Request.Context(), s.db, shortText(cleanNote(message.Detail), 350))
+				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND (acknowledged_at IS NULL OR (kind = 'selfUpdate' AND result='accepted' AND ?='failed'))", message.ID, id, result).Updates(map[string]any{"acknowledged_at": time.Now(), "result": result, "result_message": detail}).Error; err != nil {
 					return
 				}
 			case "health":
@@ -107,29 +131,6 @@ func (s *server) socket(c *gin.Context) {
 	refresh := func() bool {
 		result := s.db.Model(&Device{}).Where("id = ? AND revoked = false", id).Update("last_seen", time.Now())
 		return result.Error == nil && result.RowsAffected == 1
-	}
-	s.screens.connect(id, connection, captureReady, c.GetHeader(loopScreenCapabilityHeader) == "1", runtimeCapabilities{nested: c.GetHeader(nestedHeader) == "1", budget: c.GetHeader("X-AutoHub-Budget") == "1"})
-	defer s.screens.disconnect(id, connection)
-	s.interactive.connect(id, connection, c.GetHeader(interactiveHeader) == interactiveVersion)
-	defer s.interactive.disconnect(id, connection)
-	s.widgets.connect(id, connection, c.GetHeader(widgetCapabilityHeader) == "1", c.GetHeader("X-AutoHub-Widget-V2") == "1")
-	defer s.widgets.disconnect(id, connection)
-	s.ocr.connect(id, connection, c.GetHeader(ocrCapabilityHeader) == "1")
-	defer s.ocr.disconnect(id, connection)
-	var remoteActionCh chan remoteActionEnvelope
-	if peer := s.remoteActions.connect(id, connection, c.GetHeader(remoteActionCapabilityHeader) == "1"); peer != nil {
-		remoteActionCh = peer.send
-		defer s.remoteActions.disconnect(id, connection)
-	}
-	var appRequests chan string
-	if c.GetHeader(launcherHeader) == "1" {
-		appRequests = make(chan string)
-		peer := &launcherPeer{restoreApp: c.GetHeader(restoreAppHeader) == "1", installV2: c.GetHeader(installHeader) == "2", policies: c.GetHeader(policyHeader) == "1", appTests: c.GetHeader(appTestHeader) == "1", send: appRequests, done: make(chan struct{})}
-		s.launchers.Store(id, peer)
-		defer close(peer.done)
-		defer s.launchers.CompareAndDelete(id, peer)
-	} else {
-		s.launchers.Delete(id)
 	}
 	lastPreview := ""
 	lastSent := map[string]time.Time{}

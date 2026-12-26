@@ -234,7 +234,13 @@ class MainActivity : ComponentActivity() {
         val snackbarHostState = remember { SnackbarHostState() }
         LaunchedEffect(notice) {
             if (notice.isNotBlank()) {
-                snackbarHostState.showSnackbar(notice, withDismissAction = true, duration = SnackbarDuration.Short)
+                try {
+                    snackbarHostState.showSnackbar(notice, withDismissAction = true, duration = SnackbarDuration.Short)
+                } finally {
+                    if (repository.notice.value == notice) {
+                        repository.notice.value = ""
+                    }
+                }
             }
         }
         var recordPackage by rememberSaveable { mutableStateOf("") }
@@ -271,8 +277,12 @@ class MainActivity : ComponentActivity() {
                 return
             }
             scope.launch {
-                val raw = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    QrScanner.decodeQrFromBitmap(bitmap)
+                val raw = try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        QrScanner.decodeQrFromBitmap(bitmap)
+                    }
+                } finally {
+                    bitmap.recycle()
                 }
                 val parsed = raw?.let { QrScanner.parsePairingQr(it) }
                 if (parsed == null) {
@@ -292,10 +302,11 @@ class MainActivity : ComponentActivity() {
                 busy = false
             }
         }
-        var pendingQrPhoto by remember { mutableStateOf<java.io.File?>(null) }
+        var pendingQrPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
         val cameraQrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-            val photo = pendingQrPhoto
-            pendingQrPhoto = null
+            val photoPath = pendingQrPhotoPath
+            pendingQrPhotoPath = null
+            val photo = photoPath?.let { java.io.File(it) }
             if (!ok || photo == null) {
                 photo?.delete()
                 return@rememberLauncherForActivityResult
@@ -303,7 +314,7 @@ class MainActivity : ComponentActivity() {
             scope.launch {
                 val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     try {
-                        BitmapFactory.decodeFile(photo.absolutePath)
+                        QrScanner.decodeSampledBitmapFromFile(photo.absolutePath)
                     } finally {
                         photo.delete()
                     }
@@ -313,10 +324,14 @@ class MainActivity : ComponentActivity() {
         }
         fun launchCameraQr() {
             val file = java.io.File(cacheDir, "qr-pair-${System.currentTimeMillis()}.jpg")
-            pendingQrPhoto?.delete()
-            pendingQrPhoto = file
+            pendingQrPhotoPath?.let { java.io.File(it).delete() }
+            pendingQrPhotoPath = file.absolutePath
             val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", file)
-            cameraQrLauncher.launch(uri)
+            runCatching { cameraQrLauncher.launch(uri) }.onFailure {
+                pendingQrPhotoPath = null
+                file.delete()
+                repository.notice.value = "无法打开系统相机，请使用相册识码"
+            }
         }
         val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -329,9 +344,7 @@ class MainActivity : ComponentActivity() {
             if (uri == null) return@rememberLauncherForActivityResult
             scope.launch {
                 val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching {
-                        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                    }.getOrNull()
+                    QrScanner.decodeSampledBitmapFromStream({ contentResolver.openInputStream(uri) })
                 }
                 handlePairingBitmap(bitmap)
             }

@@ -6,7 +6,7 @@ export type Device = {
   health?: { clockOffsetSeconds?:number;deviceMillis?:number;battery:number; charging:boolean; freeBytes:number; controller:string; authorization:string; reportedAt:string };
   id: string; name: string; lastSeen: string; installed: Record<string, string> };
 export type Task = { id: string; deviceId: string; pluginId: string; actionId: string; name: string; configuration: { count: number; rows?: Record<string,string>[]; vars?: Record<string, string> }; position: number };
-export type Run = { id: string; deviceId: string; source: 'web' | 'android'; status: string; currentItem: number; progress: number; hasFailureImage?: boolean; createdAt: string; items: { name: string; pluginId: string; version: string }[] };
+export type Run = { id: string; deviceId: string; source: 'web' | 'android' | 'schedule' | 'webhook' | 'ai' | string; status: string; currentItem: number; progress: number; hasFailureImage?: boolean; createdAt: string; items: { name: string; pluginId: string; version: string }[] };
 export type RunEvent = { runId: string; sequence: number; status: string; progress: number; currentItem: number; message: string; createdAt: string };
 export type Workspace = {
   devices: Device[]; tasks: Task[]; runs: Run[];

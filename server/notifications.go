@@ -171,8 +171,8 @@ func (s *server) saveReceiver(c *gin.Context) {
 	c.JSON(200, gin.H{"receiver": s.receiverView(r), "secret": secret})
 }
 func (s *interactiveStore) invalidateReceiverLocked(id string) {
-	if conn := s.receiverClients[id]; conn != nil {
-		_ = conn.Close()
+	if rc := s.receiverClients[id]; rc != nil {
+		_ = rc.close()
 		delete(s.receiverClients, id)
 	}
 	for _, w := range s.waiting {
@@ -232,9 +232,9 @@ func (s *server) testReceiver(c *gin.Context) {
 		c.JSON(200, gin.H{"ok": true, "message": "测试消息已发送到微信"})
 	case "websocket":
 		s.interactive.Lock()
-		conn := s.interactive.receiverClients[r.ID]
+		rc := s.interactive.receiverClients[r.ID]
 		s.interactive.Unlock()
-		if conn == nil {
+		if rc == nil {
 			fail(c, 409, "WebSocket 接收端当前未连接")
 			return
 		}
@@ -245,8 +245,7 @@ func (s *server) testReceiver(c *gin.Context) {
 			Expires: time.Now().Add(time.Minute),
 			Mode:    "notify",
 		}
-		_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
-		if err := conn.WriteJSON(event); err != nil {
+		if err := rc.writeJSON(event, 4*time.Second); err != nil {
 			fail(c, 502, "推送测试消息失败，连接可能已断开")
 			return
 		}
@@ -339,11 +338,12 @@ func (s *server) receiverSocket(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	rc := &receiverConn{conn: conn}
+	defer rc.close()
 	st := &s.interactive
 	st.Lock()
 	if st.receiverClients == nil {
-		st.receiverClients = make(map[string]*websocket.Conn)
+		st.receiverClients = make(map[string]*receiverConn)
 	}
 	// Recheck under the connection lock so credential rotation cannot leave an old connection active.
 	var current notificationReceiver
@@ -352,14 +352,14 @@ func (s *server) receiverSocket(c *gin.Context) {
 		return
 	}
 	if old := st.receiverClients[id]; old != nil {
-		_ = old.Close()
+		_ = old.close()
 	}
-	st.receiverClients[id] = conn
+	st.receiverClients[id] = rc
 	st.Unlock()
 	defer func() {
 		st.Lock()
 		defer st.Unlock()
-		if st.receiverClients[id] == conn {
+		if st.receiverClients[id] == rc {
 			delete(st.receiverClients, id)
 		}
 	}()
@@ -405,8 +405,7 @@ func (s *server) receiverSocket(c *gin.Context) {
 			if !time.Now().Before(e.Expires) {
 				continue
 			}
-			_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
-			if conn.WriteJSON(e) != nil {
+			if rc.writeJSON(e, 4*time.Second) != nil {
 				return
 			}
 			sent[e.ID] = true
@@ -419,7 +418,7 @@ func (s *server) receiverSocket(c *gin.Context) {
 			return
 		case <-pulse.C:
 		case <-heartbeat.C:
-			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)) != nil {
+			if rc.writePing(3*time.Second) != nil {
 				return
 			}
 		}

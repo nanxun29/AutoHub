@@ -45,11 +45,35 @@ type interactivePeer struct {
 	preview *preview
 }
 
+type receiverConn struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
+func (rc *receiverConn) writeJSON(v any, timeout time.Duration) error {
+	rc.writeMu.Lock()
+	defer rc.writeMu.Unlock()
+	_ = rc.conn.SetWriteDeadline(time.Now().Add(timeout))
+	return rc.conn.WriteJSON(v)
+}
+
+func (rc *receiverConn) writePing(timeout time.Duration) error {
+	rc.writeMu.Lock()
+	defer rc.writeMu.Unlock()
+	return rc.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(timeout))
+}
+
+func (rc *receiverConn) close() error {
+	rc.writeMu.Lock()
+	defer rc.writeMu.Unlock()
+	return rc.conn.Close()
+}
+
 type interactiveStore struct {
 	sync.Mutex
 	peers           map[string]*interactivePeer
 	waiting         map[string]*intervention
-	receiverClients map[string]*websocket.Conn
+	receiverClients map[string]*receiverConn
 }
 
 func noStore(c *gin.Context) {

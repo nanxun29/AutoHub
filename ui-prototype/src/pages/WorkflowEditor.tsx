@@ -158,7 +158,7 @@ const appTestHints: Partial<Record<ActionType, string>> = {
 const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'RestoreApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
-  return { action, install: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
+  return { action, install: undefined, inputText: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
     ai: action === 'AIAct' ? { prompt: '', maxSteps: 3 } : undefined,
     variable: action === 'SetVariable' ? { name: '', value: '', op: 'set' } : undefined,
     http: action === 'HttpRequest' ? { method: 'GET', url: '', timeoutSeconds: 15 } : undefined,
@@ -1731,7 +1731,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
           loop: step.loop && { ...step.loop, body: step.loop.body === stepId ? undefined : step.loop.body,
             swipe: step.loop.swipe === stepId ? undefined : step.loop.swipe },
         }))),
-        activeSubflow?.entry === stepId ? { entry: activeNodes.find((n) => n.id !== stepId)?.id ?? '' } : undefined,
+        activeSubflow?.entry === stepId ? { entry: activeNodes.find((n) => n.id !== stepId && !listener(n))?.id ?? '' } : undefined,
       );
       if (activeSubflowId) return next;
       return {
@@ -1931,7 +1931,11 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
   async function save(): Promise<Draft> {
     if (!draft) throw new Error('草稿尚未加载');
     if (saveInFlightRef.current) {
-      try { await saveInFlightRef.current; } catch {}
+      const seqBefore = editSeqRef.current;
+      try {
+        const inFlightSaved = await (saveInFlightRef.current as Promise<Draft>);
+        if (inFlightSaved && editSeqRef.current === seqBefore) return inFlightSaved;
+      } catch {}
     }
     if (draft.revision && !dirty) return draft;
     const { manifest, nodes, subflows: draftSubflows, revision } = draft;
@@ -2279,7 +2283,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
                 returnTo: n.returnTo && targets.has(n.returnTo) ? undefined : n.returnTo,
                 loop: n.loop && { ...n.loop, body: n.loop.body && targets.has(n.loop.body) ? undefined : n.loop.body, swipe: n.loop.swipe && targets.has(n.loop.swipe) ? undefined : n.loop.swipe },
               }))),
-              activeSubflow && targets.has(activeSubflow.entry) ? { entry: activeNodes.find((n) => !targets.has(n.id))?.id ?? '' } : undefined,
+              activeSubflow && targets.has(activeSubflow.entry) ? { entry: activeNodes.find((n) => !targets.has(n.id) && !listener(n))?.id ?? '' } : undefined,
             );
             if (activeSubflowId) return next;
             return {
@@ -2419,10 +2423,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     <Field label="说明"><Input.TextArea aria-label="说明" rows={2} maxLength={1000} value={manifest.description} onChange={(event) => updateManifest({ description: event.target.value })} /></Field>
     <details style={{ marginTop: 8 }}>
       <summary style={{ cursor: 'pointer', fontWeight: 500, marginBottom: 8 }}>插件级默认配置（超时 / 尝试次数）</summary>
-      <DefaultsFields value={draft.defaults} onChange={(defaults) => {
-        setDraft((cur) => cur && ({ ...cur, defaults }));
-        setDirty(true);
-      }} />
+      <DefaultsFields value={draft.defaults} onChange={(defaults) => edit((cur) => ({ ...cur, defaults }))} />
     </details>
   </Form>;
   const tasks = <Flex vertical gap="small">
@@ -2443,23 +2444,25 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
         <DefaultsFields
           value={draft.taskDefaults?.[task.id]}
           inherited={draft.defaults}
-          onChange={(next) => {
-            setDraft((cur) => {
-              if (!cur) return cur;
-              const copy = { ...(cur.taskDefaults ?? {}) };
-              if (next) copy[task.id] = next; else delete copy[task.id];
-              return { ...cur, taskDefaults: Object.keys(copy).length ? copy : undefined };
-            });
-            setDirty(true);
-          }}
+          onChange={(next) => edit((cur) => {
+            const copy = { ...(cur.taskDefaults ?? {}) };
+            if (next) copy[task.id] = next; else delete copy[task.id];
+            return { ...cur, taskDefaults: Object.keys(copy).length ? copy : undefined };
+          })}
         />
       </details>}
     </Form></Card>)}
     <Button icon={<PlusOutlined />} disabled={locked} onClick={() => updateManifest({ tasks: [...manifest.tasks, { id: '', name: '', entry: '' }] })}>添加任务</Button>
   </Flex>;
-  const resourceActions = (name: string, references: Step[], kind?: ModelKind) => references.length > 0
+  const allScopedNodes: { node: Step; scope: string | null; lookup: (id: string) => Step | undefined }[] = [
+    ...draft.nodes.map((node) => ({ node, scope: null as string | null, lookup: (id: string) => draft.nodes.find((n) => n.id === id) })),
+    ...(draft.subflows ?? []).flatMap((sf) =>
+      sf.nodes.map((node) => ({ node, scope: sf.id as string | null, lookup: (id: string) => sf.nodes.find((n) => n.id === id) })),
+    ),
+  ];
+  const resourceActions = (name: string, references: { node: Step; scope: string | null }[], kind?: ModelKind) => references.length > 0
     ? <Typography.Paragraph type="secondary" className="workflow-resource-refs">
-      引用节点 {references.map((node) => <Button key={node.id} size="small" type="link" onClick={() => { selectNode(node.id); }}>{nodeName(node)}</Button>)}
+      引用节点 {references.map(({ node, scope }) => <Button key={`${scope ?? 'main'}:${node.id}`} size="small" type="link" onClick={() => { focusNode(node.id, scope); }}>{nodeName(node)}</Button>)}
     </Typography.Paragraph> : <Popconfirm title={`删除 ${name}？`} onConfirm={() => mutateResource(name, undefined, kind)}>
       <Button size="small" danger type="link" disabled={locked}>删除</Button>
     </Popconfirm>;
@@ -2470,7 +2473,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     }}><Button icon={<UploadOutlined />} disabled={locked}>上传 PNG</Button></Upload>
     {images.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 PNG" />}
     {images.map((image) => {
-      const references = draft.nodes.filter((node) => node.policy?.cases?.some(c=>c.spec && templatesFor(c.spec).includes(image.name)) || usesRecognition(node, (value) => templatesFor(value).includes(image.name), lookupNode));
+      const references = allScopedNodes.filter(({ node, lookup }) => node.policy?.cases?.some(c=>c.spec && templatesFor(c.spec).includes(image.name)) || usesRecognition(node, (value) => templatesFor(value).includes(image.name), lookup));
       return <Card key={image.name} size="small">
         <Flex gap="small" align="center"><Image src={'/api/v1'+imagePath(manifest.id, image.name)} alt={image.name} width={56} />
           <div className="workflow-resource-name"><Typography.Text>{image.name}</Typography.Text><br />
@@ -2488,7 +2491,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       <Button icon={<UploadOutlined />} disabled={locked}>上传{kind === 'classify' ? '分类' : '检测'}模型</Button>
     </Upload>)}
     {models.map(({ name, kind, size }) => {
-      const references = draft.nodes.filter((node) => kind === 'apk' ? node.install?.asset===name : usesRecognition(node, (value) => modelKind(value.recognition) === kind && value.model === name, lookupNode));
+      const references = allScopedNodes.filter(({ node, lookup }) => kind === 'apk' ? node.install?.asset===name : usesRecognition(node, (value) => modelKind(value.recognition) === kind && value.model === name, lookup));
       return <Card key={`${kind}/${name}`} size="small">
         <Typography.Text className="workflow-resource-name">{name}</Typography.Text><br />
         <Typography.Text type="secondary">{kind === 'apk' ? 'APK' : kind === 'classify' ? '分类' : '检测'} · {size >= 1048576 ? `${(size / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(size / 1024))} KiB`}</Typography.Text>
@@ -2993,7 +2996,11 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
           onDirty={setJSONDirty} onApply={(updated) => {
             undo.current = []; redo.current = [];
             setDraft((current) => current && ({ ...current, ...updated }));
-            setSelected((current) => updated.nodes.some((node) => node.id === current) ? current : updated.nodes[0]?.id);
+            const nextSubflows = updated.subflows ?? draft.subflows ?? [];
+            const nextSubflow = activeSubflowId ? nextSubflows.find((sf) => sf.id === activeSubflowId) : undefined;
+            if (activeSubflowId && !nextSubflow) setActiveSubflowId(null);
+            const pool = nextSubflow ? nextSubflow.nodes : updated.nodes;
+            setSelected((current) => pool.some((node) => node.id === current) ? current : pool[0]?.id);
             setSelectedEdge(undefined);
             setJSONDirty(false);
             setDirty(true);
@@ -3087,22 +3094,25 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       locked={locked}
       onClose={() => setAiAssistOpen(false)}
       onApply={(updated, options) => {
-        if (options?.recordUndo !== false) {
-          undo.current.push({ manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows, defaults:draft.defaults,taskDefaults:draft.taskDefaults, viewport: draft.viewport });
-          redo.current = [];
-        }
-        setDraft((current) => current && ({
-          ...current,
-          manifest: updated.manifest,
-          nodes: updated.nodes,
-          ...(updated.subflows !== undefined ? { subflows: updated.subflows } : {}),
-        }));
-        setSelected((current) => {
-          const pool = activeSubflowId
-            ? (updated.subflows ?? draft.subflows ?? []).find((sf: SubflowDef) => sf.id === activeSubflowId)?.nodes ?? []
-            : updated.nodes;
-          return pool.some((node: Step) => node.id === current) ? current : pool[0]?.id;
+        setDraft((current) => {
+          if (!current) return current;
+          if (options?.recordUndo !== false) {
+            undo.current.push({ manifest: current.manifest, nodes: current.nodes, subflows: current.subflows, defaults: current.defaults, taskDefaults: current.taskDefaults, viewport: current.viewport });
+            if (undo.current.length > 60) undo.current.shift();
+            redo.current = [];
+          }
+          return {
+            ...current,
+            manifest: updated.manifest,
+            nodes: updated.nodes,
+            ...(updated.subflows !== undefined ? { subflows: updated.subflows } : {}),
+          };
         });
+        const nextSubflows = updated.subflows ?? draft.subflows ?? [];
+        const nextSubflow = activeSubflowId ? nextSubflows.find((sf: SubflowDef) => sf.id === activeSubflowId) : undefined;
+        if (activeSubflowId && !nextSubflow) setActiveSubflowId(null);
+        const pool = nextSubflow ? nextSubflow.nodes : updated.nodes;
+        setSelected((current) => pool.some((node: Step) => node.id === current) ? current : pool[0]?.id);
         setSelectedEdge(undefined);
         setDirty(true);
       }}

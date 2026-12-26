@@ -490,6 +490,14 @@ class MaaService : IMaaService.Stub() {
                 java.lang.ref.Reference.reachabilityFence(appTests)
                 java.lang.ref.Reference.reachabilityFence(interactive)
                 java.lang.ref.Reference.reachabilityFence(widget)
+                java.lang.ref.Reference.reachabilityFence(setVarAction)
+                java.lang.ref.Reference.reachabilityFence(wakeUpAction)
+                java.lang.ref.Reference.reachabilityFence(screenOffAction)
+                java.lang.ref.Reference.reachabilityFence(clearInputAction)
+                java.lang.ref.Reference.reachabilityFence(typeKeysAction)
+                java.lang.ref.Reference.reachabilityFence(webViewAction)
+                java.lang.ref.Reference.reachabilityFence(httpAction)
+                java.lang.ref.Reference.reachabilityFence(aiPipeline)
             }
             return if (budget.expired) diagnostics.failure("任务超过总时限，已请求停止") else ""
         } catch (failure: Exception) {

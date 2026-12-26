@@ -26,14 +26,23 @@ export default function DeviceUpdate({ device }: { device: Device }) {
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
+    let lastState: Update['state'] | undefined;
     async function load() {
       try {
         const status = await api<Update>(path, { signal: controller.signal });
         if (controller.signal.aborted) return;
+        lastState = status.state;
         setResult(status);
         setError('');
         if (status.state === 'queued' || status.state === 'accepted') timer = window.setTimeout(load, 3000);
-      } catch (e) { if (!controller.signal.aborted) setError((e as Error).message); }
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          setError((e as Error).message);
+          if (!lastState || lastState === 'queued' || lastState === 'accepted') {
+            timer = window.setTimeout(load, 5000);
+          }
+        }
+      }
     }
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };

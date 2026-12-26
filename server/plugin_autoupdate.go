@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func (s *server) updateDeviceAutoUpdate(c *gin.Context) {
@@ -43,17 +44,6 @@ func (s *server) queueAutoInstallIfNeeded(deviceID, pluginID, latestVersion stri
 	if s.db == nil || deviceID == "" || pluginID == "" || latestVersion == "" {
 		return
 	}
-	// Avoid duplicating an unacknowledged install command for the same plugin+version.
-	var pending []Command
-	if err := s.db.Where("device_id = ? AND kind = 'install' AND acknowledged_at IS NULL", deviceID).Find(&pending).Error; err != nil {
-		return
-	}
-	for _, cmd := range pending {
-		var p installInput
-		if json.Unmarshal(cmd.Payload, &p) == nil && p.ID == pluginID && p.Version == latestVersion {
-			return
-		}
-	}
 	var ver Version
 	if err := s.db.Select("plugin_id", "version", "archive").First(&ver, "plugin_id = ? AND version = ?", pluginID, latestVersion).Error; err != nil {
 		return
@@ -61,13 +51,36 @@ func (s *server) queueAutoInstallIfNeeded(deviceID, pluginID, latestVersion stri
 	if err := s.checkArchiveCapabilities(deviceID, ver.Archive); err != nil {
 		return
 	}
-	cmd := Command{
-		ID:       randomID(),
-		DeviceID: deviceID,
-		Kind:     "install",
-		Payload:  encoded(installInput{ID: pluginID, Version: latestVersion}),
-	}
-	if err := s.db.Create(&cmd).Error; err != nil {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var dev Device
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&dev, "id = ? AND revoked = false", deviceID).Error; err != nil {
+			return err
+		}
+		if !dev.AutoUpdatePlugins {
+			return nil
+		}
+		var busy int64
+		if err := tx.Model(&Run{}).Where("device_id = ? AND status IN ?", deviceID, busyStatuses).Count(&busy).Error; err != nil || busy > 0 {
+			return err
+		}
+		var pending []Command
+		if err := tx.Where("device_id = ? AND kind = 'install' AND acknowledged_at IS NULL", deviceID).Find(&pending).Error; err != nil {
+			return err
+		}
+		for _, cmd := range pending {
+			var p installInput
+			if json.Unmarshal(cmd.Payload, &p) == nil && p.ID == pluginID && p.Version == latestVersion {
+				return nil
+			}
+		}
+		return tx.Create(&Command{
+			ID:       randomID(),
+			DeviceID: deviceID,
+			Kind:     "install",
+			Payload:  encoded(installInput{ID: pluginID, Version: latestVersion}),
+		}).Error
+	})
+	if err != nil {
 		log.Printf("[auto-update] failed to queue install %s@%s for %s: %v", pluginID, latestVersion, deviceID, err)
 	}
 }

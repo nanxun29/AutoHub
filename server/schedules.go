@@ -241,10 +241,10 @@ func (s *server) notifyRunOutcome(run Run, lastMessage string) {
 	if run.NotifyReceiverID == "" || run.NotifyOn == "" || run.NotifyOn == "never" {
 		return
 	}
-	if run.NotifyOn == "failed" && run.Status != "failed" {
+	if run.NotifyOn == "failed" && run.Status != "failed" && run.Status != "unconfirmed" {
 		return
 	}
-	if run.Status != "failed" && run.Status != "done" {
+	if run.Status != "failed" && run.Status != "done" && run.Status != "unconfirmed" {
 		return
 	}
 	var r notificationReceiver
@@ -269,6 +269,9 @@ func (s *server) notifyRunOutcome(run Run, lastMessage string) {
 	if run.Status == "failed" {
 		statusText = "执行失败"
 		eventType = "run.failed"
+	} else if run.Status == "unconfirmed" {
+		statusText = "执行超时待核实"
+		eventType = "run.unconfirmed"
 	}
 	var failureImg []byte
 	if run.Status == "failed" && run.HasFailureImage {
@@ -334,11 +337,10 @@ func (s *server) notifyRunOutcome(run Run, lastMessage string) {
 		}
 	case "websocket":
 		s.interactive.Lock()
-		conn := s.interactive.receiverClients[r.ID]
+		rc := s.interactive.receiverClients[r.ID]
 		s.interactive.Unlock()
-		if conn != nil {
-			_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
-			_ = conn.WriteJSON(notificationEvent{
+		if rc != nil {
+			_ = rc.writeJSON(notificationEvent{
 				ID:      randomID(),
 				Type:    eventType,
 				Device:  run.DeviceID,
@@ -346,7 +348,7 @@ func (s *server) notifyRunOutcome(run Run, lastMessage string) {
 				Prompt:  summary,
 				Expires: time.Now().Add(time.Minute),
 				Mode:    "notify",
-			})
+			}, 4*time.Second)
 		}
 	}
 }

@@ -108,7 +108,7 @@ func (s *server) createIntervention(c *gin.Context) {
 		return
 	}
 	device := c.GetString("device")
-	input.Prompt = strings.TrimSpace(input.Prompt)
+	input.Prompt = redactGlobalSecrets(c.Request.Context(), s.db, strings.TrimSpace(input.Prompt))
 	if !interactiveID.MatchString(input.ID) || !interactiveID.MatchString(input.RunID) || len(input.Prompt) > 1200 || input.Seconds < 30 || input.Seconds > 600 || (input.Mode != "code" && input.Mode != "manual" && input.Mode != "notify") {
 		fail(c, 400, "人工处理参数无效")
 		return

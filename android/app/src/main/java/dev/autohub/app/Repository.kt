@@ -98,6 +98,7 @@ class Repository(private val context: Context) {
     init {
         scope.launch {
             try {
+                runCatching { File(context.cacheDir, "autohub-update.apk").delete() }
                 credentials = store.get("credentials")?.let(::JSONObject)
                 paired.value = credentials != null
                 for (saved in store.list("run:")) {
@@ -151,7 +152,6 @@ class Repository(private val context: Context) {
     }
 
     private suspend fun refresh() {
-        runCatching { File(context.cacheDir, "autohub-update.apk").delete() }
         installed.value = store.list("plugin:").map { JSONObject(it.value) }
         plans.value = store.list("plan:").map { JSONObject(it.value) }
         taskCounts.value = store.list("count:").associate { it.key.removePrefix("count:") to it.value.toInt() }
@@ -386,7 +386,8 @@ class Repository(private val context: Context) {
             return runCatching {
                 val data = JSONObject(payload)
                 if (image.isNotEmpty()) data.put("imageBase64", Base64.encodeToString(image, Base64.NO_WRAP))
-                val aiClient = interactiveClient.newBuilder()
+                val aiClient = client.newBuilder()
+                    .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
                     .readTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
                     .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
@@ -407,7 +408,8 @@ class Repository(private val context: Context) {
             if (stopRequested.get() || activeRun != runId) return JSONObject().put("error", "任务已停止").toString()
             if (!connected.value) return JSONObject().put("error", "设备未连接到服务端").toString()
             return runCatching {
-                val httpClient = interactiveClient.newBuilder()
+                val httpClient = client.newBuilder()
+                    .callTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
                     .readTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
                 httpClient.newCall(deviceRequest("/http-proxy").post(payload.toRequestBody(JSON_TYPE)).build()).execute().use { resp ->
@@ -497,6 +499,8 @@ class Repository(private val context: Context) {
                             updateStage.value = notice.value
                             ack.put("result", "failed").put("detail", "升级失败，请检查下载地址、安装包和 Root 权限")
                         }
+                    } else {
+                        ack.put("result", "failed").put("detail", "升级下载地址为空")
                     }
                 }
                 "install" -> {
@@ -691,12 +695,13 @@ class Repository(private val context: Context) {
                         append("'; sleep 0.15; input keyevent 66")
                     }
                 }
-                runCatching { maa.remoteAction(JSONObject().put("action", "shell").put("command", cmd).toString()) }
+                runCatching { maa.remoteAction(JSONObject().put("action", "shell").put("command", cmd).put("timeoutSec", 15).toString()) }
             } else if (act == "ScreenOff") {
                 record(runId, "running", current, progress, "$label：息屏锁屏")
-                runCatching { maa.remoteAction(JSONObject().put("action", "shell").put("command", "input keyevent 223").toString()) }
+                runCatching { maa.remoteAction(JSONObject().put("action", "shell").put("command", "input keyevent 223").put("timeoutSec", 15).toString()) }
             }
         } else if (type == "plugin") {
+            if (stopRequested.get()) return
             val pid = hook.optString("pluginId")
             val ver = hook.optString("version")
             val entry = hook.optString("entry")

@@ -401,6 +401,7 @@ func (s *server) deleteAIChatThread(c *gin.Context) {
 	scopeID := strings.TrimSpace(c.Param("id"))
 	sessionID := strings.TrimSpace(c.Param("sessionId"))
 	if run := aiSessions.get(scopeID, sessionID); run != nil {
+		run.markDeleted()
 		run.stop()
 		aiSessions.removeIfSame(run)
 	}

@@ -896,6 +896,11 @@ export default function AIAssistModal({
     }))};
   }
   const [liveSync, setLiveSync] = useState(true);
+  const liveSyncRef = useRef(liveSync);
+  liveSyncRef.current = liveSync;
+  const onApplyRef = useRef(onApply);
+  onApplyRef.current = onApply;
+  const switchGenRef = useRef(0);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => loadPermissionMode());
   const [selectedAction, setSelectedAction] = useState<SlashActionKey | undefined>(undefined);
   const [commandsOpen, setCommandsOpen] = useState(false);
@@ -1072,8 +1077,6 @@ export default function AIAssistModal({
   const syncState = useRef({revision:0, written:'', queue:Promise.resolve(), blocked:false});
   const liveMessages = useRef(messages);
   liveMessages.current = messages;
-  const [syncError, setSyncError] = useState('');
-  const [reloadCounter, reloadSession] = useState(0);
   const writeSession = (scope: string, sessionId: string, rows: ChatMessage[]) => {
     if (!scope || !sessionId) return;
     const state = syncState.current;
@@ -1355,7 +1358,6 @@ export default function AIAssistModal({
     setCompact(restored);
     const stored = stripHeavyFields(remote);
     state.written = JSON.stringify([sessionId, stored, persistSummary(restored, scope, remote, stored)]);
-    setSyncError('');
     activeSessionRef.current = sessionId;
     setActiveSessionId(sessionId);
     writeActiveSessionId(scopeKey, sessionId);
@@ -1390,7 +1392,6 @@ export default function AIAssistModal({
 
     if (sessionKeyRef.current !== nextKey) {
       syncState.current = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
-      setSyncError('');
     }
     if (wasUnsaved && saved && pluginId.trim()) {
       const targetScope = pluginId.trim();
@@ -1469,18 +1470,17 @@ export default function AIAssistModal({
           writeActiveSessionId(scopeKey, '');
           setCompact(undefined);
           setMessages([]);
-          setSyncError('');
         }
         if (!canceled) serverHydratedKeyRef.current = scopeKey;
       })
       .catch((e: Error) => {
-        if (!canceled) setSyncError('会话列表加载失败。' + e.message);
+        if (!canceled) message.error('会话列表加载失败：' + e.message);
       })
       .finally(() => {
         if (!canceled) setSessionsLoading(false);
       });
     return () => { canceled = true; };
-  }, [open, serverScopeId, scopeKey, reloadCounter]);
+  }, [open, serverScopeId, scopeKey]);
 
   // Re-sync active server session when mobile tab returns to foreground or network reconnects.
   useEffect(() => {
@@ -1562,8 +1562,8 @@ export default function AIAssistModal({
     setRetries(0);
     setOutcome('');
     removeAttachment();
+    switchGenRef.current += 1;
     syncState.current = { revision: 0, written: '', queue: Promise.resolve(), blocked: false };
-    setSyncError('');
     activeSessionRef.current = '';
     setActiveSessionId('');
     writeActiveSessionId(scopeKey, '');
@@ -1577,10 +1577,11 @@ export default function AIAssistModal({
   };
 
   const handleSwitchSession = async (sessionId: string) => {
-    if (sessionId === activeSessionId) {
+    if (sessionId === activeSessionRef.current) {
       setSessionsOpen(false);
       return;
     }
+    const gen = ++switchGenRef.current;
     setSessionsOpen(false);
     setRenamingSessionId(null);
     removeAttachment();
@@ -1605,7 +1606,6 @@ export default function AIAssistModal({
       setRetries(activeBg.retries);
       setOutcome(activeBg.outcome);
       setError(activeBg.error);
-      setSyncError('');
       setVisibleCount(30);
       return;
     }
@@ -1621,6 +1621,7 @@ export default function AIAssistModal({
     const pendingSave = pendingSavesRef.current.get(sessionId);
     if (pendingSave) {
       await pendingSave;
+      if (switchGenRef.current !== gen) return;
     }
     if (!serverScopeId) {
       const locals = loadLocalSessions(scopeKey);
@@ -1640,9 +1641,13 @@ export default function AIAssistModal({
     try {
       await loadServerThread(serverScopeId, sessionId);
     } catch (e) {
-      message.error('切换会话失败：' + (e as Error).message);
+      if (switchGenRef.current === gen) {
+        message.error('切换会话失败：' + (e as Error).message);
+      }
     } finally {
-      setSessionsLoading(false);
+      if (switchGenRef.current === gen) {
+        setSessionsLoading(false);
+      }
     }
   };
 
@@ -1677,7 +1682,7 @@ export default function AIAssistModal({
       const remaining = loadLocalSessions(scopeKey).filter((s) => s.id !== sessionId);
       saveLocalSessions(scopeKey, remaining);
       setSessions(remaining.map(({ messages: _m, ...meta }) => meta));
-      if (sessionId === activeSessionId) {
+      if (sessionId === activeSessionRef.current) {
         if (remaining[0]) {
           activeSessionRef.current = remaining[0].id;
           setActiveSessionId(remaining[0].id);
@@ -1694,11 +1699,15 @@ export default function AIAssistModal({
         `/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions/${encodeURIComponent(sessionId)}`,
         { method: 'DELETE' },
       );
-      const remaining = sessions.filter((s) => s.id !== sessionId);
-      setSessions(remaining);
-      if (sessionId === activeSessionId) {
-        if (remaining[0]) {
-          await loadServerThread(serverScopeId, remaining[0].id);
+      let nextId = '';
+      setSessions((prev) => {
+        const remaining = prev.filter((s) => s.id !== sessionId);
+        nextId = remaining[0]?.id ?? '';
+        return remaining;
+      });
+      if (sessionId === activeSessionRef.current) {
+        if (nextId) {
+          await loadServerThread(serverScopeId, nextId);
         } else {
           handleNewSession();
         }
@@ -1865,6 +1874,8 @@ export default function AIAssistModal({
       initialStage?: string;
       initialProgress?: Usage;
       initialRetries?: number;
+      syncStateOverride?: ActiveSessionStream['syncState'];
+      compactOverride?: ActiveSessionStream['compact'];
     },
   ) => {
     if (bgStreamsRef.current.has(sid)) return;
@@ -1877,8 +1888,8 @@ export default function AIAssistModal({
       controller,
       assistantId,
       taskId,
-      syncState: syncState.current,
-      compact,
+      syncState: opts?.syncStateOverride ?? syncState.current,
+      compact: opts?.compactOverride !== undefined ? opts.compactOverride : compact,
       messages: initialMessages,
       tasks: opts?.initialTasks ?? [],
       completed: opts?.initialCompleted ?? [],
@@ -1936,6 +1947,7 @@ export default function AIAssistModal({
     };
 
     if (isActive()) {
+      activeTask.current = taskId;
       setProgress(stream.progress);
       setRetries(stream.retries);
       setTaskNotice('');
@@ -2067,8 +2079,8 @@ export default function AIAssistModal({
         );
       } else if (eventName === 'workflow_update' && parsed?.workflow) {
         const wf = parsed.workflow as WorkflowPayload;
-        if (liveSync && !effectiveReadOnly && !readOnlyNow.current) {
-          onApply(scopedProposal(wf), { recordUndo: !undoRecordedForTurn });
+        if (liveSyncRef.current && !effectiveReadOnly && !readOnlyNow.current) {
+          onApplyRef.current(scopedProposal(wf), { recordUndo: !undoRecordedForTurn });
           undoRecordedForTurn = true;
           syncedLiveThisTurn = true;
         }
@@ -2092,7 +2104,7 @@ export default function AIAssistModal({
         const proposal: ChatProposal | undefined = res.workflow
           ? {
               summary: res.summary || '已生成工作流修改方案',
-              changes: nodeChanges(graph, res.workflow),
+              changes: nodeChanges(graphNow.current, res.workflow),
               workflow: res.workflow,
               valid: res.valid,
               validationError: res.validationError,
@@ -2240,6 +2252,7 @@ export default function AIAssistModal({
       }
       setSessions((prev) => prev.map((s) => (s.id === sid ? { ...s, running: false, updatedAt: new Date().toISOString() } : s)));
       if (isActive()) {
+        if (activeTask.current === taskId) activeTask.current = '';
         setLoading(false);
         setStreamingId(null);
         setStreamingStage('');
@@ -2297,13 +2310,15 @@ export default function AIAssistModal({
     };
 
     if (serverScopeId) {
+      const targetSyncState = syncState.current;
+      const targetCompact = compact;
       setLoading(true);
       setStreamingId(assistantId);
       setStreamingStage('');
       setError('');
       setMessages([...historyMessages, initialAssistantMsg]);
-      const outgoing = applies(compact, memoryPlugin, historyMessages)
-        ? [{ role: 'user' as const, content: '历史进度摘要（以最新要求为准）\n' + compact.summary, proposal: undefined }, ...historyMessages.slice(compact.prefix.length)]
+      const outgoing = applies(targetCompact, memoryPlugin, historyMessages)
+        ? [{ role: 'user' as const, content: '历史进度摘要（以最新要求为准）\n' + targetCompact.summary, proposal: undefined }, ...historyMessages.slice(targetCompact.prefix.length)]
         : historyMessages;
       const historyPayload = outgoing.slice(-60).map((m) => ({
         role: m.role,
@@ -2329,7 +2344,7 @@ export default function AIAssistModal({
             threadMessages: threadPayload,
             assistantId,
             title: titleHint,
-            compact: persistSummary(compact, serverScopeId, historyMessages, threadPayload),
+            compact: persistSummary(targetCompact, serverScopeId, historyMessages, threadPayload),
             graph,
             imageBase64: imageBase64 ?? '',
             editTargets: editTargets.map(({ id, scope }) => ({ id, scope: scope || '' })),
@@ -2350,15 +2365,18 @@ export default function AIAssistModal({
           [...historyMessages, { ...initialAssistantMsg, id: started.assistantId || assistantId }],
           started.revision ?? 1,
           taskId,
+          { syncStateOverride: targetSyncState, compactOverride: targetCompact },
         );
       } catch (err) {
         const errText = (err as Error).message || 'AI 会话启动失败';
-        setLoading(false);
-        setStreamingId(null);
-        setMessages([
-          ...historyMessages,
-          { ...initialAssistantMsg, content: errText, parts: [{ type: 'text', text: errText }] },
-        ]);
+        if (activeSessionRef.current === sid) {
+          setLoading(false);
+          setStreamingId(null);
+          setMessages([
+            ...historyMessages,
+            { ...initialAssistantMsg, content: errText, parts: [{ type: 'text', text: errText }] },
+          ]);
+        }
       }
       return;
     }
@@ -2456,7 +2474,7 @@ export default function AIAssistModal({
       const proposal: ChatProposal | undefined = res.workflow
         ? {
             summary: res.summary || '已生成工作流修改方案',
-            changes:nodeChanges(graph,res.workflow),
+            changes:nodeChanges(graphNow.current,res.workflow),
             workflow: res.workflow,
             valid: res.valid,
             validationError: res.validationError,
@@ -2676,8 +2694,8 @@ export default function AIAssistModal({
         } else if (eventName === 'workflow_update' && parsed?.workflow) {
           receivedAnyData = true;
           const wf = parsed.workflow as WorkflowPayload;
-          if (liveSync && !effectiveReadOnly && !readOnlyNow.current) {
-            onApply(scopedProposal(wf), { recordUndo: !undoRecordedForTurn });
+          if (liveSyncRef.current && !effectiveReadOnly && !readOnlyNow.current) {
+            onApplyRef.current(scopedProposal(wf), { recordUndo: !undoRecordedForTurn });
             undoRecordedForTurn = true;
             syncedLiveThisTurn = true;
           }

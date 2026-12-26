@@ -90,6 +90,9 @@ export default function DevicePreview({ device, name, close, onInsert, events=[]
       try {
         const response = await fetch(`/api/v1${root(device)}/${id}?after=${after}`, { signal: abort.signal, cache: 'no-store' });
         if (disposed) return;
+        if (response.status === 401) {
+          window.dispatchEvent(new Event('autohub:unauthorized'));
+        }
         if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || '预览已断开');
         if (response.status === 202) {
           const body = await response.json();
@@ -149,6 +152,7 @@ export default function DevicePreview({ device, name, close, onInsert, events=[]
   }
   function locate(e: PointerEvent<HTMLDivElement>): Point {
     const box = e.currentTarget.getBoundingClientRect();
+    if (!box.width || !box.height) return { x: 0, y: 0 };
     const bound = (n: number) => Math.min(1, Math.max(0, n));
     return { x: bound((e.clientX - box.left) / box.width), y: bound((e.clientY - box.top) / box.height) };
   }

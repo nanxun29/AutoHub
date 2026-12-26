@@ -10,11 +10,30 @@ private val remotePackageRegex = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z
 
 private fun runShellCommand(vararg args: String, timeoutSeconds: Long = 10): String {
     val process = ProcessBuilder(*args).redirectErrorStream(true).start()
-    val output = process.inputStream.bufferedReader().use { it.readText() }
+    val outBuf = StringBuilder()
+    val reader = Thread {
+        runCatching {
+            process.inputStream.bufferedReader().use { br ->
+                val buf = CharArray(4096)
+                while (true) {
+                    val n = br.read(buf)
+                    if (n < 0) break
+                    synchronized(outBuf) {
+                        if (outBuf.length < 16384) {
+                            outBuf.append(buf, 0, minOf(n, 16384 - outBuf.length))
+                        }
+                    }
+                }
+            }
+        }
+    }.apply { isDaemon = true; start() }
     if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
         process.destroyForcibly()
+        reader.join(500)
         error("系统命令执行超时")
     }
+    reader.join(2000)
+    val output = synchronized(outBuf) { outBuf.toString() }
     check(process.exitValue() == 0) {
         output.trim().take(300).ifEmpty { "系统命令退出码 ${process.exitValue()}" }
     }
@@ -26,9 +45,6 @@ private fun escapeInputText(raw: String): String {
     for (ch in raw) {
         when (ch) {
             ' ' -> sb.append("%s")
-            '&', '|', ';', '<', '>', '(', ')', '$', '`', '\\', '"', '\'', '*', '?', '~', '#', '%' -> {
-                sb.append('\\').append(ch)
-            }
             '\n', '\r' -> {}
             else -> sb.append(ch)
         }

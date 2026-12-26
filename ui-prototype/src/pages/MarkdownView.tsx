@@ -1,7 +1,7 @@
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
 import { Button, Image, Tooltip } from 'antd';
 import type { ReactNode } from 'react';
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
 function isSafeURL(raw: string): boolean {
   try {
@@ -81,12 +81,18 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => {
+    window.clearTimeout(timerRef.current);
+  }, []);
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code).then(() => {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    });
+      window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
   };
 
   return (

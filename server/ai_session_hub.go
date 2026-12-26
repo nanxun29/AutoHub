@@ -78,6 +78,7 @@ type activeSessionRun struct {
 	mu             sync.Mutex
 	done           bool
 	stopped        bool
+	deleted        bool
 	receivedAny    bool
 	seq            int
 	revision       int64
@@ -232,7 +233,7 @@ func (r *activeSessionRun) buildMessagesJSONLocked(includeAssistant bool) json.R
 }
 
 func (r *activeSessionRun) persistLocked(includeAssistant bool) int64 {
-	if r.db == nil {
+	if r.db == nil || r.deleted {
 		return r.revision
 	}
 	rawMsgs := r.buildMessagesJSONLocked(includeAssistant)
@@ -292,15 +293,28 @@ func (r *activeSessionRun) broadcastLocked(event string, data any) sessionSSEEve
 	r.seq++
 	ev := sessionSSEEvent{Seq: r.seq, Event: event, Data: data}
 	r.events = append(r.events, ev)
-	// Keep bounded buffer in memory (tail of latest 4000 events)
+	// Keep bounded buffer in memory (copy tail to release old backing array)
 	if len(r.events) > 4000 {
-		r.events = r.events[len(r.events)-3000:]
+		tail := make([]sessionSSEEvent, 3000)
+		copy(tail, r.events[len(r.events)-3000:])
+		r.events = tail
 	}
+	terminal := event == "done" || event == "error" || event == "stopped"
 	for ch := range r.subs {
 		select {
 		case ch <- ev:
 		default:
-			// Slow consumer; drop non-terminal event rather than stalling agent
+			if terminal {
+				// Evict one stale buffered event so terminal event is never dropped for slow consumers.
+				select {
+				case <-ch:
+				default:
+				}
+				select {
+				case ch <- ev:
+				default:
+				}
+			}
 		}
 	}
 	return ev
@@ -617,6 +631,12 @@ func (r *activeSessionRun) finishError(err error) {
 		})
 	}
 	r.closeSubscribersLocked()
+}
+
+func (r *activeSessionRun) markDeleted() {
+	r.mu.Lock()
+	r.deleted = true
+	r.mu.Unlock()
 }
 
 func (r *activeSessionRun) stop() {
@@ -961,6 +981,9 @@ func (s *server) startAISessionRun(c *gin.Context) {
 	go func() {
 		defer bgCancel()
 		defer func() {
+			if rec := recover(); rec != nil {
+				run.finishError(fmt.Errorf("AI 执行发生内部异常：%v", rec))
+			}
 			// Keep finished run briefly so late-connecting SSE clients receive the final event.
 			time.AfterFunc(30*time.Second, func() {
 				aiSessions.removeIfSame(run)

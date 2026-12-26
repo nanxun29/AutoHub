@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,15 +236,53 @@ func (s *server) exportConfigBackup(c *gin.Context) {
 		}
 		recOut = append(recOut, backupReceiver{ID: r.ID, Name: r.Name, Transport: r.Transport, URL: r.URL, Secret: sec})
 	}
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"autohub-config-%s.json\"", time.Now().Format("20060102-150405")))
-	c.JSON(200, gin.H{
+	var globalSecrets []GlobalSecret
+	var webhooks []Webhook
+	var searchCfg AISearchSettings
+	var sandboxCfg AISandboxSettings
+	_ = s.db.WithContext(c.Request.Context()).Order("name ASC").Find(&globalSecrets).Error
+	_ = s.db.WithContext(c.Request.Context()).Find(&webhooks).Error
+	hasSearch := s.db.WithContext(c.Request.Context()).First(&searchCfg, "id = ?", 1).Error == nil
+	hasSandbox := s.db.WithContext(c.Request.Context()).First(&sandboxCfg, "id = ?", 1).Error == nil
+
+	type backupSecret struct {
+		Name        string `json:"name"`
+		Value       string `json:"value,omitempty"`
+		IsSecret    bool   `json:"isSecret"`
+		Description string `json:"description"`
+	}
+	secretsOut := make([]backupSecret, 0, len(globalSecrets))
+	for _, gs := range globalSecrets {
+		val := gs.Value
+		if gs.IsSecret && !includeSecrets {
+			val = ""
+		}
+		secretsOut = append(secretsOut, backupSecret{Name: gs.Name, Value: val, IsSecret: gs.IsSecret, Description: gs.Description})
+	}
+	if hasSearch && !includeSecrets {
+		searchCfg.TavilyAPIKey = ""
+	}
+	if hasSandbox && !includeSecrets {
+		sandboxCfg.APIKey = ""
+	}
+	res := gin.H{
 		"version":         1,
 		"exportedAt":      time.Now(),
 		"includesSecrets": includeSecrets,
 		"receivers":       recOut,
 		"aiConfigs":       aiOut,
 		"schedules":       schedules,
-	})
+		"globalSecrets":   secretsOut,
+		"webhooks":        webhooks,
+	}
+	if hasSearch {
+		res["aiSearchSettings"] = searchCfg
+	}
+	if hasSandbox {
+		res["aiSandboxSettings"] = sandboxCfg
+	}
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"autohub-config-%s.json\"", time.Now().Format("20060102-150405")))
+	c.JSON(200, res)
 }
 
 func (s *server) importConfigBackup(c *gin.Context) {
@@ -266,7 +307,15 @@ func (s *server) importConfigBackup(c *gin.Context) {
 			Vision        bool   `json:"vision"`
 			IsDefault     bool   `json:"isDefault"`
 		} `json:"aiConfigs"`
-		Schedules []Schedule `json:"schedules"`
+		Schedules     []Schedule `json:"schedules"`
+		GlobalSecrets []struct {
+			Name        string `json:"name"`
+			Value       string `json:"value"`
+			IsSecret    bool   `json:"isSecret"`
+			Description string `json:"description"`
+		} `json:"globalSecrets"`
+		AISearchSettings  *AISearchSettings  `json:"aiSearchSettings"`
+		AISandboxSettings *AISandboxSettings `json:"aiSandboxSettings"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "备份 JSON 格式无效")
@@ -276,6 +325,7 @@ func (s *server) importConfigBackup(c *gin.Context) {
 	importedReceivers := 0
 	importedAI := 0
 	importedSchedules := 0
+	importedSecrets := 0
 	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
 		for _, r := range input.Receivers {
@@ -347,6 +397,60 @@ func (s *server) importConfigBackup(c *gin.Context) {
 			}
 			importedAI++
 		}
+		for _, gs := range input.GlobalSecrets {
+			name := strings.TrimSpace(gs.Name)
+			if !secretNamePattern.MatchString(name) {
+				skipped = append(skipped, "全局变量名无效："+name)
+				continue
+			}
+			var existing GlobalSecret
+			found := tx.First(&existing, "name = ?", name).Error == nil
+			val := gs.Value
+			if val == "" && found {
+				val = existing.Value
+			}
+			if val == "" {
+				skipped = append(skipped, "凭据 "+name+" 未包含明文值，已跳过")
+				continue
+			}
+			rec := GlobalSecret{
+				Name:        name,
+				Value:       val,
+				IsSecret:    gs.IsSecret,
+				Description: strings.TrimSpace(gs.Description),
+				UpdatedAt:   now,
+			}
+			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&rec).Error; err != nil {
+				return err
+			}
+			importedSecrets++
+		}
+		if input.AISearchSettings != nil {
+			var existing AISearchSettings
+			found := tx.First(&existing, "id = ?", 1).Error == nil
+			rec := *input.AISearchSettings
+			rec.ID = 1
+			if rec.TavilyAPIKey == "" && found {
+				rec.TavilyAPIKey = existing.TavilyAPIKey
+			}
+			rec.UpdatedAt = now
+			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&rec).Error; err != nil {
+				return err
+			}
+		}
+		if input.AISandboxSettings != nil {
+			var existing AISandboxSettings
+			found := tx.First(&existing, "id = ?", 1).Error == nil
+			rec := *input.AISandboxSettings
+			rec.ID = 1
+			if rec.APIKey == "" && found {
+				rec.APIKey = existing.APIKey
+			}
+			rec.UpdatedAt = now
+			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&rec).Error; err != nil {
+				return err
+			}
+		}
 		for _, sc := range input.Schedules {
 			if strings.TrimSpace(sc.Name) == "" || sc.PluginID == "" || sc.ActionID == "" || !scheduleTimePattern.MatchString(sc.TimeOfDay) {
 				skipped = append(skipped, "定时计划信息不完整")
@@ -358,14 +462,27 @@ func (s *server) importConfigBackup(c *gin.Context) {
 			if len(sc.Vars) == 0 {
 				sc.Vars = JSON("{}")
 			}
+			hookInvalid := false
+			if sc.PreHook != nil && len(*sc.PreHook) > 0 {
+				var h ScheduleHook
+				if json.Unmarshal(*sc.PreHook, &h) != nil || h.validate("启动前钩子") != nil {
+					hookInvalid = true
+				}
+			}
+			if sc.PostHook != nil && len(*sc.PostHook) > 0 {
+				var h ScheduleHook
+				if json.Unmarshal(*sc.PostHook, &h) != nil || h.validate("结束后钩子") != nil {
+					hookInvalid = true
+				}
+			}
 			var weekdays []int
 			loc, zoneErr := scheduleLocation(sc.TimeZone)
-			invalid := sc.validate() != nil || zoneErr != nil || json.Unmarshal(sc.Weekdays, &weekdays) != nil || len(weekdays) == 0 || sc.Count < 1 || sc.Count > 5 || sc.JitterMinutes < 0 || sc.JitterMinutes > 60 || sc.RetryLimit < 0 || sc.RetryLimit > 2
+			invalid := hookInvalid || sc.validate() != nil || zoneErr != nil || json.Unmarshal(sc.Weekdays, &weekdays) != nil || len(weekdays) == 0 || sc.Count < 1 || sc.Count > 5 || sc.JitterMinutes < 0 || sc.JitterMinutes > 60 || sc.RetryLimit < 0 || sc.RetryLimit > 2
 			for _, day := range weekdays {
 				invalid = invalid || day < 0 || day > 6
 			}
 			if invalid {
-				skipped = append(skipped, sc.Name+" 的时区、星期、执行次数或重试设置无效")
+				skipped = append(skipped, sc.Name+" 的时区、星期、执行次数、钩子或重试设置无效")
 				continue
 			}
 			sc.NextRunAt = nil
@@ -394,7 +511,7 @@ func (s *server) importConfigBackup(c *gin.Context) {
 	if report(c, err) {
 		return
 	}
-	c.JSON(200, gin.H{"skipped": skipped, "importedReceivers": importedReceivers, "importedAiConfigs": importedAI, "importedSchedules": importedSchedules})
+	c.JSON(200, gin.H{"skipped": skipped, "importedReceivers": importedReceivers, "importedAiConfigs": importedAI, "importedSchedules": importedSchedules, "importedSecrets": importedSecrets})
 }
 
 func (s *server) selfUpdateDevice(c *gin.Context) {
@@ -796,6 +913,10 @@ func (s *server) sendSystemNotice(receiverID, eventType, deviceID, summary strin
 		if err != nil {
 			return
 		}
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		mac := hmac.New(sha256.New, []byte(s.hmacCredential(r)))
+		mac.Write([]byte(ts + "."))
+		mac.Write(raw)
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(raw))
@@ -803,21 +924,24 @@ func (s *server) sendSystemNotice(receiverID, eventType, deviceID, summary strin
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		_, _ = proxyHTTPClient.Do(req)
+		req.Header.Set("X-AutoHub-Timestamp", ts)
+		req.Header.Set("X-AutoHub-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		if resp, err := webhookClient(u).Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
 	case "websocket":
 		s.interactive.Lock()
-		conn := s.interactive.receiverClients[r.ID]
+		rc := s.interactive.receiverClients[r.ID]
 		s.interactive.Unlock()
-		if conn != nil {
-			_ = conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
-			_ = conn.WriteJSON(notificationEvent{
+		if rc != nil {
+			_ = rc.writeJSON(notificationEvent{
 				ID:      randomID(),
 				Type:    eventType,
 				Device:  deviceID,
 				Prompt:  summary,
 				Expires: time.Now().Add(time.Minute),
 				Mode:    "notify",
-			})
+			}, 4*time.Second)
 		}
 	}
 }

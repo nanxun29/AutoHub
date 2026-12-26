@@ -238,10 +238,14 @@ internal class WorkflowVariables(
             var quote: Char? = null
             var depth = 0
             var openIdx = -1
-            for (i in trimmed.indices) {
+            var i = 0
+            while (i < trimmed.length) {
                 val c = trimmed[i]
                 if (quote != null) {
-                    if (c == '\\') continue
+                    if (c == '\\' && i + 1 < trimmed.length) {
+                        i += 2
+                        continue
+                    }
                     if (c == quote) quote = null
                 } else if (c == '\'' || c == '"') {
                     quote = c
@@ -251,6 +255,7 @@ internal class WorkflowVariables(
                 } else if (c == ']') {
                     depth--
                 }
+                i++
             }
             if (openIdx <= 0 || depth != 0) return trimmed to null
             return trimmed.substring(0, openIdx).trim() to trimmed.substring(openIdx + 1, trimmed.length - 1).trim()

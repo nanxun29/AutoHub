@@ -28,7 +28,7 @@ type archivePart struct{ group, table, fields, condition string }
 
 var projectParts = []archivePart{
 	{"plugins", "plugins", "id,draft,updated_at", ""},
-	{"plugins", "versions", "plugin_id,version,manifest,archive,signature,created_at", ""},
+	{"plugins", "versions", "plugin_id,version,manifest,archive,signature,created_at,shared", ""},
 	{"plugins", "workflow_drafts", "plugin_id,graph,revision", ""},
 	{"plugins", "workflow_images", "plugin_id,name,content,width,height", ""},
 	{"plugins", "workflow_models", "plugin_id,kind,name,content,size", ""},
@@ -37,10 +37,14 @@ var projectParts = []archivePart{
 	{"plugins", "workflow_history_assets", "plugin_id,revision,kind,name,width,height,digest", ""},
 	{"memory", "project_memories", "id,plugin_id,content,source,revision,updated_at,expires_at", ""},
 	{"config", "ai_configs", "id,name,base_url,api_key,model,vision,is_default,updated_at,max_tokens,context_window", ""},
+	{"config", "ai_search_settings", "id,enabled,provider,searxng_url,tavily_api_key,custom_url,custom_headers,updated_at", ""},
+	{"config", "ai_sandbox_settings", "id,enabled,base_url,api_key,updated_at", ""},
+	{"config", "global_secrets", "name,value,is_secret,description,updated_at", ""},
 	{"config", "notification_receivers", "id,name,transport,url,credential,updated_at", ""},
-	{"devices", "devices", "id,name,token_hash,revoked", ""},
+	{"devices", "devices", "id,name,token_hash,revoked,auto_update_plugins", ""},
 	{"tasks", "tasks", "id,device_id,plugin_id,action_id,name,configuration", "ORDER BY position"},
-	{"schedules", "schedules", "id,name,device_ids,plugin_id,action_id,task_name,count,time_of_day,time_zone,weekdays,jitter_minutes,retry_limit,notify_receiver_id,notify_on,vars,updated_at,conflict_policy,catch_up_minutes,priority,maintenance_start,maintenance_end,failure_limit,depends_on,group_name,min_battery,charging_only", ""},
+	{"schedules", "schedules", "id,name,device_ids,plugin_id,action_id,task_name,count,time_of_day,time_zone,weekdays,jitter_minutes,retry_limit,notify_receiver_id,notify_on,vars,pre_hook,post_hook,updated_at,conflict_policy,catch_up_minutes,priority,maintenance_start,maintenance_end,failure_limit,depends_on,group_name,min_battery,charging_only", ""},
+	{"schedules", "webhooks", "id,name,token_hash,token_hint,device_id,plugin_id,action_id,task_name,count,vars,enabled,trigger_count,last_triggered_at,created_at,updated_at", ""},
 	{"history", "runs", "id,device_id,source,items,status,current_item,progress,created_at,updated_at,priority", "WHERE status IN ('done','failed','stopped')"},
 	{"history", "run_events", "device_id,run_id,sequence,status,current_item,progress,message,created_at,server_event", "WHERE EXISTS(SELECT 1 FROM runs r WHERE r.id=run_events.run_id AND r.status IN ('done','failed','stopped')) ORDER BY stream_id"},
 	{"media", "run_failure_images", "run_id,image,created_at", "WHERE EXISTS(SELECT 1 FROM runs r WHERE r.id=run_failure_images.run_id AND r.status IN ('done','failed','stopped'))"},
@@ -100,8 +104,14 @@ func (s *server) exportProject(c *gin.Context) {
 			fields := part.fields
 			if !index.Secrets {
 				fields = strings.Replace(fields, ",api_key,", ",''::text AS api_key,", 1)
+				fields = strings.Replace(fields, ",tavily_api_key,", ",''::text AS tavily_api_key,", 1)
 				fields = strings.Replace(fields, ",credential,", ",''::text AS credential,", 1)
-
+				if part.table == "global_secrets" {
+					fields = strings.Replace(fields, ",value,", ",CASE WHEN is_secret THEN ''::text ELSE value END AS value,", 1)
+				}
+				if part.table == "webhooks" {
+					fields = strings.Replace(fields, ",token_hash,", ",''::text AS token_hash,", 1)
+				}
 			}
 			rows, err := tx.Raw("SELECT row_to_json(r) FROM (SELECT " + fields + " FROM " + part.table + " " + part.condition + ") r").Rows()
 			if err != nil {
@@ -276,8 +286,15 @@ func prepareBackupRows(tx *gorm.DB, part archivePart, selected map[string]bool, 
 		predicate = "EXISTS (SELECT 1 FROM " + part.table + " x WHERE x.id=t.id)"
 	case "schedules", "notification_receivers":
 		predicate = "EXISTS (SELECT 1 FROM " + part.table + " x WHERE x.id=t.id OR x.name=t.name)"
-	case "ai_configs":
-		predicate = "EXISTS (SELECT 1 FROM ai_configs x WHERE x.id=t.id)"
+	case "ai_configs", "ai_search_settings", "ai_sandbox_settings":
+		predicate = "EXISTS (SELECT 1 FROM " + part.table + " x WHERE x.id=t.id)"
+	case "global_secrets":
+		predicate = "EXISTS (SELECT 1 FROM global_secrets x WHERE x.name=t.name)"
+		if !secrets {
+			predicate += " OR (t.is_secret AND t.value='')"
+		}
+	case "webhooks":
+		predicate = "EXISTS (SELECT 1 FROM webhooks x WHERE x.id=t.id) OR NOT EXISTS (SELECT 1 FROM devices d WHERE d.id=t.device_id) OR NOT EXISTS (SELECT 1 FROM plugins p WHERE p.id=t.plugin_id)"
 	case "workflow_blobs":
 		predicate = "EXISTS (SELECT 1 FROM workflow_blobs x WHERE x.digest=t.digest) OR NOT EXISTS (SELECT 1 FROM import_workflow_history_assets a JOIN import_plugins p ON p.id=a.plugin_id WHERE a.digest=t.digest)"
 	case "run_events":
@@ -302,9 +319,21 @@ func prepareBackupRows(tx *gorm.DB, part archivePart, selected map[string]bool, 
 			}
 		}
 		return tx.Exec("UPDATE import_ai_configs SET is_default=false WHERE EXISTS(SELECT 1 FROM ai_configs WHERE is_default)").Error
+	case "ai_search_settings":
+		if !secrets {
+			return tx.Exec("UPDATE import_ai_search_settings SET tavily_api_key=''").Error
+		}
+	case "ai_sandbox_settings":
+		if !secrets {
+			return tx.Exec("UPDATE import_ai_sandbox_settings SET api_key=''").Error
+		}
 	case "notification_receivers":
 		if !secrets {
 			return tx.Exec("UPDATE import_notification_receivers SET credential=encode(sha256((gen_random_uuid()::text || gen_random_uuid()::text)::bytea),'hex')").Error
+		}
+	case "webhooks":
+		if !secrets {
+			return tx.Exec("UPDATE import_webhooks SET token_hash=encode(sha256((gen_random_uuid()::text || gen_random_uuid()::text)::bytea),'hex'), enabled=false").Error
 		}
 	case "schedules":
 		var deps []Schedule

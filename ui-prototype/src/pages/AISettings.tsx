@@ -351,12 +351,16 @@ export default function AISettings() {
     }
   };
 
+  const configsRef = useRef(configs);
+  configsRef.current = configs;
+
   const openModal = (item?: AIConfigItem) => {
     setEditing(item ?? null);
     setSaveError('');
     setDirty(false);
     setClearKey(false);
     setManualFields(new Set());
+    form.resetFields();
     form.setFieldsValue(item ? {
       name: item.name,
       baseUrl: item.baseUrl,
@@ -468,7 +472,7 @@ export default function AISettings() {
         const current = prev[item.id];
         if (!current || current.ticket !== ticket) return prev;
         // Also ignore if config was updated in the meantime.
-        const latestItem = configs.find((c) => c.id === item.id);
+        const latestItem = configsRef.current.find((c) => c.id === item.id);
         if (latestItem && latestItem.updatedAt !== configUpdatedAt) return prev;
         return {
           ...prev,
@@ -1011,6 +1015,7 @@ export default function AISettings() {
 
       <Drawer
         open={open}
+        forceRender
         title={editing ? `编辑模型：${editing.name}` : '添加 AI 模型'}
         size={540}
         onClose={requestCloseModal}
