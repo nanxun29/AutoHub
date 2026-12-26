@@ -705,82 +705,71 @@ function RunPanel({
   const isStopping = run.status === 'stopping';
   const isUnconfirmed = run.status === 'unconfirmed';
 
+  const activeItem = run.currentItem ? run.items[run.currentItem - 1] : run.items[0];
+  const taskLabel = activeItem
+    ? run.items.length > 1
+      ? `${run.currentItem || completed}/${run.items.length} · ${activeItem.name}`
+      : `${activeItem.name}${activeItem.version ? ` v${activeItem.version}` : ''}`
+    : `${completed}/${run.items.length}`;
+
   return (
-    <Flex vertical gap="middle">
-      {/* S10: Log Summary Card at top */}
-      <Card size="small" title="执行摘要">
-        <Flex vertical gap={8}>
-          <Space wrap size={8}>
-            <StatusTag kind="run" status={run.status} />
-            <MetaText label="耗时" value={formatDuration(summary.durationMs)} />
-            <MetaText label="已完成任务" value={`${completed}/${run.items.length}`} />
-            {summary.errorCount > 0 && <Tag color="red">异常消息 {summary.errorCount} 条</Tag>}
-            {summary.failureNode && <Tag color="orange">疑似节点：{summary.failureNode}</Tag>}
+    <Flex vertical gap={12}>
+      <Flex vertical gap={6}>
+        <Flex align="center" justify="space-between" gap={8} wrap>
+          <Space size={8} wrap>
+            <span role="status"><StatusTag kind="run" status={run.status} /></span>
+            <Typography.Text strong>{taskLabel}</Typography.Text>
+            {summary.errorCount > 0 && <Tag color="red" style={{ margin: 0 }}>异常 {summary.errorCount}</Tag>}
           </Space>
-          <Typography.Text className="hub-long-text" copyable>
-            {summary.keyMessage}
-          </Typography.Text>
+          <Space size={8} wrap>
+            {summary.durationMs != null && <MetaText label="耗时" value={formatDuration(summary.durationMs)} />}
+            <MetaText value={formatLogClock(latest?.createdAt ?? run.createdAt)} />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }} copyable={{ text: run.id }}>
+              #{run.id.slice(0, 8)}
+            </Typography.Text>
+          </Space>
         </Flex>
-      </Card>
+        {(run.status === 'failed' || run.status === 'unconfirmed') && (
+          <Flex align="center" gap={6} wrap>
+            {summary.failureNode && <Tag color="orange" style={{ margin: 0 }}>{summary.failureNode}</Tag>}
+            <Typography.Text type="danger" style={{ fontSize: 12 }} className="hub-long-text" copyable>
+              {summary.keyMessage}
+            </Typography.Text>
+          </Flex>
+        )}
+        {warning && (
+          <Typography.Text type="warning" style={{ fontSize: 12 }}>
+            {warning}
+          </Typography.Text>
+        )}
+        {(run.items.length > 1 || (run.progress > 0 && run.progress < 100)) && (
+          <Progress
+            size="small"
+            percent={run.progress}
+            status={run.status === 'failed' ? 'exception' : pending ? 'active' : undefined}
+          />
+        )}
+      </Flex>
 
-      {/* S18: Failure Triage Shortcuts */}
-      {!pending && (run.status === 'failed' || run.hasFailureImage) && (
-        <Card size="small" title="失败快速排查">
-          <Space wrap size={8}>
-            {run.hasFailureImage && (
-              <Button size="small" onClick={() => screenshotCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
-                定位失败截图
-              </Button>
-            )}
-            <Button size="small" icon={ACTION_ICONS.ai} loading={diagnosing} onClick={() => void runDiagnose()}>
-              AI 诊断失败原因
-            </Button>
-            {canOpenEditor && primaryPluginId && (
-              <Button size="small" onClick={() => history.push(editorPath(primaryPluginId))}>
-                打开插件节点编辑
-              </Button>
-            )}
-            <Button size="small" type="primary" icon={ACTION_ICONS.retry} onClick={onRerun}>
-              按原参数重试确认
-            </Button>
-          </Space>
-        </Card>
-      )}
-
-      <Descriptions
-        size="small"
-        column={1}
-        items={[
-          { label: '状态', children: <span role="status"><StatusTag kind="run" status={run.status} /></span> },
-          {
-            label: '当前任务',
-            children: run.currentItem ? `${run.currentItem}/${run.items.length} · ${run.items[run.currentItem - 1]?.name ?? ''}` : '—',
-          },
-          { label: '更新时间', children: displayTime(latest?.createdAt ?? run.createdAt) },
-          { label: '执行 ID', children: <MetaText value={run.id} copyable /> },
-        ]}
-      />
-      {warning && <Alert showIcon type="warning" title={warning} />}
-      {run.hasFailureImage && (
-        <div ref={screenshotCardRef}>
-          <Card size="small" title="失败现场截图">
-            <Image src={`/api/v1/runs/${run.id}/failure-image`} alt="失败现场截图" style={{ maxHeight: 260, objectFit: 'contain' }} />
-          </Card>
-        </div>
-      )}
-      <Progress percent={run.progress} status={run.status === 'failed' ? 'exception' : pending ? 'active' : undefined} />
-      {pending && <DebugControls id={run.id} />}
       {pending && <RunInterventionNotice device={run.deviceId} runId={run.id} open={showPreview} />}
-      <Space wrap>
-        {device && <Button icon={ACTION_ICONS.preview} onClick={showPreview}>实机画面</Button>}
-        {!pending && <Button type="primary" icon={ACTION_ICONS.retry} onClick={onRerun}>一键重跑</Button>}
+      {pending && <DebugControls id={run.id} />}
+
+      <Space wrap size={6}>
+        {device && <Button size="small" icon={ACTION_ICONS.preview} onClick={showPreview}>实机画面</Button>}
+        {!pending && <Button size="small" type="primary" icon={ACTION_ICONS.retry} onClick={onRerun}>一键重跑</Button>}
         {!pending && (run.status === 'failed' || run.hasFailureImage) && (
-          <Button icon={ACTION_ICONS.ai} loading={diagnosing} onClick={() => void runDiagnose()}>
+          <Button size="small" icon={ACTION_ICONS.ai} loading={diagnosing} onClick={() => void runDiagnose()}>
             AI 诊断
+          </Button>
+        )}
+        {!pending && (run.status === 'failed' || run.hasFailureImage) && canOpenEditor && primaryPluginId && (
+          <Button size="small" onClick={() => history.push(editorPath(primaryPluginId))}>
+            编辑节点
           </Button>
         )}
         {events.length > 0 && (
           <Button
+            size="small"
             icon={ACTION_ICONS.copy}
             onClick={() => {
               const text = events.map((ev) => `${displayTime(ev.createdAt)} · ${sanitizeSensitiveText(ev.message)}`).join('\n');
@@ -798,6 +787,7 @@ function RunPanel({
         )}
         {events.length > 0 && (
           <Button
+            size="small"
             icon={ACTION_ICONS.export}
             onClick={() => {
               const text = events.map((ev) => `${displayTime(ev.createdAt)} · ${sanitizeSensitiveText(ev.message)}`).join('\n');
@@ -812,7 +802,6 @@ function RunPanel({
             导出日志
           </Button>
         )}
-        {/* S09: Clear distinction between stop request in progress and force-stop confirmation */}
         {pending &&
           (isStopping || isUnconfirmed ? (
             <Popconfirm
@@ -823,14 +812,22 @@ function RunPanel({
               cancelText="取消"
               onConfirm={() => stop(true)}
             >
-              <Button danger icon={ACTION_ICONS.stop}>强制结束</Button>
+              <Button size="small" danger icon={ACTION_ICONS.stop}>强制结束</Button>
             </Popconfirm>
           ) : (
-            <Button danger icon={ACTION_ICONS.stop} onClick={() => stop(false)}>
+            <Button size="small" danger icon={ACTION_ICONS.stop} onClick={() => stop(false)}>
               停止执行
             </Button>
           ))}
       </Space>
+
+      {run.hasFailureImage && (
+        <div ref={screenshotCardRef}>
+          <Card size="small" title="失败现场截图">
+            <Image src={`/api/v1/runs/${run.id}/failure-image`} alt="失败现场截图" style={{ maxHeight: 260, objectFit: 'contain' }} />
+          </Card>
+        </div>
+      )}
 
       {diagnosisError && <UnifiedErrorPanel error={diagnosisError} onRetry={() => void runDiagnose()} />}
       {diagnosis && (
@@ -868,14 +865,20 @@ function RunPanel({
         </Card>
       )}
 
-      <Typography.Title level={5} style={{ marginBottom: 0 }}>执行顺序</Typography.Title>
-      <ol style={{ marginTop: 0 }}>
-        {run.items.map((item, i) => (
-          <li key={i} className="hub-long-text">
-            {item.name} · {item.pluginId} {item.version}
-          </li>
-        ))}
-      </ol>
+      {run.items.length > 1 && (
+        <details>
+          <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--hub-text-secondary)' }}>
+            执行顺序（共 {run.items.length} 项）
+          </summary>
+          <ol style={{ margin: '6px 0 0', paddingLeft: 20, fontSize: 12 }}>
+            {run.items.map((item, i) => (
+              <li key={i} className="hub-long-text">
+                {item.name} · {item.pluginId} {item.version}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
 
       <Flex align="center" justify="space-between" wrap gap={8}>
         <Typography.Title level={5} style={{ margin: 0 }}>运行日志</Typography.Title>

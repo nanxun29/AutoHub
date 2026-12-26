@@ -30,8 +30,9 @@ export type CompactLogEntry =
 
 const LOOP_ROUND_RE = /^循环「(.+?)」· 第 (\d+) 轮$/;
 const LOOP_EXIT_RE = /^循环「(.+?)」· (.+?)（(\d+) 轮）$/;
+const ERROR_RE = /(失败|超时|异常|错误|拒绝|未找到|中断)/;
 const HIGHLIGHT_RE = /(失败|超时|异常|全局监听命中|人工|错误|拒绝|未找到|中断)/;
-const NODE_HINT_RE = /(?:节点|步骤)[「「"'\s:：]*([A-Za-z0-9_\-\u4e00-\u9fa5]{1,48})[」」"']?/;
+const NODE_HINT_RE = /(?:节点|步骤)「([^」]+)」/;
 
 function isTerminalStatus(status: string) {
   return status === 'done' || status === 'failed' || status === 'stopped';
@@ -119,7 +120,7 @@ export function filterRunEvents(
   const q = (opts.query ?? '').trim().toLowerCase();
   return events.filter((ev) => {
     if (opts.onlyErrors) {
-      const isErr = ev.status === 'failed' || ev.status === 'unconfirmed' || HIGHLIGHT_RE.test(ev.message);
+      const isErr = ev.status === 'failed' || ev.status === 'unconfirmed' || ERROR_RE.test(ev.message);
       if (!isErr) return false;
     }
     if (q) {
@@ -145,12 +146,12 @@ export function summarizeRunLogs(run: Pick<Run, 'status' | 'createdAt' | 'hasFai
   const lastAt = lastEvent ? Date.parse(lastEvent.createdAt) : NaN;
   const durationMs = !Number.isNaN(firstAt) && !Number.isNaN(lastAt) && lastAt >= firstAt ? lastAt - firstAt : null;
 
-  const errorEvents = events.filter((ev) => ev.status === 'failed' || HIGHLIGHT_RE.test(ev.message));
+  const errorEvents = events.filter((ev) => ev.status === 'failed' || ev.status === 'unconfirmed' || ERROR_RE.test(ev.message));
   const lastErr = errorEvents.at(-1);
   let failureNode: string | undefined;
   if (lastErr) {
     const match = NODE_HINT_RE.exec(lastErr.message);
-    if (match) failureNode = match[1];
+    if (match) failureNode = splitStageAndNode(match[1]).node;
   }
 
   const rawKeyMsg = lastErr?.message || lastEvent?.message || '等待设备回报日志';
@@ -272,7 +273,7 @@ export function groupRunEvents(events: RunEvent[]): StructuredLogEntry[] {
   const pushPlain = (event: RunEvent) => {
     const clean = sanitizeLogText(event.message);
     const status: 'ok' | 'error' | 'info' =
-      event.status === 'failed' || event.status === 'unconfirmed' || HIGHLIGHT_RE.test(clean)
+      event.status === 'failed' || event.status === 'unconfirmed' || ERROR_RE.test(clean)
         ? 'error'
         : event.status === 'done'
           ? 'ok'
@@ -298,7 +299,7 @@ export function groupRunEvents(events: RunEvent[]): StructuredLogEntry[] {
 
   const pushStep = (stage: string | undefined, node: string, action: string, event: RunEvent) => {
     const cleanAction = sanitizeLogText(action);
-    const isErr = event.status === 'failed' || event.status === 'unconfirmed' || HIGHLIGHT_RE.test(cleanAction);
+    const isErr = event.status === 'failed' || event.status === 'unconfirmed' || ERROR_RE.test(cleanAction);
     const isRunning = !isErr && STEP_RUNNING_RE.test(cleanAction);
     const status: 'ok' | 'error' | 'running' = isErr ? 'error' : isRunning ? 'running' : 'ok';
 

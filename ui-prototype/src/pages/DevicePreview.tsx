@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, Input, Modal, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Flex, Input, Modal, Space, Tag, Typography } from 'antd';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { api, json, type RunEvent } from '../api';
 import PreviewTimeline,{type RecordedGesture} from './PreviewTimeline';
@@ -36,10 +36,27 @@ function remaining(value: Intervention) {
 export function RunInterventionNotice({ device, runId, open }: { device: string; runId: string; open:()=>void }) {
   const data = useInterventions(device);
   const value = [data?.current, data?.qr, data?.recent].find((i) => i?.runId === runId);
-  if (!value) return null;
-  return <Alert showIcon type={value.delivery === 'failed' || value.state === 'failed' ? 'warning' : 'info'}
-    action={value.state==='pending' && <Button type="primary" onClick={open}>{value.mode==='code'?'填写验证码':'接管设备'}</Button>}
-    title={value.prompt || status(value.state)} description={(value.delivery==='failed'?'通知未送达 · ':'')+remaining(value)} />;
+  if (!value || value.state === 'applied' || value.state === 'cancelled') return null;
+  const warn = value.delivery === 'failed' || value.state === 'failed' || value.state === 'expired';
+  return (
+    <Card size="small" styles={{ body: { padding: '8px 12px' } }}>
+      <Flex align="center" justify="space-between" gap={8} wrap>
+        <Flex vertical gap={2} style={{ minWidth: 0, flex: 1 }}>
+          <Typography.Text strong style={{ fontSize: 13 }} type={warn ? 'warning' : undefined}>
+            {value.prompt || status(value.state)}
+          </Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {(value.delivery === 'failed' ? '通知未送达 · ' : '') + remaining(value)}
+          </Typography.Text>
+        </Flex>
+        {value.state === 'pending' && (
+          <Button size="small" type="primary" onClick={open}>
+            {value.mode === 'code' ? '填写验证码' : '接管设备'}
+          </Button>
+        )}
+      </Flex>
+    </Card>
+  );
 }
 
 const status = (value: string) => ({ pending: '等待人工处理', submitted: '已提交，等待设备确认', applied: '设备已确认处理', failed: '处理失败', expired: '人工请求已超时', cancelled: '人工请求已取消', notified: '二维码可用' }[value] ?? value);
