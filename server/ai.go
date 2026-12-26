@@ -2803,6 +2803,34 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			if err := reserveRun(tx, &run); err != nil {
 				return workflowConflict("设备已有运行中的任务批次")
 			}
+			if secrets := loadGlobalSecretMap(tx); len(secrets) > 0 {
+				var dispatchItems []map[string]any
+				for _, it := range items {
+					cp := map[string]any{}
+					for k, v := range it {
+						cp[k] = v
+					}
+					cfgMap := map[string]any{}
+					if existingCfg, ok := it["configuration"].(map[string]any); ok {
+						for k, v := range existingCfg {
+							cfgMap[k] = v
+						}
+					}
+					varsMap := map[string]string{}
+					for k, v := range secrets {
+						varsMap[k] = v
+					}
+					if existingVars, ok := cfgMap["vars"].(map[string]string); ok {
+						for k, v := range existingVars {
+							varsMap[k] = v
+						}
+					}
+					cfgMap["vars"] = varsMap
+					cp["configuration"] = cfgMap
+					dispatchItems = append(dispatchItems, cp)
+				}
+				payload["items"] = dispatchItems
+			}
 			return tx.Create(&Command{
 				ID:       randomID(),
 				DeviceID: deviceID,

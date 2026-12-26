@@ -691,10 +691,10 @@ class Repository(private val context: Context) {
                         append("'; sleep 0.15; input keyevent 66")
                     }
                 }
-                runCatching { maa.remoteAction(JSONObject().put("kind", "shell").put("command", cmd).toString()) }
+                runCatching { maa.remoteAction(JSONObject().put("action", "shell").put("command", cmd).toString()) }
             } else if (act == "ScreenOff") {
                 record(runId, "running", current, progress, "$label：息屏锁屏")
-                runCatching { maa.remoteAction(JSONObject().put("kind", "shell").put("command", "input keyevent 223").toString()) }
+                runCatching { maa.remoteAction(JSONObject().put("action", "shell").put("command", "input keyevent 223").toString()) }
             }
         } else if (type == "plugin") {
             val pid = hook.optString("pluginId")

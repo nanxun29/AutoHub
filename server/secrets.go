@@ -208,6 +208,43 @@ func injectSecretsIntoItems(db *gorm.DB, items []Item) []Item {
 	return out
 }
 
+func injectSecretsIntoRawItems(db *gorm.DB, items []gin.H) []gin.H {
+	secrets := loadGlobalSecretMap(db)
+	if len(secrets) == 0 || len(items) == 0 {
+		return items
+	}
+	out := make([]gin.H, len(items))
+	for i, it := range items {
+		cp := gin.H{}
+		for k, v := range it {
+			cp[k] = v
+		}
+		cfgMap := gin.H{}
+		if existingCfg, ok := it["configuration"].(gin.H); ok {
+			for k, v := range existingCfg {
+				cfgMap[k] = v
+			}
+		} else if existingCfg, ok := it["configuration"].(map[string]any); ok {
+			for k, v := range existingCfg {
+				cfgMap[k] = v
+			}
+		}
+		varsMap := map[string]string{}
+		for k, v := range secrets {
+			varsMap[k] = v
+		}
+		if existingVars, ok := cfgMap["vars"].(map[string]string); ok {
+			for k, v := range existingVars {
+				varsMap[k] = v
+			}
+		}
+		cfgMap["vars"] = varsMap
+		cp["configuration"] = cfgMap
+		out[i] = cp
+	}
+	return out
+}
+
 // redactGlobalSecrets replaces all stored secret values (len >= 4) with ***.
 func redactGlobalSecrets(ctx context.Context, db *gorm.DB, text string) string {
 	if db == nil || text == "" {

@@ -292,12 +292,35 @@ class MainActivity : ComponentActivity() {
                 busy = false
             }
         }
-        val cameraQrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-            if (bitmap != null) handlePairingBitmap(bitmap)
+        var pendingQrPhoto by remember { mutableStateOf<java.io.File?>(null) }
+        val cameraQrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val photo = pendingQrPhoto
+            pendingQrPhoto = null
+            if (!ok || photo == null) {
+                photo?.delete()
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        BitmapFactory.decodeFile(photo.absolutePath)
+                    } finally {
+                        photo.delete()
+                    }
+                }
+                handlePairingBitmap(bitmap)
+            }
+        }
+        fun launchCameraQr() {
+            val file = java.io.File(cacheDir, "qr-pair-${System.currentTimeMillis()}.jpg")
+            pendingQrPhoto?.delete()
+            pendingQrPhoto = file
+            val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", file)
+            cameraQrLauncher.launch(uri)
         }
         val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
-                cameraQrLauncher.launch(null)
+                launchCameraQr()
             } else {
                 repository.notice.value = "需要相机权限以拍摄配对二维码"
             }
@@ -634,7 +657,7 @@ class MainActivity : ComponentActivity() {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(enabled = !busy, onClick = {
                                     if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                        cameraQrLauncher.launch(null)
+                                        launchCameraQr()
                                     } else {
                                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                     }

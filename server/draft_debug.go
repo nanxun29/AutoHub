@@ -191,6 +191,7 @@ func (s *server) startDraftDebugRun(c *gin.Context) {
 		if err := reserveRun(tx, &run); err != nil {
 			return workflowConflict("设备已有运行中的任务批次")
 		}
+		payload["items"] = injectSecretsIntoRawItems(tx, items)
 		return tx.Create(&Command{
 			ID:       randomID(),
 			DeviceID: device.ID,

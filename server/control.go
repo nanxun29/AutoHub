@@ -503,15 +503,17 @@ func (s *server) startRun(c *gin.Context) {
 		if run.Status == "waiting" {
 			return nil
 		}
+		dispatchRun := run
+		dispatchRun.Items = encoded(injectSecretsIntoItems(tx, items))
 		kind := "run"
-		payload := encoded(run)
+		payload := encoded(dispatchRun)
 		if request.Debug {
 			kind = "debugRun"
 			payload = encoded(struct {
 				Run
 				Node        string              `json:"node"`
 				Breakpoints map[string][]string `json:"breakpoints"`
-			}{run, request.Node, request.Breakpoints})
+			}{dispatchRun, request.Node, request.Breakpoints})
 		}
 		return tx.Create(&Command{ID: run.ID, DeviceID: device.ID, Kind: kind, Payload: payload}).Error
 	})

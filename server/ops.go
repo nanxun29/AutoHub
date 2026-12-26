@@ -95,11 +95,12 @@ func (s *server) rerunRun(c *gin.Context) {
 		if err := reserveRun(tx, &run); err != nil {
 			return err
 		}
+		dispatchItems := injectSecretsIntoItems(tx, items)
 		return tx.Create(&Command{
 			ID:       randomID(),
 			DeviceID: prev.DeviceID,
 			Kind:     "run",
-			Payload:  encoded(gin.H{"id": run.ID, "items": items}),
+			Payload:  encoded(gin.H{"id": run.ID, "items": dispatchItems}),
 		}).Error
 	})
 	if report(c, err) {
@@ -682,11 +683,21 @@ func (s *server) retryFailedScheduledRuns() {
 			if err := reserveRun(tx, &retryRun); err != nil {
 				return err
 			}
+			dispatchItems := injectSecretsIntoItems(tx, items)
+			retryPayload := gin.H{"id": retryRun.ID, "items": dispatchItems}
+			installedMap := map[string]string{}
+			_ = json.Unmarshal(dev.Installed, &installedMap)
+			if pre := resolveScheduleHook(tx, sched.PreHook, installedMap); pre != nil {
+				retryPayload["preHook"] = pre
+			}
+			if post := resolveScheduleHook(tx, sched.PostHook, installedMap); post != nil {
+				retryPayload["postHook"] = post
+			}
 			return tx.Create(&Command{
 				ID:       randomID(),
 				DeviceID: prev.DeviceID,
 				Kind:     "run",
-				Payload:  encoded(gin.H{"id": retryRun.ID, "items": items}),
+				Payload:  encoded(retryPayload),
 			}).Error
 		})
 		var changed workflowConflict
