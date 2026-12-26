@@ -91,8 +91,11 @@ export default function ProjectBackup() {
       </Space>}>
       {incoming && <Flex vertical gap={14}>
         <Typography.Text>{incoming.file.name} · {displayTime(incoming.info.createdAt)}</Typography.Text>
-        <Alert showIcon type={plan?.applied?'success':'info'} title={plan?.applied?'恢复已提交，请核对计划后手动启用':'保留已有记录，跳过冲突项目。恢复的计划默认停用。'}
-          description="任务和历史需要对应设备已存在或同时恢复设备绑定。未恢复密钥时请重新配置模型和通知渠道。" />
+        <Typography.Text type={plan?.applied ? 'success' : 'secondary'} style={{ fontSize: 12 }}>
+          {plan?.applied
+            ? '恢复已提交，请核对计划后手动启用。'
+            : '保留已有记录，跳过冲突项目，恢复的计划默认停用；未恢复密钥时请重新配置模型和通知渠道。'}
+        </Typography.Text>
         {warning}
         {!plan && <Choices available={groups.filter(k=>incoming.info.groups[k])} selected={restoreGroups} change={setRestoreGroups}
           sensitive={restoreSecrets} toggle={setRestoreSecrets} allowSecrets={incoming.info.secrets} disabled={busy} />}

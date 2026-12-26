@@ -285,12 +285,9 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
         width={600}
       >
         <Flex vertical gap={12}>
-          <Alert
-            type="warning"
-            showIcon
-            title="完整触发链接仅展示这一次，请及时复制保存"
-            description="若遗忘链接，可在列表中点击「重置链接」生成新凭证（旧链接将失效）。"
-          />
+          <Typography.Text type="warning" style={{ fontSize: 12 }}>
+            完整触发链接仅展示这一次，请及时复制保存；遗忘可在列表中点击「重置链接」重新生成。
+          </Typography.Text>
           <div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>触发地址（支持 GET / POST）</Typography.Text>
             <Typography.Paragraph copyable code style={{ marginTop: 4, wordBreak: 'break-all' }}>

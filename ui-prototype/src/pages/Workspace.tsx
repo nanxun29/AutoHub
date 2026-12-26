@@ -30,7 +30,6 @@ import {
   Space,
   Switch,
   Tag,
-  Timeline,
   Tooltip,
   Typography,
   message as antdMessage,
@@ -50,7 +49,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import { history, Link, useLocation } from '@umijs/max';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import defaultSettings from '../../config/defaultSettings';
 import {
   APIError,
@@ -82,7 +81,7 @@ import VersionLibrary from './VersionLibrary';
 import { ColumnHeightOutlined, HistoryOutlined, LogoutOutlined, RobotOutlined } from '@ant-design/icons';
 import AIAssistModal from './AIAssistModal';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
-import { compactRunEvents, filterRunEvents, nextFollowScrollState, summarizeRunLogs } from './runLogs';
+import { filterRunEvents, formatLogClock, formatLogDuration, groupRunEvents, logDateKey, nextFollowScrollState, summarizeRunLogs } from './runLogs';
 import { ACTION_ICONS, BrandLogo, IconActionButton, NAV_ICONS, StatusTag } from './console/icons';
 import {
   ErrorAggregatorBanner,
@@ -721,9 +720,6 @@ function RunPanel({
           <Typography.Text className="hub-long-text" copyable>
             {summary.keyMessage}
           </Typography.Text>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            建议下一步：{summary.nextStep}
-          </Typography.Text>
         </Flex>
       </Card>
 
@@ -951,51 +947,138 @@ function RunPanel({
           onResetFilters={onlyErrors || logQuery ? () => { setOnlyErrors(false); setLogQuery(''); } : undefined}
         />
       ) : (
-        <div role="log">
-          <Timeline
-            items={
-              rawLogs
-                ? visibleEvents.map((event) => ({
-                    content: <span className="hub-long-text">{displayTime(event.createdAt)} · {sanitizeSensitiveText(event.message)}</span>,
-                  }))
-                : compactRunEvents(visibleEvents).map((entry) =>
-                    entry.kind === 'loop'
-                      ? {
-                          content: (
-                            <details>
-                              <summary style={{ cursor: 'pointer' }}>
-                                <Space size={6} wrap>
-                                  <span>
-                                    {displayTime(entry.endAt)} · 循环「{entry.name}」·{' '}
-                                    {entry.summary ? `${entry.summary}（${entry.rounds} 轮）` : `已执行 ${entry.rounds} 轮`}
+        <div role="log" className="run-log-list">
+          {rawLogs ? (
+            visibleEvents.map((event) => (
+              <div key={event.sequence} className="run-log-row">
+                <span className={`run-log-dot ${event.status === 'failed' || event.status === 'unconfirmed' ? 'is-error' : event.status === 'done' ? 'is-ok' : ''}`} />
+                <span className="run-log-main">{sanitizeSensitiveText(event.message)}</span>
+                <span className="run-log-meta">
+                  <span className="run-log-time">{formatLogClock(event.createdAt)}</span>
+                </span>
+              </div>
+            ))
+          ) : (
+            (() => {
+              const grouped = groupRunEvents(visibleEvents);
+              let lastDate = '';
+              let lastStage = '';
+              return grouped.map((entry) => {
+                const ts = entry.kind === 'loop' ? entry.endAt : entry.lastAt;
+                const dateKey = logDateKey(ts);
+                const showDate = dateKey !== '' && lastDate !== '' && dateKey !== lastDate;
+                if (dateKey) lastDate = dateKey;
+
+                const stage = entry.kind === 'step' ? (entry.stage ?? '') : '';
+                const showStage = Boolean(stage && stage !== lastStage);
+                if (entry.kind === 'step') {
+                  lastStage = stage;
+                } else {
+                  lastStage = '';
+                }
+
+                return (
+                  <Fragment key={entry.key}>
+                    {showDate && <div className="run-log-date">{dateKey}</div>}
+                    {showStage && <div className="run-log-stage">{stage}</div>}
+                    {entry.kind === 'step' ? (
+                      entry.events.length > 1 ? (
+                        <details className="run-log-step">
+                          <summary>
+                            <div className="run-log-row">
+                              <span className={`run-log-dot is-${entry.status}`} />
+                              <span className="run-log-main">
+                                <span className="run-log-node">{entry.node}</span>
+                                {entry.action && (
+                                  <span className={`run-log-action${entry.status === 'error' ? ' is-error' : ''}`}>
+                                    {entry.action}
                                   </span>
-                                  <Tag>{entry.events.length} 条</Tag>
-                                  {entry.highlights.length > 0 && <Tag color="orange">关键 {entry.highlights.length}</Tag>}
-                                </Space>
-                              </summary>
-                              <div style={{ paddingLeft: 12, marginTop: 6, fontSize: 12, lineHeight: 1.7 }}>
-                                {entry.events.map((ev) => (
-                                  <div key={ev.sequence} className="hub-long-text">
-                                    {displayTime(ev.createdAt)} · {sanitizeSensitiveText(ev.message)}
-                                  </div>
-                                ))}
-                              </div>
-                            </details>
-                          ),
-                        }
-                      : {
-                          content: (
-                            <Space size={6} wrap>
-                              <span className="hub-long-text">
-                                {displayTime(entry.event.createdAt)} · {sanitizeSensitiveText(entry.event.message)}
+                                )}
                               </span>
-                              {entry.count > 1 && <Tag>×{entry.count}</Tag>}
-                            </Space>
-                          ),
-                        },
-                  )
-            }
-          />
+                              <span className="run-log-meta">
+                                {entry.durationMs != null && (
+                                  <span className="run-log-dur">{formatLogDuration(entry.durationMs)}</span>
+                                )}
+                                <span className="run-log-time">{formatLogClock(entry.lastAt)}</span>
+                              </span>
+                            </div>
+                          </summary>
+                          <div className="run-log-sub">
+                            {entry.events.map((ev) => (
+                              <div key={ev.sequence} className="run-log-sub-row">
+                                <span className="run-log-time">{formatLogClock(ev.createdAt)}</span>
+                                <span className="run-log-sub-msg">{sanitizeSensitiveText(ev.message)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      ) : (
+                        <div className="run-log-step">
+                          <div className="run-log-row">
+                            <span className={`run-log-dot is-${entry.status}`} />
+                            <span className="run-log-main">
+                              <span className="run-log-node">{entry.node}</span>
+                              {entry.action && (
+                                <span className={`run-log-action${entry.status === 'error' ? ' is-error' : ''}`}>
+                                  {entry.action}
+                                </span>
+                              )}
+                            </span>
+                            <span className="run-log-meta">
+                              {entry.durationMs != null && (
+                                <span className="run-log-dur">{formatLogDuration(entry.durationMs)}</span>
+                              )}
+                              <span className="run-log-time">{formatLogClock(entry.lastAt)}</span>
+                            </span>
+                          </div>
+                        </div>
+                      )
+                    ) : entry.kind === 'loop' ? (
+                      <details className="run-log-step">
+                        <summary>
+                          <div className="run-log-row">
+                            <span className={`run-log-dot ${entry.highlights.length > 0 ? 'is-error' : 'is-ok'}`} />
+                            <span className="run-log-main">
+                              <span className="run-log-node">循环「{entry.name}」</span>
+                              <span className="run-log-action">
+                                {entry.summary ? `${entry.summary}（${entry.rounds} 轮）` : `已执行 ${entry.rounds} 轮`}
+                              </span>
+                            </span>
+                            <span className="run-log-meta">
+                              <span className="run-log-dur">{entry.events.length} 条</span>
+                              {entry.highlights.length > 0 && <Tag color="orange" style={{ margin: 0 }}>异常 {entry.highlights.length}</Tag>}
+                              <span className="run-log-time">{formatLogClock(entry.endAt)}</span>
+                            </span>
+                          </div>
+                        </summary>
+                        <div className="run-log-sub">
+                          {entry.events.map((ev) => (
+                            <div key={ev.sequence} className="run-log-sub-row">
+                              <span className="run-log-time">{formatLogClock(ev.createdAt)}</span>
+                              <span className="run-log-sub-msg">{sanitizeSensitiveText(ev.message)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    ) : (
+                      <div className="run-log-step">
+                        <div className="run-log-row">
+                          <span className={`run-log-dot ${entry.status === 'error' ? 'is-error' : entry.status === 'ok' ? 'is-ok' : ''}`} />
+                          <span className="run-log-main">
+                            <span>{entry.message}</span>
+                            {entry.count > 1 && <span className="run-log-dur" style={{ marginLeft: 6 }}>×{entry.count}</span>}
+                          </span>
+                          <span className="run-log-meta">
+                            <span className="run-log-time">{formatLogClock(entry.lastAt)}</span>
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </Fragment>
+                );
+              });
+            })()
+          )}
           <div ref={logBottomRef} />
         </div>
       )}

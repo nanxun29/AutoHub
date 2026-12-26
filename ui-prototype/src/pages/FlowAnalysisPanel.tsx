@@ -27,7 +27,9 @@ export default function FlowAnalysisPanel({nodes,entries,close,locate,subflows,r
  const variables=nodes.filter(n=>n.variable||n.saveAs||n.subflow?.inputs);
  return <Modal open title="检查与模拟当前画布" width={720} footer={null} onCancel={close}>
   <Flex vertical gap={12}>
-   <Alert type="info" title="仅推演连线路径。默认识别成功、选择第一个分支，按子流程入口展开调用，未处理的异常沿调用链返回。不会执行动作或验证真实业务结果。" />
+   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+     仅推演连线路径（默认识别成功、取首个分支、按子流程展开），不实际执行动作。
+   </Typography.Text>
    <Collapse items={[
     {key:'issues',label:'静态检查 · '+findings.length+' 项',children:findings.length?<Flex vertical gap={6}>
       <Space wrap>{Object.entries({all:'全部',error:'错误',warning:'警告',info:'建议'}).map(([level,name])=>

@@ -86,7 +86,9 @@ export default function BackupSettings() {
       cancelButtonProps={{disabled:busy}} keyboard={!busy} confirmLoading={busy}
       okText={'恢复 ' + rows.length + ' 项'} okButtonProps={{disabled:!rows.length,danger:true}} onOk={restore}>
       <Flex vertical gap="middle">
-        <Alert type="warning" showIcon title="相同 ID 的配置将被覆盖，启用的定时计划会重新参与调度。" />
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          相同 ID 的配置将被覆盖，启用的定时计划会重新参与调度。
+        </Typography.Text>
         <Checkbox.Group value={selected} onChange={keys => select(keys as Group[])}
           options={groups.map(key => ({value:key,label:labels[key],disabled:!preview?.incoming[key].length}))} />
         {sensitive && <Checkbox checked={restoreSecrets} onChange={e=>setRestoreSecrets(e.target.checked)}>使用备份中的密钥覆盖现有密钥</Checkbox>}

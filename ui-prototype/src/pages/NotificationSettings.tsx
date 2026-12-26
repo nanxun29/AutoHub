@@ -196,17 +196,16 @@ export default function NotificationSettings() {
           extra={editing && editing !== 'new' && editing.origin ? `当前来源：${editing.origin}；留空保留完整地址。` : '使用公网 HTTPS，或部署端显式放行的局域网地址。'}>
           <Input autoComplete="off" placeholder="https://example.com/notify" />
         </Form.Item>}
-        {transport === 'clawbot' && <Alert
-          type="info"
-          showIcon
-          title="保存后使用个人微信扫码绑定"
-          description="扫码授权成功后，请在微信中向该机器人发送任意一条消息以激活推送；收到人工处理通知时可直接回复验证码或「继续」。"
-        />}
+        {transport === 'clawbot' && (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            保存后使用个人微信扫码绑定，向机器人发任意消息激活推送；人工处理通知支持直接回复验证码或「继续」。
+          </Typography.Text>
+        )}
       </Form>
     </Drawer>
     <Modal title="请保存接收端凭证" open={!!credential} onOk={() => setCredential(undefined)} onCancel={() => setCredential(undefined)} cancelButtonProps={{ style: { display: 'none' } }}>
       <Flex vertical gap="small">
-        <Alert type="warning" title="凭证只在创建或轮换时显示。" />
+        <Typography.Text type="warning" style={{ fontSize: 12 }}>凭证只在创建或轮换时显示，请及时保存。</Typography.Text>
         {endpoint && <><span>连接地址</span><Typography.Text copyable code>{endpoint}</Typography.Text><span>请求头使用 Authorization: Bearer &lt;令牌&gt;</span></>}
         <Typography.Text copyable code style={{ overflowWrap: 'anywhere' }}>{credential?.secret}</Typography.Text>
       </Flex>

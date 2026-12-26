@@ -60,12 +60,12 @@ export function PairingGuidePanel({
         </Flex>
       )}
       {pair?.deviceId && (
-        <Alert
-          type="info"
-          showIcon
-          title={`正在重新配对到现有设备「${pair.deviceName || pair.deviceId}」`}
-          description="配对成功后将保留该设备的任务、定时计划与历史记录，旧凭据自动失效。"
-        />
+        <Space size={6} wrap>
+          <Tag color="processing">重新配对：{pair.deviceName || pair.deviceId}</Tag>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            保留原任务与历史，旧凭据自动失效
+          </Typography.Text>
+        </Space>
       )}
       <Steps
         orientation="vertical"
@@ -164,12 +164,9 @@ export function RunPreviewModal({
       destroyOnHidden
     >
       <Flex vertical gap={12}>
-        <Alert
-          type="info"
-          showIcon
-          title={`目标设备：${device?.name || '未选择'} · 共 ${tasks.length} 项任务，合计执行 ${totalExecutions} 次`}
-          description="敏感变量默认以掩码隐藏，点击眼睛图标可按需核对；提交后将等待设备确认。"
-        />
+        <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+          目标设备：{device?.name || '未选择'} · {tasks.length} 项任务 · 共 {totalExecutions} 次
+        </Typography.Text>
         {tasks.map((task, idx) => {
           const installedVersion = device?.installed[task.pluginId] || '未安装（需先分发）';
           const rows = task.configuration.rows?.length ? task.configuration.rows : [{}];
@@ -301,12 +298,9 @@ export function BatchStopModal({
       destroyOnHidden
     >
       <Flex vertical gap={12}>
-        <Alert
-          type="warning"
-          showIcon
-          title="仅发送普通停止请求，不会自动强停"
-          description="已处于「停止请求中」或「状态未知 · 待核实」的任务将被跳过，如需强停请在单条详情中单独核实。"
-        />
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          仅发送普通停止请求（不自动强停），已处于停止中或待核实的任务将自动跳过。
+        </Typography.Text>
         {!results ? (
           <>
             <Typography.Text strong>将发送停止请求的范围（{stoppable.length} 项）：</Typography.Text>

@@ -153,13 +153,10 @@ export default function OverviewDashboard({
           <Card key="alerts" title="异常与优先处理" extra={<Link to="/diagnostics">打开诊断中心</Link>}>
             <Flex vertical gap={10}>
               {!data.devices.length && (
-                <Alert
-                  type="info"
-                  showIcon
-                  title="尚未配对设备"
-                  description="点击「配对设备」生成配对码，在手机端 AutoHub 中输入即可建立连接。"
-                  action={<Button type="primary" size="small" onClick={onOpenPair}>配对设备</Button>}
-                />
+                <Flex align="center" justify="space-between" gap={8} wrap>
+                  <Typography.Text type="secondary">尚未配对设备，配对后即可下发任务。</Typography.Text>
+                  <Button type="primary" size="small" onClick={onOpenPair}>配对设备</Button>
+                </Flex>
               )}
               {unconfirmedRuns.map((run) => {
                 const devName = data.devices.find((d) => d.id === run.deviceId)?.name ?? run.deviceId.slice(0, 8);

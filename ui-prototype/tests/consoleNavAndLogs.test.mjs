@@ -17,6 +17,8 @@ import {
 import {
   compactRunEvents,
   filterRunEvents,
+  formatLogDuration,
+  groupRunEvents,
   nextFollowScrollState,
   summarizeRunLogs,
 } from '../src/pages/runLogs.ts';
@@ -116,3 +118,40 @@ test('Z07-Z12 responsive shell helpers handle narrow editor steps, AI drawer, ke
   assert.equal(classifyViewportBand(1024), 'tablet');
   assert.equal(classifyViewportBand(1440), 'desktop');
 });
+
+test('groupRunEvents merges node micro-events, attaches __sf_ timings, and splits subflow stage prefixes', () => {
+  const events = [
+    { runId: 'r1', sequence: 1, status: 'running', progress: 10, currentItem: 1, message: '节点「阶段3：分享到朋友圈并取消 / 等详情页加载」· 等待完成', createdAt: '2026-12-26T04:37:58Z' },
+    { runId: 'r1', sequence: 2, status: 'running', progress: 15, currentItem: 1, message: '节点耗时 · __sf_69dbed03818e_WaitDetail · 202 ms · 成功', createdAt: '2026-12-26T04:37:58Z' },
+    { runId: 'r1', sequence: 3, status: 'running', progress: 20, currentItem: 1, message: '节点「阶段3：分享到朋友圈并取消 / 等详情页加载」· 等待识别「阶段3：分享到朋友圈并取消 / 详情页点右下角分享图标」', createdAt: '2026-12-26T04:38:01Z' },
+    { runId: 'r1', sequence: 4, status: 'running', progress: 30, currentItem: 1, message: '节点「阶段3：分享到朋友圈并取消 / 详情页点右下角分享图标」· 正在点击', createdAt: '2026-12-26T04:38:07Z' },
+    { runId: 'r1', sequence: 5, status: 'running', progress: 35, currentItem: 1, message: '节点耗时 · __sf_69dbed03818e_ClickDetailShare · 4080 ms · 成功', createdAt: '2026-12-26T04:38:07Z' },
+    { runId: 'r1', sequence: 6, status: 'running', progress: 40, currentItem: 1, message: '节点「阶段3：分享到朋友圈并取消 / 详情页点右下角分享图标」· 点击成功', createdAt: '2026-12-26T04:38:07Z' },
+    { runId: 'r1', sequence: 7, status: 'running', progress: 45, currentItem: 1, message: '节点「阶段3：分享到朋友圈并取消 / 详情页点右下角分享图标」· 等待识别「阶段3：分享到朋友圈并取消 / 分享面板点「朋友圈」（OCR）」', createdAt: '2026-12-26T04:38:07Z' },
+  ];
+
+  const grouped = groupRunEvents(events);
+  assert.equal(grouped.length, 3);
+  assert.equal(grouped[0].kind, 'step');
+  assert.equal(grouped[0].stage, '阶段3：分享到朋友圈并取消');
+  assert.equal(grouped[0].node, '等详情页加载');
+  assert.equal(grouped[0].durationMs, 202);
+  assert.equal(grouped[0].status, 'ok');
+
+  assert.equal(grouped[1].kind, 'step');
+  assert.equal(grouped[1].stage, '阶段3：分享到朋友圈并取消');
+  assert.equal(grouped[1].node, '详情页点右下角分享图标');
+  assert.equal(grouped[1].action, '点击成功');
+  assert.equal(grouped[1].durationMs, 4080);
+  assert.equal(grouped[1].events.length, 4);
+
+  assert.equal(grouped[2].kind, 'step');
+  assert.equal(grouped[2].node, '分享面板点「朋友圈」（OCR）');
+  assert.equal(grouped[2].action, '等待识别');
+  assert.equal(grouped[2].status, 'running');
+
+  assert.equal(formatLogDuration(202), '202ms');
+  assert.equal(formatLogDuration(4080), '4.1s');
+  assert.equal(formatLogDuration(65000), '1m 5s');
+});
+

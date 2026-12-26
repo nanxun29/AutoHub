@@ -699,8 +699,11 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       <Field label="Default · 默认分支"><Select aria-label="默认分支" allowClear placeholder="选择出口" options={destinations} value={step.policy?.onMiss}
         onChange={onMiss=>update({policy:{...step.policy!,onMiss}})}/></Field>
     </>}
-    {listener(step) && <Alert type="info" title="全局监听 · 无需接入"
-      description="每轮正常识别前检查，未命中立即继续。命中后执行动作和分支，分支结束后返回。持续命中会阻塞主流程，可设置冷却或次数上限。" />}
+    {listener(step) && (
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        全局监听（无需连线接入）：每轮识别前自动检查，命中后执行分支并返回，可配置冷却与次数上限。
+      </Typography.Text>
+    )}
     {step.policy?.mode === 'condition' && <Typography.Text type="secondary">命中时执行动作，未命中时走指定分支。</Typography.Text>}
     {step.policy && <details open={!cases}><summary><RightOutlined />识别策略</summary>
       {step.policy.mode === 'step' && <Button size="small" onClick={() => update({policy:undefined})}>恢复默认识别</Button>}
@@ -794,9 +797,11 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       <LauncherPicker mode={step.action === 'InstallApp' && !step.install ? 'apk' : appTestHints[step.action] ? 'test' : 'launcher'} devices={devices} preferred={appDevice} value={step.package}
         choose={(pkg, device) => { rememberDevice(device); update({ package: pkg }); }} />
     </Field>}
-    {appTestHints[step.action] && <Alert showIcon style={{ marginBottom: 12 }}
-      type={step.action === 'UninstallApp' || step.action === 'ClearAppData' ? 'warning' : 'info'}
-      title={step.install ? "在设备端「设置 → 测试应用」重新授权并勾选同签名安装。已安装时保留数据覆盖安装。" : appTestHints[step.action]} description="仅限在设备端授权的第三方测试应用。每台执行设备都需要单独授权。" />}
+    {appTestHints[step.action] && (
+      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+        {step.install ? '在设备端「设置 → 测试应用」授权并勾选同签名安装，仅限已授权第三方测试应用。' : `${appTestHints[step.action]}（仅限设备端已授权的测试应用）`}
+      </Typography.Text>
+    )}
     {(step.action === 'Click' || step.action === 'LongPress') && <Field label="动作坐标（留空则使用识别位置）">
       {anchors.some(a => a.value !== step.id) && <Select
         aria-label="引用上游识别框中心" placeholder="引用上游识别框中心" style={{ width: '100%' }}
@@ -3009,7 +3014,9 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     </div>
     <Modal title="导入节点片段" open={snippet!==undefined} onCancel={()=>{setSnippet(undefined);setParsedSnippet(undefined)}} footer={null}>
       <Flex vertical gap={10}>
-        <Alert type="warning" showIcon title="只导入可信文件。请先核对脚本、网络请求和全局监听，导入后会自动保存。"/>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          请仅导入可信文件并核对脚本、网络请求与全局监听，导入后将自动保存。
+        </Typography.Text>
         <input type="file" accept=".json" disabled={locked} onChange={e=>{
           const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(!file)return;
           setParsedSnippet(undefined);setSnippet('');
