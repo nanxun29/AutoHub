@@ -161,7 +161,10 @@ def install_extra_packages(site_packages: Path) -> None:
 
 def main() -> None:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    out_tar = ASSETS_DIR / "python-runtime.tar.gz"
+    stale_gz = ASSETS_DIR / "python-runtime.tar.gz"
+    if stale_gz.exists():
+        stale_gz.unlink()
+    out_tar = ASSETS_DIR / "python-runtime.pypack"
     out_ver = ASSETS_DIR / "python-runtime.version"
     if out_tar.is_file() and out_ver.is_file() and out_ver.read_text(encoding="utf-8").strip() == RUNTIME_VERSION:
         print(f"Python runtime already up to date ({RUNTIME_VERSION})")

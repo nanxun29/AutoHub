@@ -6,7 +6,8 @@ import java.io.File
 import java.util.zip.GZIPInputStream
 
 internal object PythonRuntime {
-    private const val ASSET_TAR = "python-runtime.tar.gz"
+    private const val ASSET_PACK = "python-runtime.pypack"
+    private const val ASSET_TAR_FALLBACK = "python-runtime.tar"
     private const val ASSET_VER = "python-runtime.version"
 
     fun bundledVersion(context: Context): String = runCatching {
@@ -28,13 +29,21 @@ internal object PythonRuntime {
         val staging = File(context.filesDir, "python-runtime-staging-${System.currentTimeMillis()}")
         staging.mkdirs()
         try {
-            context.assets.open(ASSET_TAR).use { raw ->
-                GZIPInputStream(BufferedInputStream(raw, 65536)).use { gz ->
-                    extractTar(gz, staging)
+            val packStream = runCatching { context.assets.open(ASSET_PACK) }.getOrNull()
+            if (packStream != null) {
+                packStream.use { raw ->
+                    GZIPInputStream(BufferedInputStream(raw, 65536)).use { gz ->
+                        extractTar(gz, staging)
+                    }
+                }
+            } else {
+                context.assets.open(ASSET_TAR_FALLBACK).use { raw ->
+                    extractTar(BufferedInputStream(raw, 65536), staging)
                 }
             }
-            findPythonBinary(staging)?.setExecutable(true, false)
-            File(staging, "bin").listFiles()?.forEach { it.setExecutable(true, false) }
+            val extractedBin = findPythonBinary(staging)
+            extractedBin?.setExecutable(true, false)
+            extractedBin?.parentFile?.listFiles()?.forEach { it.setExecutable(true, false) }
             File(staging, ".version").writeText(version)
             root.deleteRecursively()
             check(staging.renameTo(root)) { "无法启用 Python 运行时目录" }

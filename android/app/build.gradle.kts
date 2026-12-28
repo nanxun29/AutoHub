@@ -31,7 +31,7 @@ android {
         buildConfigField("String", "PLUGIN_PUBLIC_KEY", "\"$publicKey\"")
     }
     buildFeatures { compose = true; aidl = true; buildConfig = true }
-    androidResources { noCompress += "ocrpack" }
+    androidResources { noCompress += listOf("ocrpack", "pypack") }
     packaging {
         jniLibs {
             useLegacyPackaging = true
