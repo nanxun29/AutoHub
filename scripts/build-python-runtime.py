@@ -29,7 +29,7 @@ CORE_REPO = "Aliothmoon/MaaAgentCoreAndroid"
 CORE_TAG = "3.13.15-maafw5.16.1"
 CORE_ASSET = "agent-core-3.13.15-arm64-v8a.tar.gz"
 CORE_URL = f"https://github.com/{CORE_REPO}/releases/download/{CORE_TAG}/{CORE_ASSET}"
-RUNTIME_VERSION = f"{CORE_TAG}-autohub2"
+RUNTIME_VERSION = f"{CORE_TAG}-autohub3"
 
 EXTRA_PACKAGES = [
     "pillow==11.0.0",
@@ -37,6 +37,8 @@ EXTRA_PACKAGES = [
     "pyyaml",
     "requests",
     "typing_extensions",
+    "json-with-comments",
+    "notify-py",
 ]
 
 MULTIPROCESSING_SHIM = '''"""Android single-process _multiprocessing shim (for loguru enqueue etc.)."""
@@ -131,8 +133,8 @@ def install_extra_packages(site_packages: Path) -> None:
     cmd = [
         sys.executable, "-m", "pip", "install",
         "--target", str(site_packages),
+        "--platform", "android_24_arm64_v8a",
         "--platform", "android_21_arm64_v8a",
-        "--platform", "linux_aarch64",
         "--python-version", "3.13",
         "--implementation", "cp",
         "--only-binary=:all:",
@@ -142,22 +144,10 @@ def install_extra_packages(site_packages: Path) -> None:
         *EXTRA_PACKAGES,
     ]
     print("Installing extra Android packages:", " ".join(EXTRA_PACKAGES))
-    res = subprocess.run(cmd, check=False)
-    if res.returncode != 0:
-        # Fallback: install pure-python packages individually so one unavailable wheel doesn't break the build.
-        for pkg in EXTRA_PACKAGES:
-            subprocess.run([
-                sys.executable, "-m", "pip", "install",
-                "--target", str(site_packages),
-                "--platform", "android_21_arm64_v8a",
-                "--python-version", "3.13",
-                "--only-binary=:all:",
-                "--no-deps",
-                "--no-compile",
-                "--extra-index-url", "https://chaquo.com/pypi-13.1/",
-                "--extra-index-url", "https://chaquo.com/pypi-upstream/",
-                pkg,
-            ], check=False)
+    subprocess.run(cmd, check=True)
+    for required_mod in ("PIL", "loguru", "yaml", "requests"):
+        if not (site_packages / required_mod).exists():
+            raise RuntimeError(f"Required Python package '{required_mod}' missing from {site_packages}")
 
 
 def main() -> None:

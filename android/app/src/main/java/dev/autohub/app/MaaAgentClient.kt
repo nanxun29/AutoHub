@@ -115,7 +115,13 @@ internal class MaaAgentSession private constructor(
                                         if (recentLogs.size >= 15) recentLogs.removeAt(0)
                                         recentLogs.add(trimmed.take(240))
                                     }
-                                    if (trimmed.contains("ERROR", true) || trimmed.contains("Traceback", true) || trimmed.contains("AgentServer", true)) {
+                                    if (trimmed.contains("ERROR", true) ||
+                                        trimmed.contains("Traceback", true) ||
+                                        trimmed.contains("ImportError", true) ||
+                                        trimmed.contains("ModuleNotFoundError", true) ||
+                                        trimmed.contains("导入模块失败") ||
+                                        trimmed.contains("AgentServer", true)
+                                    ) {
                                         report("Agent · ${trimmed.take(200)}")
                                     }
                                 }
@@ -124,11 +130,37 @@ internal class MaaAgentSession private constructor(
                     }
                 }.apply { isDaemon = true; start() }
 
-                val connected = agentNative.MaaAgentClientConnect(client).toInt() != 0
+                val connectResult = AtomicReference<Boolean?>(null)
+                val connectThread = Thread {
+                    val ok = runCatching { agentNative.MaaAgentClientConnect(client).toInt() != 0 }.getOrDefault(false)
+                    connectResult.set(ok)
+                }.apply { isDaemon = true; start() }
+
+                val deadline = System.currentTimeMillis() + 20_000L
+                var earlyExitCode: Int? = null
+                while (connectResult.get() == null) {
+                    if (!proc.isAlive) {
+                        earlyExitCode = runCatching { proc.exitValue() }.getOrDefault(-1)
+                        Thread.sleep(250)
+                        runCatching { agentNative.MaaAgentClientDisconnect(client) }
+                        break
+                    }
+                    if (System.currentTimeMillis() >= deadline) {
+                        runCatching { agentNative.MaaAgentClientDisconnect(client) }
+                        break
+                    }
+                    Thread.sleep(100)
+                }
+                connectThread.join(1000)
+
+                val connected = connectResult.get() == true && earlyExitCode == null
                 if (!connected) {
-                    val tail = synchronized(recentLogs) { recentLogs.takeLast(5).joinToString(" | ") }
+                    val tail = synchronized(recentLogs) { recentLogs.takeLast(6).joinToString(" | ") }
                     val detail = if (tail.isNotBlank()) "：$tail" else "（请检查脚本依赖或错误日志）"
-                    error("无法连接到 Python Agent 进程$detail")
+                    if (earlyExitCode != null) {
+                        error("Python Agent 进程启动后异常退出（exit=$earlyExitCode）$detail")
+                    }
+                    error("连接 Python Agent 超时（20s）$detail")
                 }
                 report("Python Agent 已连接")
                 val session = MaaAgentSession(agentNative, client, proc)
