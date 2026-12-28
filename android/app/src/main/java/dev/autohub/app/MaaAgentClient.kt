@@ -73,7 +73,7 @@ internal class MaaAgentSession private constructor(
                 runCatching { agentNative.MaaAgentClientCreateTcp(0.toShort()) }.getOrNull()
                     ?: agentNative.MaaAgentClientCreateV2(null),
             ) { "无法创建 MaaAgentClient" }
-            runCatching { agentNative.MaaAgentClientSetTimeout(client, 15_000L) }
+            runCatching { agentNative.MaaAgentClientSetTimeout(client, 5_000L) }
             var process: Process? = null
             try {
                 val idBuf = checkNotNull(maa.MaaStringBufferCreate()) { "无法创建标识符缓冲区" }
@@ -116,12 +116,13 @@ internal class MaaAgentSession private constructor(
                 val proc = pb.start()
                 process = proc
 
+                val ansiRegex = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
                 val recentLogs = java.util.Collections.synchronizedList(ArrayList<String>())
                 Thread {
                     runCatching {
                         proc.inputStream.bufferedReader().useLines { lines ->
-                            lines.forEach { line ->
-                                val trimmed = line.trim()
+                            lines.forEach { rawLine ->
+                                val trimmed = rawLine.replace(ansiRegex, "").trim()
                                 if (trimmed.isNotEmpty()) {
                                     synchronized(recentLogs) {
                                         if (recentLogs.size >= 15) recentLogs.removeAt(0)
@@ -142,13 +143,21 @@ internal class MaaAgentSession private constructor(
                     }
                 }.apply { isDaemon = true; start() }
 
+                val deadline = System.currentTimeMillis() + 25_000L
                 val connectResult = AtomicReference<Boolean?>(null)
                 val connectThread = Thread {
-                    val ok = runCatching { agentNative.MaaAgentClientConnect(client).toInt() != 0 }.getOrDefault(false)
-                    connectResult.set(ok)
+                    while (System.currentTimeMillis() < deadline && proc.isAlive) {
+                        val ok = runCatching { agentNative.MaaAgentClientConnect(client).toInt() != 0 }.getOrDefault(false)
+                        if (ok) {
+                            connectResult.set(true)
+                            return@Thread
+                        }
+                        if (!proc.isAlive || System.currentTimeMillis() >= deadline) break
+                        runCatching { Thread.sleep(300) }
+                    }
+                    connectResult.compareAndSet(null, false)
                 }.apply { isDaemon = true; start() }
 
-                val deadline = System.currentTimeMillis() + 20_000L
                 var earlyExitCode: Int? = null
                 while (connectResult.get() == null) {
                     if (!proc.isAlive) {
@@ -172,8 +181,9 @@ internal class MaaAgentSession private constructor(
                     if (earlyExitCode != null) {
                         error("Python Agent 进程启动后异常退出（exit=$earlyExitCode）$detail")
                     }
-                    error("连接 Python Agent 超时（20s）$detail")
+                    error("连接 Python Agent 超时（25s）$detail")
                 }
+                runCatching { agentNative.MaaAgentClientSetTimeout(client, 60_000L) }
                 report("Python Agent 已连接")
                 val session = MaaAgentSession(agentNative, client, proc)
                 activeSession.set(session)

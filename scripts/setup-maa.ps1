@@ -1,12 +1,12 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $root '.cache'
-$archivePath = Join-Path $cache 'maa-android-v5.15.0.zip'
-$expected = '2B880F372833CAD314A54B1316252162C3F66C4F20A4FCAB40EB04CDB6C7A31E'
+$archivePath = Join-Path $cache 'maa-android-v5.16.1.zip'
+$expected = '71E6F1A81E432D64CD62E780977C66D8307E230A0B6FAEBEE252B0195F6A841C'
 New-Item -Path $cache -ItemType Directory -Force | Out-Null
 if (!(Test-Path -LiteralPath $archivePath)) {
     $partial = "$archivePath.part"
-    curl.exe -fsSL --retry 2 'https://github.com/MaaXYZ/MaaFramework/releases/download/v5.15.0/MAA-android-aarch64-v5.15.0.zip' -o $partial
+    curl.exe -fsSL --retry 2 'https://github.com/MaaXYZ/MaaFramework/releases/download/v5.16.1/MAA-android-aarch64-v5.16.1.zip' -o $partial
     if ($LASTEXITCODE -ne 0) { throw 'MaaFramework 下载失败' }
     if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $expected) { throw 'MaaFramework SHA-256 不匹配' }
     Move-Item -LiteralPath $partial -Destination $archivePath
