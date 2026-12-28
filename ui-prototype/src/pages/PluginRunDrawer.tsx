@@ -2,6 +2,7 @@ import { PlayCircleOutlined, SaveOutlined } from '@ant-design/icons';
 import { App, Button, Checkbox, Collapse, Drawer, Empty, Flex, Form, Input, InputNumber, Select, Space, Tag, Typography } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, json, online, type Action, type Device, type Manifest, type Run, type Task } from '../api';
+import { deliver } from './PluginDelivery';
 import { parseTaskRows } from './taskRows';
 
 type PluginVersionItem = {
@@ -207,6 +208,14 @@ export default function PluginRunDrawer({
     }
     setBusy('run');
     try {
+      if (selectedDevice && !selectedDevice.installed?.[selectedVersion.pluginId]) {
+        message.loading({ content: `正在向「${selectedDevice.name}」安装插件…`, key: 'plugin-run-install', duration: 0 });
+        try {
+          await deliver(selectedDevice, selectedVersion.pluginId, selectedVersion.version);
+        } finally {
+          message.destroy('plugin-run-install');
+        }
+      }
       const started = await api<Run>(
         '/runs',
         json('POST', {
@@ -241,6 +250,18 @@ export default function PluginRunDrawer({
     }
     setBusy('save');
     try {
+      if (selectedDevice && !selectedDevice.installed?.[selectedVersion.pluginId]) {
+        if (!deviceOnline) {
+          message.warning('目标设备离线且尚未安装该插件，请先上线后再保存');
+          return;
+        }
+        message.loading({ content: `正在向「${selectedDevice.name}」安装插件…`, key: 'plugin-save-install', duration: 0 });
+        try {
+          await deliver(selectedDevice, selectedVersion.pluginId, selectedVersion.version);
+        } finally {
+          message.destroy('plugin-save-install');
+        }
+      }
       const res = await api<{ createdCount: number; skipped: number }>(
         '/tasks/batch',
         json('POST', {

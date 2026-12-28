@@ -9,7 +9,12 @@ import (
 
 type JSON json.RawMessage
 
-func (j JSON) Value() (driver.Value, error)      { return string(j), nil }
+func (j JSON) Value() (driver.Value, error) {
+	if len(j) == 0 {
+		return nil, nil
+	}
+	return string(j), nil
+}
 func (j JSON) MarshalJSON() ([]byte, error)      { return json.RawMessage(j).MarshalJSON() }
 func (j *JSON) UnmarshalJSON(value []byte) error { return (*json.RawMessage)(j).UnmarshalJSON(value) }
 func (j *JSON) Scan(value any) error {
