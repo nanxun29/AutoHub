@@ -521,9 +521,6 @@ class MaaService : IMaaService.Stub() {
                 if (loopScreen.prepare()) loopScreen.register(resource)
                 if (File(root, APP_TEST_MARKER).isFile) appTests.register(maa, resource)
                 if (File(root, INTERACTIVE_MARKER).isFile) interactive.register(maa, resource)
-                check(maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0) {
-                    "无法注册内置 Android 识别"
-                }
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubSleep", sleepAction, null).toInt() != 0) {
                     "无法注册内置等待动作"
                 }
@@ -580,6 +577,13 @@ class MaaService : IMaaService.Stub() {
                             tasker = tasker,
                             report = diagnostics::stage,
                         )
+                    }
+                    // Register built-in CheckIsAndroid after Python Agent connects so third-party agents
+                    // that define their own CheckIsAndroid (e.g. narutomobile) don't fail AgentClient::connect
+                    // with a duplicate custom recognition name error.
+                    val checkAndroidRegistered = maa.MaaResourceRegisterCustomRecognition(resource, "CheckIsAndroid", checkAndroid, null).toInt() != 0
+                    if (agentSession == null) {
+                        check(checkAndroidRegistered) { "无法注册内置 Android 识别" }
                     }
                     if (File(root, BUDGET_MARKER).isFile) {
                         val seconds = org.json.JSONObject(File(root, "plugin.json").readText()).getInt("budgetSeconds")

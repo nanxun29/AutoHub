@@ -73,8 +73,17 @@ internal class MaaAgentSession private constructor(
                 runCatching { agentNative.MaaAgentClientCreateTcp(0.toShort()) }.getOrNull()
                     ?: agentNative.MaaAgentClientCreateV2(null),
             ) { "无法创建 MaaAgentClient" }
-            runCatching { agentNative.MaaAgentClientSetTimeout(client, 5_000L) }
+            runCatching { agentNative.MaaAgentClientSetTimeout(client, 25_000L) }
             var process: Process? = null
+            val abandoned = java.util.concurrent.atomic.AtomicBoolean(false)
+            val connectFinished = java.util.concurrent.atomic.AtomicBoolean(true)
+            val clientDestroyed = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun destroyClientOnce() {
+                if (clientDestroyed.compareAndSet(false, true)) {
+                    runCatching { agentNative.MaaAgentClientDisconnect(client) }
+                    runCatching { agentNative.MaaAgentClientDestroy(client) }
+                }
+            }
             try {
                 val idBuf = checkNotNull(maa.MaaStringBufferCreate()) { "无法创建标识符缓冲区" }
                 val socketId = try {
@@ -143,45 +152,51 @@ internal class MaaAgentSession private constructor(
                     }
                 }.apply { isDaemon = true; start() }
 
-                val deadline = System.currentTimeMillis() + 25_000L
+                val deadline = System.currentTimeMillis() + 26_000L
                 val connectResult = AtomicReference<Boolean?>(null)
+                connectFinished.set(false)
                 val connectThread = Thread {
-                    while (System.currentTimeMillis() < deadline && proc.isAlive) {
+                    try {
                         val ok = runCatching { agentNative.MaaAgentClientConnect(client).toInt() != 0 }.getOrDefault(false)
-                        if (ok) {
-                            connectResult.set(true)
-                            return@Thread
+                        connectResult.set(ok)
+                    } finally {
+                        connectFinished.set(true)
+                        if (abandoned.get()) {
+                            destroyClientOnce()
                         }
-                        if (!proc.isAlive || System.currentTimeMillis() >= deadline) break
-                        runCatching { Thread.sleep(300) }
                     }
-                    connectResult.compareAndSet(null, false)
                 }.apply { isDaemon = true; start() }
 
                 var earlyExitCode: Int? = null
+                var timedOut = false
                 while (connectResult.get() == null) {
                     if (!proc.isAlive) {
                         earlyExitCode = runCatching { proc.exitValue() }.getOrDefault(-1)
                         Thread.sleep(250)
-                        runCatching { agentNative.MaaAgentClientDisconnect(client) }
                         break
                     }
                     if (System.currentTimeMillis() >= deadline) {
-                        runCatching { agentNative.MaaAgentClientDisconnect(client) }
+                        timedOut = true
                         break
                     }
                     Thread.sleep(100)
                 }
-                connectThread.join(1000)
+                if (connectResult.get() != null) {
+                    connectThread.join(1000)
+                }
 
                 val connected = connectResult.get() == true && earlyExitCode == null
                 if (!connected) {
                     val tail = synchronized(recentLogs) { recentLogs.takeLast(6).joinToString(" | ") }
                     val detail = if (tail.isNotBlank()) "：$tail" else "（请检查脚本依赖或错误日志）"
-                    if (earlyExitCode != null) {
-                        error("Python Agent 进程启动后异常退出（exit=$earlyExitCode）$detail")
+                    val exitCode = earlyExitCode ?: if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull() else null
+                    if (timedOut) {
+                        error("连接 Python Agent 超时（25s）$detail")
                     }
-                    error("连接 Python Agent 超时（25s）$detail")
+                    if (exitCode != null) {
+                        error("Python Agent 进程启动后退出（exit=$exitCode）$detail")
+                    }
+                    error("Python Agent 握手失败$detail")
                 }
                 runCatching { agentNative.MaaAgentClientSetTimeout(client, 60_000L) }
                 report("Python Agent 已连接")
@@ -190,8 +205,10 @@ internal class MaaAgentSession private constructor(
                 return session
             } catch (err: Throwable) {
                 process?.let { killProcessTree(it) }
-                runCatching { agentNative.MaaAgentClientDisconnect(client) }
-                runCatching { agentNative.MaaAgentClientDestroy(client) }
+                abandoned.set(true)
+                if (connectFinished.get()) {
+                    destroyClientOnce()
+                }
                 throw err
             }
         }
