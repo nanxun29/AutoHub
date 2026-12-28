@@ -890,7 +890,7 @@ class Repository(private val context: Context) {
                         progress = maxOf(liveProgress, (completedReps * 100 / totalReps).coerceAtMost(99))
                     }
                 } finally {
-                    if (displayApplied) {
+                    if (displayApplied || DisplayAdapter.hasPendingRecovery(context)) {
                         runCatching { DisplayAdapter.restore(context, maa) }
                     }
                     tempArchive?.delete()

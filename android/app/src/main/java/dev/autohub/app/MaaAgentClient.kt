@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 private interface MaaAgentNative : Library {
     fun MaaAgentClientCreateV2(identifier: Pointer?): Pointer?
+    fun MaaAgentClientCreateTcp(port: Short): Pointer?
     fun MaaAgentClientDestroy(client: Pointer)
     fun MaaAgentClientIdentifier(client: Pointer, buffer: Pointer): Byte
     fun MaaAgentClientBindResource(client: Pointer, resource: Pointer): Byte
@@ -20,6 +21,7 @@ private interface MaaAgentNative : Library {
     fun MaaAgentClientConnect(client: Pointer): Byte
     fun MaaAgentClientDisconnect(client: Pointer): Byte
     fun MaaAgentClientConnected(client: Pointer): Byte
+    fun MaaAgentClientSetTimeout(client: Pointer, milliseconds: Long): Byte
 }
 
 internal class MaaAgentSession private constructor(
@@ -62,7 +64,16 @@ internal class MaaAgentSession private constructor(
             NativeLibrary.addSearchPath("MaaAgentClient", libraryDirectory)
             val agentNative = Native.load("MaaAgentClient", MaaAgentNative::class.java)
 
-            val client = checkNotNull(agentNative.MaaAgentClientCreateV2(null)) { "无法创建 MaaAgentClient" }
+            // Ensure TMPDIR exists in app process too (Android has no /tmp).
+            val tmpDir = File(workDir, ".tmp").apply { mkdirs() }
+            runCatching { android.system.Os.setenv("TMPDIR", tmpDir.absolutePath, true) }
+
+            // Prefer TCP loopback (127.0.0.1:<ephemeral>) on Android to avoid AF_UNIX /tmp path issues.
+            val client = checkNotNull(
+                runCatching { agentNative.MaaAgentClientCreateTcp(0.toShort()) }.getOrNull()
+                    ?: agentNative.MaaAgentClientCreateV2(null),
+            ) { "无法创建 MaaAgentClient" }
+            runCatching { agentNative.MaaAgentClientSetTimeout(client, 15_000L) }
             var process: Process? = null
             try {
                 val idBuf = checkNotNull(maa.MaaStringBufferCreate()) { "无法创建标识符缓冲区" }
@@ -99,6 +110,7 @@ internal class MaaAgentSession private constructor(
                 env["MAAFW_BINARY_PATH"] = libraryDirectory
                 env["PYTHONUNBUFFERED"] = "1"
                 env["HOME"] = workDir.absolutePath
+                env["TMPDIR"] = tmpDir.absolutePath
 
                 report("正在启动 Python Agent（$entryRel）…")
                 val proc = pb.start()
