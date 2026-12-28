@@ -23,12 +23,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CACHE_DIR = ROOT / ".cache" / "python-runtime"
 ASSETS_DIR = ROOT / "android" / "app" / "src" / "main" / "assets"
+JNILIBS_DIR = ROOT / "android" / "app" / "src" / "main" / "jniLibs" / "arm64-v8a"
 
 CORE_REPO = "Aliothmoon/MaaAgentCoreAndroid"
 CORE_TAG = "3.13.15-maafw5.16.1"
 CORE_ASSET = "agent-core-3.13.15-arm64-v8a.tar.gz"
 CORE_URL = f"https://github.com/{CORE_REPO}/releases/download/{CORE_TAG}/{CORE_ASSET}"
-RUNTIME_VERSION = f"{CORE_TAG}-autohub1"
+RUNTIME_VERSION = f"{CORE_TAG}-autohub2"
 
 EXTRA_PACKAGES = [
     "pillow==11.0.0",
@@ -161,12 +162,19 @@ def install_extra_packages(site_packages: Path) -> None:
 
 def main() -> None:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    JNILIBS_DIR.mkdir(parents=True, exist_ok=True)
     stale_gz = ASSETS_DIR / "python-runtime.tar.gz"
     if stale_gz.exists():
         stale_gz.unlink()
     out_tar = ASSETS_DIR / "python-runtime.pypack"
     out_ver = ASSETS_DIR / "python-runtime.version"
-    if out_tar.is_file() and out_ver.is_file() and out_ver.read_text(encoding="utf-8").strip() == RUNTIME_VERSION:
+    out_exec = JNILIBS_DIR / "libpython3_exec.so"
+    if (
+        out_tar.is_file()
+        and out_ver.is_file()
+        and out_exec.is_file()
+        and out_ver.read_text(encoding="utf-8").strip() == RUNTIME_VERSION
+    ):
         print(f"Python runtime already up to date ({RUNTIME_VERSION})")
         return
 
@@ -177,29 +185,56 @@ def main() -> None:
         with tarfile.open(core_tar, "r:gz") as tf:
             tf.extractall(stage, filter="data")
 
+        # Normalize top-level arm64-v8a/bundle wrapper if present.
+        bundle_root = stage
+        for candidate in (stage / "arm64-v8a" / "bundle", stage / "bundle"):
+            if candidate.is_dir() and (candidate / "bin" / "python3").is_file():
+                bundle_root = candidate
+                break
+
+        py_bin = bundle_root / "bin" / "python3"
+        if not py_bin.is_file():
+            raise RuntimeError(f"python3 executable not found under {bundle_root}")
+
+        # Install python3 ELF and core libpython shared libraries into jniLibs/arm64-v8a
+        # so Android 10+ (targetSdk >= 29 SELinux W^X) permits execve from nativeLibraryDir.
+        shutil.copy2(py_bin, out_exec)
+        py_lib_dir = bundle_root / "prefix" / "lib"
+        if py_lib_dir.is_dir():
+            for lib_name in (
+                "libpython3.13.so",
+                "libpython3.so",
+                "libcrypto_python.so",
+                "libssl_python.so",
+                "libsqlite3_python.so",
+            ):
+                src_lib = py_lib_dir / lib_name
+                if src_lib.is_file():
+                    shutil.copy2(src_lib, JNILIBS_DIR / lib_name)
+
         # Locate site-packages inside extracted bundle
-        site_candidates = list(stage.rglob("site-packages"))
-        site_packages = site_candidates[0] if site_candidates else (stage / "site-packages")
+        site_candidates = list(bundle_root.rglob("site-packages"))
+        site_packages = site_candidates[0] if site_candidates else (bundle_root / "site-packages")
         install_extra_packages(site_packages)
 
         # Write Android _multiprocessing shim
         (site_packages / "_multiprocessing.py").write_text(MULTIPROCESSING_SHIM, encoding="utf-8")
 
         # Prune __pycache__ and tests to keep APK compact
-        for junk in list(stage.rglob("__pycache__")):
+        for junk in list(bundle_root.rglob("__pycache__")):
             shutil.rmtree(junk, ignore_errors=True)
         for dist_info in list(site_packages.glob("*.dist-info")):
             shutil.rmtree(dist_info, ignore_errors=True)
 
         part_tar = out_tar.with_suffix(".part")
         with tarfile.open(part_tar, "w:gz", compresslevel=6) as tf:
-            for item in sorted(stage.rglob("*")):
-                rel = item.relative_to(stage)
+            for item in sorted(bundle_root.rglob("*")):
+                rel = item.relative_to(bundle_root)
                 tf.add(item, arcname=str(rel), recursive=False)
         part_tar.replace(out_tar)
         out_ver.write_text(RUNTIME_VERSION, encoding="utf-8")
         size_mb = out_tar.stat().st_size / (1024 * 1024)
-        print(f"Built {out_tar} ({size_mb:.1f} MiB, version {RUNTIME_VERSION})")
+        print(f"Built {out_tar} ({size_mb:.1f} MiB, version {RUNTIME_VERSION}) + {out_exec.name}")
 
 
 if __name__ == "__main__":

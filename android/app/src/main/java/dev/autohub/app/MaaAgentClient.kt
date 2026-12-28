@@ -51,7 +51,8 @@ internal class MaaAgentSession private constructor(
             val entryFile = File(workDir, entryRel)
             check(entryFile.isFile) { "插件缺少 Python Agent 入口：$entryRel" }
 
-            val pyBin = PythonRuntime.findPythonBinary(pythonRoot)
+            val pyBin = File(libraryDirectory, "libpython3_exec.so").takeIf { it.isFile }
+                ?: PythonRuntime.findPythonBinary(pythonRoot)
                 ?: error("内置 Python 运行时未找到 python3 可执行文件")
             val pyHome = PythonRuntime.findPythonHome(pythonRoot)
             val siteDirs = PythonRuntime.findSitePackages(pythonRoot)
@@ -91,7 +92,9 @@ internal class MaaAgentSession private constructor(
 
                 val ldParts = mutableListOf(libraryDirectory)
                 File(pyHome, "lib").takeIf { it.isDirectory }?.let { ldParts.add(it.absolutePath) }
-                siteDirs.map { File(it, "chaquopy/lib") }.filter { it.isDirectory }.forEach { ldParts.add(it.absolutePath) }
+                siteDirs.flatMap { dir ->
+                    listOf("chaquopy/lib", "numpy.libs", "pillow.libs").map { File(dir, it) }
+                }.filter { it.isDirectory }.forEach { ldParts.add(it.absolutePath) }
                 env["LD_LIBRARY_PATH"] = ldParts.joinToString(File.pathSeparator)
                 env["MAAFW_BINARY_PATH"] = libraryDirectory
                 env["PYTHONUNBUFFERED"] = "1"
@@ -101,13 +104,20 @@ internal class MaaAgentSession private constructor(
                 val proc = pb.start()
                 process = proc
 
+                val recentLogs = java.util.Collections.synchronizedList(ArrayList<String>())
                 Thread {
                     runCatching {
                         proc.inputStream.bufferedReader().useLines { lines ->
                             lines.forEach { line ->
                                 val trimmed = line.trim()
-                                if (trimmed.isNotEmpty() && (trimmed.contains("ERROR", true) || trimmed.contains("Traceback", true) || trimmed.contains("AgentServer", true))) {
-                                    report("Agent · ${trimmed.take(200)}")
+                                if (trimmed.isNotEmpty()) {
+                                    synchronized(recentLogs) {
+                                        if (recentLogs.size >= 15) recentLogs.removeAt(0)
+                                        recentLogs.add(trimmed.take(240))
+                                    }
+                                    if (trimmed.contains("ERROR", true) || trimmed.contains("Traceback", true) || trimmed.contains("AgentServer", true)) {
+                                        report("Agent · ${trimmed.take(200)}")
+                                    }
                                 }
                             }
                         }
@@ -115,7 +125,11 @@ internal class MaaAgentSession private constructor(
                 }.apply { isDaemon = true; start() }
 
                 val connected = agentNative.MaaAgentClientConnect(client).toInt() != 0
-                check(connected) { "无法连接到 Python Agent 进程（请检查脚本依赖或错误日志）" }
+                if (!connected) {
+                    val tail = synchronized(recentLogs) { recentLogs.takeLast(5).joinToString(" | ") }
+                    val detail = if (tail.isNotBlank()) "：$tail" else "（请检查脚本依赖或错误日志）"
+                    error("无法连接到 Python Agent 进程$detail")
+                }
                 report("Python Agent 已连接")
                 val session = MaaAgentSession(agentNative, client, proc)
                 activeSession.set(session)

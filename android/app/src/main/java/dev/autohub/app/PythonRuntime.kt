@@ -58,6 +58,7 @@ internal object PythonRuntime {
             File(root, "bin/python3"),
             File(root, "prefix/bin/python3"),
             File(root, "bundle/bin/python3"),
+            File(root, "arm64-v8a/bundle/bin/python3"),
         )
         return candidates.firstOrNull { it.isFile }
     }
@@ -66,6 +67,7 @@ internal object PythonRuntime {
         val candidates = listOf(
             File(root, "prefix"),
             File(root, "bundle/prefix"),
+            File(root, "arm64-v8a/bundle/prefix"),
             root,
         )
         return candidates.firstOrNull { it.isDirectory && File(it, "lib").isDirectory } ?: root
@@ -76,7 +78,9 @@ internal object PythonRuntime {
         listOf(
             File(root, "site-packages"),
             File(root, "bundle/site-packages"),
+            File(root, "arm64-v8a/bundle/site-packages"),
             File(root, "prefix/lib/python3.13/site-packages"),
+            File(root, "arm64-v8a/bundle/prefix/lib/python3.13/site-packages"),
             File(root, "lib/python3.13/site-packages"),
         ).filterTo(out) { it.isDirectory }
         return out
