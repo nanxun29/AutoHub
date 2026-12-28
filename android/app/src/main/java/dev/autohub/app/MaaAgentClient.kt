@@ -67,7 +67,7 @@ internal class MaaAgentSession private constructor(
                 val idBuf = checkNotNull(maa.MaaStringBufferCreate()) { "无法创建标识符缓冲区" }
                 val socketId = try {
                     check(agentNative.MaaAgentClientIdentifier(client, idBuf).toInt() != 0) { "无法获取 Agent Socket ID" }
-                    maa.MaaStringBufferGet(idBuf)
+                    maa.MaaStringBufferGet(idBuf)?.getString(0, "UTF-8").orEmpty()
                 } finally {
                     maa.MaaStringBufferDestroy(idBuf)
                 }
