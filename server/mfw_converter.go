@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -618,8 +620,8 @@ func (p *mfwProject) analyzeTask(task mfwTaskDef, optChoices map[string]string) 
 				customSet["action:"+cname] = true
 			}
 		}
-		// Collect template images
-		for _, tpl := range mfwStringSlice(body["template"]) {
+		// Collect template images (expanding directory-style template paths like "battle/通灵")
+		for _, tpl := range mfwExpandTemplates(mfwStringSlice(body["template"]), p.Images) {
 			images[tpl] = true
 		}
 		// Enqueue next / on_error / interrupt
@@ -640,6 +642,73 @@ func (p *mfwProject) analyzeTask(task mfwTaskDef, optChoices map[string]string) 
 	return reachable, images, customs
 }
 
+// mfwTaskSlug produces a deterministic, collision-free ASCII identifier for any task name (including Chinese names).
+func mfwTaskSlug(name string) string {
+	h := sha256.Sum256([]byte(strings.TrimSpace(name)))
+	hash8 := hex.EncodeToString(h[:4])
+	var b strings.Builder
+	prevSep := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevSep = false
+		} else if !prevSep && b.Len() > 0 {
+			b.WriteByte('-')
+			prevSep = true
+		}
+		if b.Len() >= 20 {
+			break
+		}
+	}
+	stem := strings.Trim(b.String(), "-")
+	if stem == "" || stem[0] < 'a' || stem[0] > 'z' {
+		if stem != "" {
+			stem = "t-" + stem
+		} else {
+			stem = "t"
+		}
+	}
+	return stem + "-" + hash8
+}
+
+// mfwExpandTemplates resolves both exact PNG paths and MaaFramework directory-style template references
+// (e.g. "battle/通灵" or "home/决斗场/") into sorted lists of concrete PNG paths present in avail.
+func mfwExpandTemplates(raw []string, avail map[string][]byte) []string {
+	if len(raw) == 0 || len(avail) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, entry := range raw {
+		clean := strings.TrimSpace(strings.ReplaceAll(entry, "\\", "/"))
+		clean = strings.TrimPrefix(clean, "./")
+		clean = strings.TrimPrefix(clean, "/")
+		if clean == "" {
+			continue
+		}
+		if _, ok := avail[clean]; ok {
+			if !seen[clean] {
+				seen[clean] = true
+				out = append(out, clean)
+			}
+			continue
+		}
+		dirPrefix := strings.TrimRight(clean, "/") + "/"
+		var matches []string
+		for k := range avail {
+			if strings.HasPrefix(k, dirPrefix) && !seen[k] {
+				matches = append(matches, k)
+			}
+		}
+		sort.Strings(matches)
+		for _, m := range matches {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func mfwToIntSlice(raw any) []int {
 	arr, ok := raw.([]any)
 	if !ok {
@@ -657,7 +726,32 @@ func mfwToIntSlice(raw any) []int {
 	return out
 }
 
-func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]string, widescreenROI bool) WorkflowNode {
+// mfwToPoint converts either a 2-tuple [x,y] or a 4-tuple rect [x,y,w,h] into a 2-tuple point [x,y].
+func mfwToPoint(raw any) []int {
+	vals := mfwToIntSlice(raw)
+	if len(vals) == 2 {
+		return vals
+	}
+	if len(vals) == 4 {
+		return []int{vals[0] + vals[2]/2, vals[1] + vals[3]/2}
+	}
+	return nil
+}
+
+// mfwToRGB extracts a 3-element RGB triplet from either [r,g,b] or [[r,g,b], ...].
+func mfwToRGB(raw any) []int {
+	if direct := mfwToIntSlice(raw); len(direct) == 3 {
+		return direct
+	}
+	if outer, ok := raw.([]any); ok && len(outer) > 0 {
+		if inner := mfwToIntSlice(outer[0]); len(inner) == 3 {
+			return inner
+		}
+	}
+	return nil
+}
+
+func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]string, availImages map[string][]byte, widescreenROI bool) WorkflowNode {
 	node := WorkflowNode{
 		ID:          idMap[id],
 		Label:       id,
@@ -675,11 +769,44 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 		}
 	}
 	if node.Recognition == "TemplateMatch" || node.Recognition == "FeatureMatch" {
-		tpls := mfwStringSlice(body["template"])
+		rawTpls := mfwStringSlice(body["template"])
+		tpls := mfwExpandTemplates(rawTpls, availImages)
 		if len(tpls) == 1 {
 			node.Template = tpls[0]
 		} else if len(tpls) > 1 {
 			node.Templates = tpls
+		} else {
+			node.Recognition = "DirectHit"
+			if len(rawTpls) > 0 {
+				node.Note = "原模板缺失，已降级为 DirectHit：" + strings.Join(rawTpls, ", ")
+			}
+		}
+	}
+	if node.Recognition == "ColorMatch" {
+		lower := mfwToRGB(body["lower"])
+		upper := mfwToRGB(body["upper"])
+		validRGB := len(lower) == 3 && len(upper) == 3
+		if validRGB {
+			for i := 0; i < 3; i++ {
+				if lower[i] < 0 || upper[i] > 255 || lower[i] > upper[i] {
+					validRGB = false
+					break
+				}
+			}
+		}
+		if validRGB {
+			node.Lower = lower
+			node.Upper = upper
+			if cnt, ok := body["count"].(float64); ok && cnt >= 0 {
+				c := int(cnt)
+				node.Count = &c
+			}
+			if conn, ok := body["connected"].(bool); ok {
+				node.Connected = &conn
+			}
+		} else {
+			node.Recognition = "DirectHit"
+			node.Note = "原 ColorMatch 缺少有效 RGB 参数，已降级为 DirectHit"
 		}
 	}
 	if node.Recognition == "OCR" {
@@ -700,9 +827,12 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 		if cp, ok := body["custom_recognition_param"]; ok {
 			node.CustomRecognitionParam = cp
 		}
+		if strings.TrimSpace(node.CustomRecognition) == "" {
+			node.Recognition = "DirectHit"
+		}
 	}
 	if !widescreenROI {
-		if roi := mfwToIntSlice(body["roi"]); len(roi) == 4 {
+		if roi := mfwToIntSlice(body["roi"]); len(roi) == 4 && roi[2] > 0 && roi[3] > 0 {
 			node.ROI = roi
 		}
 	}
@@ -728,15 +858,36 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 		if cp, ok := body["custom_action_param"]; ok {
 			node.CustomActionParam = cp
 		}
+		if strings.TrimSpace(node.CustomAction) == "" {
+			node.Action = "DoNothing"
+		}
 	}
-	if target := mfwToIntSlice(body["target"]); len(target) == 2 || len(target) == 4 {
+	if target := mfwToPoint(body["target"]); len(target) == 2 {
 		node.Target = target
 	}
-	if begin := mfwToIntSlice(body["begin"]); len(begin) == 2 || len(begin) == 4 {
+	if begin := mfwToPoint(body["begin"]); len(begin) == 2 {
 		node.Begin = begin
 	}
-	if end := mfwToIntSlice(body["end"]); len(end) == 2 || len(end) == 4 {
+	if end := mfwToPoint(body["end"]); len(end) == 2 {
 		node.End = end
+	}
+	if node.Action == "Swipe" && (len(node.Begin) != 2 || len(node.End) != 2) {
+		node.Action = "DoNothing"
+		node.Begin = nil
+		node.End = nil
+	}
+	if node.Action == "MultiSwipe" {
+		// MultiSwipe requires structured swipes array; degrade safely if absent.
+		node.Action = "DoNothing"
+	}
+	if node.Action == "ClickKey" {
+		if keys := mfwToIntSlice(body["key"]); len(keys) > 0 {
+			node.KeyCodes = keys
+		} else if single, ok := body["key"].(float64); ok && single > 0 {
+			node.KeyCodes = []int{int(single)}
+		} else {
+			node.Action = "DoNothing"
+		}
 	}
 	if dur, ok := body["duration"].(float64); ok && dur > 0 {
 		d := int(dur)
@@ -745,8 +896,14 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 	if pkg, ok := body["package"].(string); ok && validAndroidPackage(pkg) {
 		node.Package = pkg
 	}
+	if (node.Action == "StartApp" || node.Action == "StopApp") && node.Package == "" {
+		node.Action = "DoNothing"
+	}
 	if txt, ok := body["input_text"].(string); ok && txt != "" {
 		node.InputText = txt
+	}
+	if node.Action == "InputText" && node.InputText == "" {
+		node.Action = "DoNothing"
 	}
 	if to, ok := body["timeout"].(float64); ok && to >= 0 && to <= 120000 {
 		t := int(to)
@@ -986,7 +1143,7 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 		if len(reach) > 120 {
 			reach = reach[:120]
 		}
-		slug := sanitizePluginID(t.Name)
+		slug := mfwTaskSlug(t.Name)
 		sfID := "sf_" + strings.ReplaceAll(slug, "-", "_")
 		if len(sfID) > 48 {
 			sfID = sfID[:48]
@@ -1002,7 +1159,7 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 			if body == nil {
 				body = map[string]any{}
 			}
-			wn := mfwConvertNode(origName, body, i, idMap, widescreenROI)
+			wn := mfwConvertNode(origName, body, i, idMap, proj.Images, widescreenROI)
 			sfNodes = append(sfNodes, wn)
 		}
 		sfNodes = mfwBreakSubflowCycles(sfNodes, idMap[t.Entry])
@@ -1046,7 +1203,7 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 		}
 
 		taskAction := Action{
-			ID:    sanitizePluginID(t.Name),
+			ID:    slug,
 			Name:  label,
 			Entry: mainNodeID,
 		}

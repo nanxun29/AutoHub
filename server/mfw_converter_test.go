@@ -241,3 +241,77 @@ func TestMfwDuplicateNextAndCyclesPassCompileWorkflow(t *testing.T) {
 		t.Fatalf("compileWorkflow should pass after dedup & cycle breaking, got: %v", err)
 	}
 }
+
+func TestMfwChineseTasksRectsDirTemplatesAndColorMatch(t *testing.T) {
+	tiny := makeTinyPNG(t)
+	proj := &mfwProject{
+		Name:    "NarutoChinese",
+		Version: "1.0.0",
+		Tasks: []mfwTaskDef{
+			{Name: "轻松助手", Label: "轻松助手", Entry: "N1", Group: "daily"},
+			{Name: "招财", Label: "招财", Entry: "N2", Group: "daily"},
+			{Name: "心悦会员", Label: "心悦会员", Entry: "N3", Group: "weekly"},
+			{Name: "羁绊追寻", Label: "羁绊追寻", Entry: "N4", Group: "weekly"},
+		},
+		Images: map[string][]byte{
+			"battle/通灵/a.png": tiny,
+			"battle/通灵/b.png": tiny,
+		},
+		PipelineNodes: map[string]map[string]any{
+			"N1": {
+				"recognition": "TemplateMatch",
+				"template":    "battle/通灵", // directory-style template
+				"action":      "Click",
+				"target":      []any{float64(1205), float64(32), float64(39), float64(34)}, // 4-tuple rect
+			},
+			"N2": {
+				"recognition": "ColorMatch",
+				"lower":       []any{[]any{float64(224), float64(199), float64(147)}},
+				"upper":       []any{[]any{float64(231), float64(215), float64(175)}},
+				"count":       float64(1500),
+				"action":      "Swipe",
+				"begin":       []any{float64(100), float64(200), float64(40), float64(20)},
+				"end":         []any{float64(500), float64(200), float64(40), float64(20)},
+			},
+			"N3": {
+				"recognition": "TemplateMatch",
+				"template":    "home/决斗场/", // missing directory -> gracefully degrades to DirectHit
+				"action":      "DoNothing",
+			},
+			"N4": {
+				"recognition": "DirectHit",
+				"action":      "DoNothing",
+			},
+		},
+	}
+
+	graph := Workflow{
+		Manifest: Manifest{ID: "naruto-cn", Name: "火影中文测试", Version: "1.0.0"},
+	}
+	res1 := importMfwTasksIntoWorkflow(proj, &graph, mfwImportDraftRequest{Groups: []string{"daily"}, DisplayMode: "force_16_9"})
+	res2 := importMfwTasksIntoWorkflow(proj, &graph, mfwImportDraftRequest{Groups: []string{"weekly"}, DisplayMode: "force_16_9"})
+
+	if len(graph.Subflows) != 4 || len(graph.Nodes) != 4 || len(graph.Manifest.Tasks) != 4 {
+		t.Fatalf("expected 4 distinct Chinese tasks/subflows/nodes, got subflows=%d nodes=%d tasks=%d", len(graph.Subflows), len(graph.Nodes), len(graph.Manifest.Tasks))
+	}
+	if len(res1.WorkflowImages) != 2 {
+		t.Fatalf("expected directory template battle/通灵 to expand to 2 PNGs, got %d", len(res1.WorkflowImages))
+	}
+	// Check 4-tuple rect converted to center point [1205+19, 32+17] = [1224, 49]
+	n1 := graph.Subflows[0].Nodes[0]
+	if len(n1.Target) != 2 || n1.Target[0] != 1224 || n1.Target[1] != 49 {
+		t.Fatalf("expected rect target converted to [1224,49], got %v", n1.Target)
+	}
+	if len(n1.Templates) != 2 {
+		t.Fatalf("expected 2 expanded templates on N1, got %v", n1.Templates)
+	}
+	// Check ColorMatch preserved
+	n2 := graph.Subflows[1].Nodes[0]
+	if n2.Recognition != "ColorMatch" || len(n2.Lower) != 3 || n2.Lower[0] != 224 || len(n2.Upper) != 3 || n2.Upper[2] != 175 {
+		t.Fatalf("expected ColorMatch RGB preserved, got %+v", n2)
+	}
+	allImgs := append(res1.WorkflowImages, res2.WorkflowImages...)
+	if _, err := compileWorkflow(graph, allImgs); err != nil {
+		t.Fatalf("compileWorkflow failed on Chinese MFW tasks: %v", err)
+	}
+}
