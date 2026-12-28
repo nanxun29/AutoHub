@@ -1099,7 +1099,10 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
   const [autoStartPrompt, setAutoStartPrompt] = useState<{ key: string; text: string } | null>(null);
   useEffect(() => {
     if (!draft || !draft.manifest.id || draft.revision <= 0) return;
-    const params = new URLSearchParams(window.location.search);
+    const hash = window.location.hash || '';
+    const hashQueryIdx = hash.indexOf('?');
+    const fromHash = hashQueryIdx >= 0;
+    const params = new URLSearchParams(fromHash ? hash.slice(hashQueryIdx + 1) : window.location.search);
     const token = params.get('mfwImport')?.trim();
     if (!token) return;
     const goal = params.get('mfwGoal')?.trim() || '导入全部可用任务，按分组生成子流程与主画布节点';
@@ -1109,9 +1112,14 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     params.delete('mfwGoal');
     params.delete('mfwDisplay');
     params.delete('mfwName');
-    const cleanSearch = params.toString();
-    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
-    window.history.replaceState(null, '', cleanUrl);
+    const cleanQuery = params.toString();
+    if (fromHash) {
+      const hashPath = hash.slice(0, hashQueryIdx);
+      const cleanHash = `${hashPath}${cleanQuery ? `?${cleanQuery}` : ''}`;
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${cleanHash}`);
+    } else {
+      window.history.replaceState(null, '', `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${hash}`);
+    }
     if (wide) setPinned(true);
     setAiAssistOpen(true);
     setAutoStartPrompt({

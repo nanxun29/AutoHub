@@ -182,7 +182,7 @@ const groupedRoutes = [
 
 type Detail =
   | { kind: 'distribute' | 'inventory'; id: string }
-  | { kind: 'device'; id: string }
+  | { kind: 'device' | 'deviceUpdate'; id: string }
   | { kind: 'pair' }
   | { kind: 'plugin'; id: string }
   | { kind: 'publish'; id?: string }
@@ -1698,7 +1698,9 @@ function Manager({
         ? '设备插件'
         : detail?.kind === 'device'
           ? '设备详情与编辑'
-          : detail?.kind === 'pair'
+          : detail?.kind === 'deviceUpdate'
+            ? '升级 Android 客户端'
+            : detail?.kind === 'pair'
             ? '配对设备'
             : detail?.kind === 'plugin'
               ? '编辑插件草稿'
@@ -1916,6 +1918,7 @@ function Manager({
                 {guidance && <Typography.Text type="warning" style={{ fontSize: 12 }}>{guidance.summary}</Typography.Text>}
                 <div className="hub-mobile-card-actions">
                   <Button size="small" onClick={() => openDetailWithSnapshot({ kind: 'device', id: target.id })}>详情</Button>
+                  <Button size="small" onClick={() => openDetailWithSnapshot({ kind: 'deviceUpdate', id: target.id })}>升级</Button>
                   <Button size="small" onClick={() => { handleSelectDevice(target.id); history.push('/tasks'); }}>任务</Button>
                   <Button size="small" disabled={!screenCap.allowed} onClick={() => setPreview(target)}>实机画面</Button>
                   <Button size="small" onClick={() => { setLogDevice(target.id); setLogStatus(undefined); history.push('/logs'); }}>日志</Button>
@@ -1986,9 +1989,10 @@ function Manager({
             title: '操作',
             valueType: 'option',
             fixed: 'right',
-            width: 210,
+            width: 240,
             render: (_, target) => [
               <Button key="plugins" type="link" onClick={() => openDetailWithSnapshot({ kind: 'inventory', id: target.id })}>插件</Button>,
+              <Button key="upgrade" type="link" onClick={() => openDetailWithSnapshot({ kind: 'deviceUpdate', id: target.id })}>升级</Button>,
               <Button key="edit" type="link" onClick={() => openDetailWithSnapshot({ kind: 'device', id: target.id })}>详情</Button>,
               <Dropdown
                 key="more"
@@ -2117,9 +2121,13 @@ function Manager({
             device={target}
             unconfirmed={data!.runs.some((r) => r.deviceId === target.id && r.status === 'unconfirmed')}
           />
-          <DeviceUpdate key={target.id} device={target} />
         </Flex>
       );
+    }
+    if (detail.kind === 'deviceUpdate') {
+      const target = data!.devices.find((item) => item.id === detail.id);
+      if (!target) return null;
+      return <DeviceUpdate key={target.id} device={target} />;
     }
     if (detail.kind === 'pair') {
       return (
@@ -3540,7 +3548,8 @@ function Manager({
               mfwDisplay: displayMode,
               mfwName: res.name || res.pluginId,
             });
-            history.push(`${editorPath(res.pluginId)}?${qs.toString()}`);
+            const base = editorPath(res.pluginId);
+            history.push(`${base}${base.includes('?') ? '&' : '?'}${qs.toString()}`);
           }}
         />
       </div>

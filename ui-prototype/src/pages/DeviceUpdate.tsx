@@ -1,5 +1,5 @@
 import { UploadOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Flex, Form, Input, Segmented, Typography, Upload } from 'antd';
+import { Badge, Button, Flex, Form, Input, Segmented, Typography, Upload } from 'antd';
 import type { UploadFile } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { api, json, online, type Device } from '../api';
@@ -79,16 +79,53 @@ export default function DeviceUpdate({ device }: { device: Device }) {
     finally { setBusy(false); }
   }
 
-  return <Card size="small" title="升级 Android 客户端" extra={<Button size="small" onClick={() => refresh(value => value + 1)}>刷新状态</Button>}>
-    <Flex vertical gap={12}>
-      <Typography.Text>最近上报版本　{result?.version || '设备未上报'}</Typography.Text>
-      {error && <Alert type="error" title={error} />}
-      {result && result.state !== 'idle' && <Alert showIcon type={result.state === 'failed' ? 'error' : result.state === 'unconfirmed' ? 'warning' : 'info'}
-        title={states[result.state]} description={result.detail || undefined} />}
-      <Segmented block value={mode} onChange={(v) => setMode(v as 'upload' | 'url')}
-        options={[{ value: 'upload', label: '上传安装包' }, { value: 'url', label: '下载直链' }]} />
+  const badgeStatus =
+    result?.state === 'failed'
+      ? 'error'
+      : result?.state === 'unconfirmed'
+        ? 'warning'
+        : result?.state === 'reconnected'
+          ? 'success'
+          : 'processing';
+
+  return (
+    <Flex vertical gap={16}>
+      <Flex justify="space-between" align="center" wrap gap={8}>
+        <Flex vertical gap={2}>
+          <Typography.Text strong>{device.name}</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            当前上报版本：{result?.version || device.clientVersion || '设备未上报'}
+          </Typography.Text>
+        </Flex>
+        <Button size="small" onClick={() => refresh(value => value + 1)}>刷新状态</Button>
+      </Flex>
+
+      {error && (
+        <Typography.Text type="danger" style={{ fontSize: 13 }}>{error}</Typography.Text>
+      )}
+      {result && result.state !== 'idle' && (
+        <Flex vertical gap={2}>
+          <Badge status={badgeStatus} text={states[result.state]} />
+          {result.detail && (
+            <Typography.Text type="secondary" style={{ fontSize: 12, paddingLeft: 14 }}>
+              {result.detail}
+            </Typography.Text>
+          )}
+        </Flex>
+      )}
+
+      <Segmented
+        block
+        value={mode}
+        onChange={(v) => setMode(v as 'upload' | 'url')}
+        options={[
+          { value: 'upload', label: '上传安装包' },
+          { value: 'url', label: '下载直链' },
+        ]}
+      />
+
       {mode === 'upload' ? (
-        <Flex vertical gap={10}>
+        <Flex vertical gap={12}>
           <Upload
             accept=".apk"
             maxCount={1}
@@ -111,9 +148,9 @@ export default function DeviceUpdate({ device }: { device: Device }) {
           <Form.Item name="url" label="APK 下载直链" rules={[{ required: true, pattern: /^https?:\/\//i, message: '请输入 HTTP 或 HTTPS 下载地址' }]}>
             <Input placeholder="https://example.com/autohub.apk" />
           </Form.Item>
-          <Button htmlType="submit" loading={busy} disabled={upgrading}>使用 Root 静默升级</Button>
+          <Button type="primary" htmlType="submit" loading={busy} disabled={upgrading}>使用 Root 静默升级</Button>
         </Form>
       )}
     </Flex>
-  </Card>;
+  );
 }
