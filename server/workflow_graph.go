@@ -146,7 +146,7 @@ func validateWorkflowShape(graph Workflow, incomplete bool) error {
 		(!incomplete || m.Version != "") && !versionPattern.MatchString(m.Version) || len(m.Description) > 4000 {
 		return badRequest("请填写有效的插件标识、名称和版本（例如 1.0.0）")
 	}
-	if len(graph.Nodes) > maxExpandedNodes || len(m.Tasks) > 100 {
+	if len(graph.Nodes) > maxExpandedNodes || len(m.Tasks) > 500 {
 		return badRequest("节点或任务数量超限")
 	}
 	if err := validateWorkflowDefaults(graph.Defaults); err != nil {

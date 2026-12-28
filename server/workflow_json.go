@@ -280,7 +280,7 @@ func (s *server) readWorkflowSnippet(c *gin.Context) {
 func (s *server) exportWorkflowJSON(c *gin.Context) {
 	var graph Workflow
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
-	if err := c.ShouldBindJSON(&graph); err != nil || len(graph.Nodes) > 250 {
+	if err := c.ShouldBindJSON(&graph); err != nil || len(graph.Nodes) > maxExpandedNodes {
 		fail(c, http.StatusBadRequest, "草稿格式无效或超限")
 		return
 	}

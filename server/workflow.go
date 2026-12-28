@@ -119,7 +119,7 @@ func (s *server) saveWorkflow(c *gin.Context) {
 		Workflow
 		Revision int64 `json:"revision"`
 	}
-	c.Request.Body = httpMax(c, 512<<10)
+	c.Request.Body = httpMax(c, 32<<20)
 	if c.ShouldBindJSON(&input) != nil || input.Manifest.ID != c.Param("id") || input.Revision < 0 {
 		fail(c, 400, "草稿请求无效")
 		return

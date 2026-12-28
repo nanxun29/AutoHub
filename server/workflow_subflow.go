@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	maxSubflowCount     = 50
+	maxSubflowCount     = 500
 	maxSubflowDepth     = 5
-	maxExpandedNodes    = 600
+	maxExpandedNodes    = 20000
 	subflowPrefixMarker = "__sf_"
 )
 
@@ -103,8 +103,8 @@ func validateSubflowsShape(graph Workflow, incomplete bool) error {
 			nodeIDs[node.ID] = true
 		}
 	}
-	if totalNodes > 400 {
-		return badRequest("主流程与子流程节点总数不能超过 400 个")
+	if totalNodes > maxExpandedNodes {
+		return badRequest(fmt.Sprintf("主流程与子流程节点总数不能超过 %d 个", maxExpandedNodes))
 	}
 	return nil
 }
