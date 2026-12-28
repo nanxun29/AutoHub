@@ -80,6 +80,7 @@ import ActivityCenter from './console/ActivityCenter';
 import VersionLibrary from './VersionLibrary';
 import { ColumnHeightOutlined, HistoryOutlined, LogoutOutlined, RobotOutlined } from '@ant-design/icons';
 import AIAssistModal from './AIAssistModal';
+import MfwImportDrawer from './MfwImportDrawer';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 import { filterRunEvents, formatLogClock, formatLogDuration, groupRunEvents, logDateKey, nextFollowScrollState, summarizeRunLogs } from './runLogs';
 import { ACTION_ICONS, BrandLogo, IconActionButton, NAV_ICONS, StatusTag } from './console/icons';
@@ -1173,6 +1174,7 @@ function Manager({
   }, [pathname, search]);
 
   const [globalAiOpen, setGlobalAiOpen] = useState(false);
+  const [mfwImportOpen, setMfwImportOpen] = useState(false);
   const [globalAiNotice, setGlobalAiNotice] = useState('');
   const [aiFabPos, setAiFabPos] = useState<{ x: number; y: number }>(() => {
     try {
@@ -2478,6 +2480,9 @@ function Manager({
                 : page.path === '/plugins'
                   ? [
                       <VersionLibrary key="versions" versions={data.versions} refresh={refresh} openDraft={id=>history.push(editorPath(id))}/>,
+                      <Button key="mfw-import" icon={ACTION_ICONS.import} onClick={() => setMfwImportOpen(true)}>
+                        导入 MFW
+                      </Button>,
                       <Button key="upload" icon={ACTION_ICONS.import} onClick={() => openDetailWithSnapshot({ kind: 'publish' })}>
                         上传 ZIP
                       </Button>,
@@ -3162,7 +3167,12 @@ function Manager({
                                 <StatusTag kind="run" status={item.status} short />
                               </div>
                               <MetaText value={`${data.devices.find((d) => d.id === item.deviceId)?.name ?? item.deviceId.slice(0, 8)} · ${displayTime(item.createdAt)}`} />
-                              <Progress percent={item.progress} size="small" />
+                              <Progress
+                                percent={item.progress}
+                                size="small"
+                                status={item.status === 'failed' ? 'exception' : item.status === 'running' || item.status === 'stopping' ? 'active' : undefined}
+                                format={(p) => ((item.status === 'running' || item.status === 'stopping') && !p ? '进行中' : `${p}%`)}
+                              />
                               <div className="hub-mobile-card-actions">
                                 <Button size="small" type="primary" onClick={() => { setViewedRun(item); openDetailWithSnapshot({ kind: 'run', id: item.id }); }}>
                                   查看日志
@@ -3243,7 +3253,17 @@ function Manager({
                           ),
                         },
                         { title: '状态', render: (_, item) => <StatusTag kind="run" status={item.status} short /> },
-                        { title: '进度', render: (_, item) => <Progress percent={item.progress} size="small" /> },
+                        {
+                          title: '进度',
+                          render: (_, item) => (
+                            <Progress
+                              percent={item.progress}
+                              size="small"
+                              status={item.status === 'failed' ? 'exception' : item.status === 'running' || item.status === 'stopping' ? 'active' : undefined}
+                              format={(p) => ((item.status === 'running' || item.status === 'stopping') && !p ? '进行中' : `${p}%`)}
+                            />
+                          ),
+                        },
                         { title: '启动时间', render: (_, item) => displayTime(item.createdAt) },
                         {
                           title: '操作',
@@ -3503,6 +3523,21 @@ function Manager({
           devices={data.devices}
           onClose={() => setGlobalAiOpen(false)}
           onApply={() => {}}
+        />
+        <MfwImportDrawer
+          open={mfwImportOpen}
+          onClose={() => setMfwImportOpen(false)}
+          onReady={(res, goal, displayMode) => {
+            setMfwImportOpen(false);
+            void refresh();
+            const qs = new URLSearchParams({
+              mfwImport: res.importToken,
+              mfwGoal: goal,
+              mfwDisplay: displayMode,
+              mfwName: res.name || res.pluginId,
+            });
+            history.push(`${editorPath(res.pluginId)}?${qs.toString()}`);
+          }}
         />
       </div>
     </>

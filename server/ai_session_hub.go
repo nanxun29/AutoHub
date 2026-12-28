@@ -823,6 +823,7 @@ func (s *server) startAISessionRun(c *gin.Context) {
 
 	sandboxCfg := resolveAISandboxConfig(c.Request.Context(), s.db)
 	ws := &assistWorkspace{
+		srv:              s,
 		db:               s.db,
 		plugin:           scopeID,
 		plugins:          selectedPlugins,

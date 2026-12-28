@@ -217,6 +217,13 @@ class MaaConnection(private val context: Context) {
         onProgress("正在连接 $name 执行服务")
         val runner = connect()
         check(!stopped()) { "任务已停止" }
+        val hasAgent = runCatching { ZipFile(archive).use { it.getEntry(AGENT_MARKER) != null } }.getOrDefault(false)
+        if (hasAgent) {
+            val pyDir = PythonRuntime.ensureExtracted(context, onProgress)
+            runner.setPythonDirectory(pyDir.absolutePath)
+        } else {
+            runCatching { runner.setPythonDirectory("") }
+        }
         val comment = runCatching { ZipFile(archive).use { it.comment.orEmpty() } }.getOrDefault("")
         val labels = comment.takeIf { it.startsWith(NODE_LABELS_PREFIX) }.orEmpty()
         val progress = object : IMaaProgress.Stub() {

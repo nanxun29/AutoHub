@@ -110,6 +110,9 @@ class Repository(private val context: Context) {
                     if (run.optString("status") == "running") record(run.getString("id"), "failed", run.optInt("currentItem"), run.optInt("progress"), "应用进程已重启，执行已中断")
                 }
                 refresh()
+                if (DisplayAdapter.hasPendingRecovery(context)) {
+                    scope.launch(Dispatchers.IO) { DisplayAdapter.recoverIfNeeded(context, maa) }
+                }
             } finally { ready.unlock() }
         }
         scope.launch {
@@ -438,6 +441,10 @@ class Repository(private val context: Context) {
             .put("freeBytes", context.filesDir.usableSpace)
             .put("controller", if (maa.root.value) "Root" else "Shizuku")
             .put("authorization", maa.status.value.name)
+            .apply {
+                val pyVer = PythonRuntime.bundledVersion(context)
+                if (pyVer.isNotEmpty()) put("pythonRuntime", pyVer)
+            }
         send(JSONObject().put("kind", "health").put("health", health))
     }
 
@@ -604,8 +611,8 @@ class Repository(private val context: Context) {
         val outcome = runCatching {
             check(actionJson.isNotBlank()) { "远程操作参数为空" }
             val obj = JSONObject(actionJson).put("_id", id)
-            val isShell = obj.optString("action").trim().equals("shell", ignoreCase = true)
-            if (isShell) {
+            val act = obj.optString("action").trim().lowercase()
+            if (act == "shell" || act == "set_display" || act == "reset_display") {
                 maa.remoteAction(obj.toString())
             } else {
                 check(runLock.tryLock()) { "设备正忙，请稍后重试" }
@@ -728,9 +735,46 @@ class Repository(private val context: Context) {
         }
     }
 
+    private fun countPipelineNodes(archive: File): Int = runCatching {
+        java.util.zip.ZipFile(archive).use { zip ->
+            var count = 0
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (!entry.isDirectory && entry.name.startsWith("pipeline/") && entry.name.endsWith(".json")) {
+                    val text = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                    val obj = JSONObject(text)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (!key.startsWith("__autohub_")) count++
+                    }
+                }
+            }
+            count.coerceAtLeast(1)
+        }
+    }.getOrDefault(10)
+
+    private fun extractReportedNode(message: String): String? {
+        if (message.startsWith("节点耗时 · ")) {
+            val rest = message.removePrefix("节点耗时 · ")
+            val idx = rest.indexOf(" · ")
+            if (idx > 0) return rest.substring(0, idx).trim().takeIf { it.isNotEmpty() }
+        }
+        if (message.startsWith("节点「")) {
+            val end = message.indexOf('」', 3)
+            if (end > 3) return message.substring(3, end).trim().takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
+
     private suspend fun execute(id: String, items: List<JSONObject>, debug: Boolean, node: String, breakpoints: JSONObject?, preHook: JSONObject? = null, postHook: JSONObject? = null) {
         var current = 0
         var progress = 0
+        val totalReps = items.sumOf {
+            it.optJSONObject("configuration")?.optInt("count", 1)?.coerceIn(1, 5) ?: 1
+        }.coerceAtLeast(1)
+        var completedReps = 0
         try {
             if (preHook != null) {
                 executeHook(id, preHook, "启动前钩子", 0, 0)
@@ -751,16 +795,36 @@ class Repository(private val context: Context) {
                 }
                 val count = item.getJSONObject("configuration").getInt("count")
                 require(count in 1..5) { "执行次数无效" }
+                val totalNodes = countPipelineNodes(archive)
+                val displaySpec = DisplayAdapter.readPluginDisplaySpec(archive)
+                var displayApplied = false
                 try {
+                    if (displaySpec != null && displaySpec.mode == "force_16_9") {
+                        record(id, "running", current, progress, "正在切换 16:9 适配分辨率（${displaySpec.width}x${displaySpec.height}）")
+                        displayApplied = runCatching { DisplayAdapter.apply(context, maa, displaySpec) }.getOrDefault(false)
+                    }
                     repeat(count) { repetition ->
                         check(!stopRequested.get()) { "用户停止执行" }
-                        record(id, "running", current, progress, "开始 $name（${repetition+1}/$count）")
+                        val sliceStart = (completedReps * 100 / totalReps).coerceIn(0, 99)
+                        val sliceEnd = (((completedReps + 1) * 100) / totalReps).coerceIn(sliceStart + 1, 100)
+                        val sliceCap = (sliceEnd - 1).coerceAtLeast(sliceStart).coerceAtMost(99)
+                        val visitedNodes = HashSet<String>()
+                        var liveProgress = maxOf(progress, sliceStart)
+                        record(id, "running", current, liveProgress, "开始 $name（${repetition+1}/$count）")
                         coroutineScope {
                             val reports = Channel<String>(Channel.UNLIMITED)
                             val itemIndex = current
-                            val itemProgress = progress
                             val persist = launch {
-                                for (message in reports) record(id, "running", itemIndex, itemProgress, message)
+                                for (message in reports) {
+                                    val reported = extractReportedNode(message)
+                                    if (reported != null && visitedNodes.add(reported)) {
+                                        val span = (sliceEnd - sliceStart).coerceAtLeast(1)
+                                        val frac = (visitedNodes.size.toDouble() / totalNodes.coerceAtLeast(1)).coerceAtMost(0.95)
+                                        val est = sliceStart + (span * frac).toInt().coerceAtLeast(1)
+                                        liveProgress = maxOf(liveProgress, est.coerceAtMost(sliceCap))
+                                    }
+                                    record(id, "running", itemIndex, liveProgress, message)
+                                }
                             }
                             try {
                                 debugBar.start(id, debug, breakpoints)
@@ -772,12 +836,17 @@ class Repository(private val context: Context) {
                                 persist.join()
                             }
                         }
+                        completedReps += 1
+                        progress = maxOf(liveProgress, (completedReps * 100 / totalReps).coerceAtMost(99))
                     }
                 } finally {
+                    if (displayApplied) {
+                        runCatching { DisplayAdapter.restore(context, maa) }
+                    }
                     tempArchive?.delete()
                 }
                 check(!stopRequested.get()) { "用户停止执行" }
-                progress = current * 100 / items.size
+                progress = maxOf(progress, (current * 100 / items.size).coerceAtMost(if (current == items.size) 100 else 99))
                 record(id, "running", current, progress, "$name 已完成")
             }
             if (postHook != null) {

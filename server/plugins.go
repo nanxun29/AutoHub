@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	maxArchive  = 64 << 20
-	maxExpanded = 128 << 20
+	maxArchive  = 256 << 20
+	maxExpanded = 512 << 20
 	maxModel    = 48 << 20
 	maxImage    = 16 << 20
 )
@@ -41,12 +41,27 @@ const restoreAppAction = "AutoHubRestoreAppV1"
 const restoreAppMarker = "autohub-restore-app-v1.json"
 const restoreAppHeader = "X-AutoHub-Restore-App"
 const budgetMarker = "autohub-budget-v1.json"
+const agentMarker = "autohub-agent-v1.json"
+const displayMarker = "autohub-display-v1.json"
+
+func isAgentArchivePath(name string) bool {
+	if !strings.HasPrefix(name, "agent/") {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".py", ".json", ".yaml", ".yml", ".txt", ".toml", ".ini", ".cfg":
+		return true
+	default:
+		return false
+	}
+}
 
 func validateManifest(m Manifest) error {
 	if m.BudgetSeconds < 0 || m.BudgetSeconds > 86400 {
 		return errors.New("任务总时限须为 0 至 86400 秒")
 	}
-	if !identifier.MatchString(m.ID) || !versionPattern.MatchString(m.Version) || strings.TrimSpace(m.Name) == "" || len(m.Name) > 240 || len(m.Description) > 4000 || len(m.Tasks) == 0 || len(m.Tasks) > 100 {
+	if !identifier.MatchString(m.ID) || !versionPattern.MatchString(m.Version) || strings.TrimSpace(m.Name) == "" || len(m.Name) > 240 || len(m.Description) > 4000 || len(m.Tasks) == 0 || len(m.Tasks) > 500 {
 		return errors.New("插件标识、名称、版本或任务列表无效")
 	}
 	seen := map[string]bool{}
@@ -62,8 +77,8 @@ func validateManifest(m Manifest) error {
 func validateArchive(data []byte) (Manifest, error) {
 	var manifest Manifest
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil || len(data) > maxArchive || len(archive.File) == 0 || len(archive.File) > 1000 {
-		return manifest, errors.New("ZIP 无效或文件数量超限")
+	if err != nil || len(data) > maxArchive || len(archive.File) == 0 {
+		return manifest, errors.New("ZIP 无效或超过大小限制")
 	}
 	seen, entries := map[string]bool{}, map[string]bool{}
 	resources := map[string]bool{}
@@ -76,6 +91,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	var hasAppTests, usesAppTests, hasPolicy, usesPolicy bool
 	var hasRestore, usesRestore bool
 	var hasBudget, hasNested, usesNested bool
+	var hasAgent, usesAgentCustom bool
 	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget, hasV2, needsV2 bool
 	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
@@ -93,7 +109,8 @@ func validateArchive(data []byte) (Manifest, error) {
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
 		kind, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
-		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != installMarker && name != coordinateMarker && name != restoreAppMarker && name != budgetMarker && name != nestedLoopMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image {
+		agentFile := isAgentArchivePath(name)
+		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != installMarker && name != coordinateMarker && name != restoreAppMarker && name != budgetMarker && name != agentMarker && name != displayMarker && name != nestedLoopMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image && !agentFile {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -169,6 +186,20 @@ func validateArchive(data []byte) (Manifest, error) {
 				return manifest, errors.New("人工处理版本标记无效")
 			}
 			hasInteractiveMarker = true
+		} else if name == agentMarker {
+			var am struct {
+				Version int    `json:"version"`
+				Entry   string `json:"entry"`
+			}
+			if json.Unmarshal(body, &am) != nil || am.Version != 1 || strings.TrimSpace(am.Entry) == "" {
+				return manifest, errors.New("Python Agent 标记无效")
+			}
+			hasAgent = true
+		} else if name == displayMarker {
+			var dm DisplayConfig
+			if json.Unmarshal(body, &dm) != nil {
+				return manifest, errors.New("分辨率适配标记无效")
+			}
 		} else if name == "plugin.json" {
 			if json.Unmarshal(body, &manifest) != nil {
 				return manifest, errors.New("plugin.json 无效")
@@ -182,6 +213,7 @@ func validateArchive(data []byte) (Manifest, error) {
 				location := name + " · " + entry
 				var node struct {
 					Action            string                     `json:"action"`
+					CustomAction      string                     `json:"custom_action"`
 					Package           string                     `json:"package"`
 					CustomRecognition string                     `json:"custom_recognition"`
 					Attach            map[string]json.RawMessage `json:"attach"`
@@ -227,21 +259,26 @@ func validateArchive(data []byte) (Manifest, error) {
 				switch node.Action {
 				case "Custom":
 					authored, err := readPipelineNode(entry, raw, false)
-					if err != nil || name != "pipeline/workflow.json" {
+					if err == nil && name == "pipeline/workflow.json" {
+						if authored.Action == "RestoreApp" {
+							usesRestore = true
+						} else if isAppTest(authored.Action) {
+							usesAppTests = true
+							usesInstall = usesInstall || authored.Install != nil
+						} else if authored.Intervention != nil {
+							usesInteractive = true
+						} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ScreenOff" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" {
+						} else if strings.TrimSpace(node.CustomAction) != "" {
+							usesAgentCustom = true
+						} else {
+							return manifest, errors.New("不支持的自定义动作")
+						}
+					} else if strings.TrimSpace(node.CustomAction) != "" {
+						usesAgentCustom = true
+					} else {
 						return manifest, fmt.Errorf("%s：自定义动作无效：%v", location, err)
 					}
-					if authored.Action == "RestoreApp" {
-						usesRestore = true
-					} else if isAppTest(authored.Action) {
-						usesAppTests = true
-						usesInstall = usesInstall || authored.Install != nil
-					} else if authored.Intervention != nil {
-						usesInteractive = true
-					} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ScreenOff" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" {
-					} else {
-						return manifest, errors.New("不支持的自定义动作")
-					}
-				case "", "DoNothing", "Click", "Swipe", "Screencap", "LongPress", "ClickKey", "InputText", "MultiSwipe", "StopTask":
+				case "", "DoNothing", "Click", "Swipe", "Screencap", "LongPress", "ClickKey", "Key", "InputText", "MultiSwipe", "StopTask", "TouchDown", "TouchMove", "TouchUp", "Shell", "Command":
 				case "StartApp", "StopApp":
 					if !validAndroidPackage(node.Package) {
 						return manifest, fmt.Errorf("%s · %s：请填写有效的 Android 应用包名", name, entry)
@@ -253,6 +290,9 @@ func validateArchive(data []byte) (Manifest, error) {
 				if err != nil {
 					return manifest, err
 				}
+				if reco.CustomRecognition != "" {
+					usesAgentCustom = true
+				}
 				usesWidget = usesWidget || usesWidgetRecognition(reco)
 				needsV2 = needsV2 || usesWidgetV2(reco)
 				reco.ID = entry
@@ -260,6 +300,9 @@ func validateArchive(data []byte) (Manifest, error) {
 				entries[entry] = true
 			}
 		}
+	}
+	if usesAgentCustom && !hasAgent {
+		return manifest, errors.New("使用了外部自定义识别或动作，但插件缺少 Python Agent（autohub-agent-v1.json）")
 	}
 	if hasCoordinateMarker != (len(adaptiveNodes) != 0) {
 		return manifest, errors.New("百分比坐标与插件版本标记不匹配")

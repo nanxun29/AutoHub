@@ -260,10 +260,15 @@ func recognitionFields(n WorkflowNode, images, models map[string]bool, depth int
 		}
 		fields["custom_recognition_param"] = selector
 	case "Custom":
-		if n.CustomRecognition != androidRecognition {
-			return nil, fmt.Errorf("仅支持内置自定义识别 %s", androidRecognition)
+		name := strings.TrimSpace(n.CustomRecognition)
+		if !incomplete && name == "" {
+			return nil, fmt.Errorf("自定义识别缺少 customRecognition 名称")
 		}
-		fields["custom_recognition"] = androidRecognition
+		fields["recognition"] = "Custom"
+		fields["custom_recognition"] = name
+		if n.CustomRecognitionParam != nil {
+			fields["custom_recognition_param"] = n.CustomRecognitionParam
+		}
 	default:
 		return nil, fmt.Errorf("识别方式 %q 不受支持", n.Recognition)
 	}

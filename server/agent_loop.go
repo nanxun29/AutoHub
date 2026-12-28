@@ -137,6 +137,9 @@ func runWorkflowAssistAgent(
 		if cb.Workspace.sandboxReady(readOnlyMode) {
 			actionDoc.WriteString("已开启隔离沙箱（AIO Sandbox），可调用 sandbox_exec / sandbox_read_file / sandbox_write_file 运行 Python/Node/Shell 脚本、处理数据或调试外部接口（操作手机请仍用 device_shell，沙箱与服务端数据库完全隔离）。")
 		}
+		if !readOnlyMode && cb.Workspace.revision > 0 {
+			actionDoc.WriteString("导入或转换第三方 MaaFramework（MFW）开源项目时，请先调用 inspect_mfw_project 解析项目结构（分组、任务、Python Agent、图片数），再按分组或任务调用 import_mfw_to_draft 实时写入当前画布，使子流程与节点在编辑器中实时呈现，最后简要总结导入结果、16:9 适配及 Python Agent 状态。")
+		}
 	}
 
 	advanced := advancedNodeGuide

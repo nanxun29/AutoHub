@@ -61,7 +61,7 @@ import {readAssistantStream} from './assistantStream';
 import type { AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
 
-type WorkflowPayload = { manifest: Manifest; nodes: any[]; subflows?: any[] };
+type WorkflowPayload = { manifest: Manifest; nodes: any[]; subflows?: any[]; agentFiles?: Record<string, string> };
 
 type SlashActionKey = 'context' | 'compact' | 'explore' | 'edit' | 'inspect' | 'plan' | 'fix';
 
@@ -838,6 +838,8 @@ export default function AIAssistModal({
   onClose,
   onApply,
   onDisplayLayoutChange,
+  autoStartPrompt,
+  onAutoStartConsumed,
 }: {
   open: boolean;
   docked: boolean;
@@ -856,6 +858,8 @@ export default function AIAssistModal({
   onClose: () => void;
   onApply: (workflow: WorkflowPayload, options?: { recordUndo?: boolean }) => void;
   onDisplayLayoutChange?: (layout: { mode: PanelDisplayMode; width: number }) => void;
+  autoStartPrompt?: { key: string; text: string } | null;
+  onAutoStartConsumed?: () => void;
 }) {
   const { message } = App.useApp();
   const { token } = theme.useToken();
@@ -2912,6 +2916,25 @@ export default function AIAssistModal({
     setMentionOpen(false);
     await sendHistory(nextMessages, effectiveAction, imgToSend);
   };
+
+  const autoStartConsumedRef = useRef<string>('');
+  useEffect(() => {
+    if (!open || !autoStartPrompt?.key || !autoStartPrompt.text.trim()) return;
+    if (autoStartConsumedRef.current === autoStartPrompt.key) return;
+    if (serverScopeId && (sessionsLoading || serverHydratedKeyRef.current !== scopeKey)) return;
+    if (generating || busyTask) return;
+    autoStartConsumedRef.current = autoStartPrompt.key;
+    handleNewSession();
+    const userMsg: ChatMessage = {
+      id: makeMessageId(),
+      role: 'user',
+      content: autoStartPrompt.text.trim(),
+      createdAt: Date.now(),
+    };
+    setMessages([userMsg]);
+    onAutoStartConsumed?.();
+    void sendHistory([userMsg]);
+  }, [open, autoStartPrompt, serverScopeId, scopeKey, sessionsLoading, generating, busyTask]);
 
   const handleStop = async () => {
     const sid = activeSessionRef.current;

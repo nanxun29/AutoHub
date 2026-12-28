@@ -469,8 +469,8 @@ func (s *server) mutateWorkflowImage(c *gin.Context, image *WorkflowImage) {
 			if stats.Matches > 0 {
 				return workflowConflict("已存在同名 PNG")
 			}
-			if stats.Count >= 997 || stats.Size+int64(len(image.Content)) > 64<<20 {
-				return badRequest("图片资源数量或总大小超限")
+			if stats.Size+int64(len(image.Content)) > 256<<20 {
+				return badRequest("图片资源总大小超过 256 MiB")
 			}
 			image.PluginID = id
 			if err := tx.Create(image).Error; err != nil {

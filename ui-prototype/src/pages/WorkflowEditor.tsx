@@ -120,7 +120,7 @@ type SubflowDef = {
 };
 
 type Resource = { name: string; width: number; height: number };
-type Draft = { manifest: Manifest; nodes: Step[]; subflows?: SubflowDef[]; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport; defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults> };
+type Draft = { manifest: Manifest; nodes: Step[]; subflows?: SubflowDef[]; agentFiles?: Record<string, string>; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport; defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults> };
 type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes' | 'subflows' | 'defaults' | 'taskDefaults'>;
 type HistoryEntry = WorkflowGraph & { viewport?: Viewport };
 type CanvasNode = Node<{ step: Step; entry: boolean; elapsed?:number; breaks: string[]; current: boolean; subflowInfo?: { name: string; count: number }; subflowExit?: boolean }, 'workflowStep'>;
@@ -1093,6 +1093,34 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
   const docked = wide && pinned && aiAssistOpen && aiLayout.mode !== 'float';
   useEffect(()=>{setAssistantNotice('');},[id]);
   useEffect(()=>{if (aiAssistOpen) setAssistantNotice('');},[aiAssistOpen]);
+  const [autoStartPrompt, setAutoStartPrompt] = useState<{ key: string; text: string } | null>(null);
+  useEffect(() => {
+    if (!draft || !draft.manifest.id || draft.revision <= 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('mfwImport')?.trim();
+    if (!token) return;
+    const goal = params.get('mfwGoal')?.trim() || '导入全部可用任务，按分组生成子流程与主画布节点';
+    const displayMode = params.get('mfwDisplay')?.trim() || 'force_16_9';
+    const projectName = params.get('mfwName')?.trim() || draft.manifest.name || draft.manifest.id;
+    params.delete('mfwImport');
+    params.delete('mfwGoal');
+    params.delete('mfwDisplay');
+    params.delete('mfwName');
+    const cleanSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState(null, '', cleanUrl);
+    if (wide) setPinned(true);
+    setAiAssistOpen(true);
+    setAutoStartPrompt({
+      key: `mfw:${token}`,
+      text: [
+        `请帮我将第三方 MaaFramework 项目「${projectName}」实时转换并导入当前插件画布（importToken: ${token}）。`,
+        `转换要求：${goal}`,
+        `分辨率适配模式：${displayMode}（如包含 agent/ Python 自定义脚本请一并挂载）。`,
+        `请先调用 inspect_mfw_project 解析项目结构并简要汇报，再按分组调用 import_mfw_to_draft 实时生成子流程、节点与模板图，完成后汇总导入结果。`,
+      ].join('\n'),
+    });
+  }, [draft?.manifest.id, draft?.revision, wide]);
   const [selectedEdge, setSelectedEdge] = useState<string>();
   const [group, setGroup] = useState<string[]>([]);
   const [boxSelect,setBoxSelect]=useState(false);
@@ -1958,6 +1986,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       manifest: { ...manifest, id: pluginId, name: manifest.name.trim(), version: manifest.version.trim() },
       nodes,
       subflows: syncedSubflows,
+      agentFiles: draft.agentFiles,
       revision: rev,
       viewport,
       defaults: draft.defaults,
@@ -2364,6 +2393,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
         manifest: { ...snapDraft.manifest, id: pluginId, name: snapDraft.manifest.name.trim(), version: snapDraft.manifest.version.trim() },
         nodes: snapDraft.nodes,
         subflows: snapDraft.subflows,
+        agentFiles: snapDraft.agentFiles,
         revision: rev,
         viewport: snapDraft.viewport,
         defaults: snapDraft.defaults,
@@ -2426,6 +2456,33 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     <Field label="插件名称"><Input aria-label="插件名称" value={manifest.name} maxLength={80} onChange={(event) => updateManifest({ name: event.target.value })} /></Field>
     <Field label="版本"><Input aria-label="版本" placeholder="1.0.0" value={manifest.version} onChange={(event) => updateManifest({ version: event.target.value })} /></Field>
     <Field label="说明"><Input.TextArea aria-label="说明" rows={2} maxLength={1000} value={manifest.description} onChange={(event) => updateManifest({ description: event.target.value })} /></Field>
+    <Field label="分辨率与方向适配">
+      <Select
+        aria-label="分辨率与方向适配"
+        value={manifest.display?.mode ?? 'none'}
+        onChange={(mode: 'none' | 'force_16_9' | 'widescreen_roi') => {
+          if (mode === 'none') {
+            updateManifest({ display: undefined });
+          } else if (mode === 'force_16_9') {
+            updateManifest({ display: { mode: 'force_16_9', width: 720, height: 1280, orientation: 'landscape' } });
+          } else {
+            updateManifest({ display: { mode: 'widescreen_roi', orientation: 'landscape' } });
+          }
+        }}
+        options={[
+          { value: 'none', label: '不调整（默认）' },
+          { value: 'force_16_9', label: '16:9 横屏（720×1280，运行结束自动恢复）' },
+          { value: 'widescreen_roi', label: '宽屏放宽 ROI（不改分辨率）' },
+        ]}
+      />
+    </Field>
+    {draft.agentFiles && Object.keys(draft.agentFiles).length > 0 && (
+      <Field label="Python Agent">
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          已挂载 {Object.keys(draft.agentFiles).length} 个脚本 · 入口 {manifest.agent?.entry || 'agent/main.py'}
+        </Typography.Text>
+      </Field>
+    )}
     <details style={{ marginTop: 8 }}>
       <summary style={{ cursor: 'pointer', fontWeight: 500, marginBottom: 8 }}>插件级默认配置（超时 / 尝试次数）</summary>
       <DefaultsFields value={draft.defaults} onChange={(defaults) => edit((cur) => ({ ...cur, defaults }))} />
@@ -3094,11 +3151,13 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
           current && current.manifest.id === manifest.id && revision > current.revision
             ? { ...current, images, revision } : current);
       }}
-      graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows }}
+      graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows, agentFiles: draft.agentFiles }}
       selectedNodeId={selected}
       selectedRefs={activeNodes.filter(n=>group.length?group.includes(n.id):n.id===selected).map(n=>({id:n.id,label:n.label||n.id,scope:activeSubflowId}))}
       devices={devices}
       locked={locked}
+      autoStartPrompt={autoStartPrompt}
+      onAutoStartConsumed={() => setAutoStartPrompt(null)}
       onClose={() => setAiAssistOpen(false)}
       onApply={(updated, options) => {
         setDraft((current) => {
@@ -3113,6 +3172,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
             manifest: updated.manifest,
             nodes: updated.nodes,
             ...(updated.subflows !== undefined ? { subflows: updated.subflows } : {}),
+            ...(updated.agentFiles !== undefined ? { agentFiles: updated.agentFiles } : {}),
           };
         });
         const nextSubflows = updated.subflows ?? draft.subflows ?? [];

@@ -7,12 +7,22 @@ import java.io.InputStream
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
-internal const val ARCHIVE_LIMIT = 64 * 1024 * 1024
+internal const val ARCHIVE_LIMIT = 256 * 1024 * 1024
 private const val MODEL_LIMIT = 48 * 1024 * 1024
 private const val ENTRY_LIMIT = 16 * 1024 * 1024
-private const val EXPANDED_LIMIT = 128L * 1024 * 1024
+private const val EXPANDED_LIMIT = 512L * 1024 * 1024
+internal const val AGENT_MARKER = "autohub-agent-v1.json"
+internal const val DISPLAY_MARKER = "autohub-display-v1.json"
 internal val pluginID = Regex("[a-z][a-z0-9._-]{0,63}")
 internal val pluginVersion = Regex("(0|[1-9][0-9]{0,7})\\.(0|[1-9][0-9]{0,7})\\.(0|[1-9][0-9]{0,7})")
+
+private fun isAgentFile(name: String): Boolean {
+    if (!name.startsWith("agent/")) return false
+    val lower = name.lowercase(Locale.ROOT)
+    return lower.endsWith(".py") || lower.endsWith(".json") || lower.endsWith(".yaml") ||
+        lower.endsWith(".yml") || lower.endsWith(".txt") || lower.endsWith(".toml") ||
+        lower.endsWith(".ini") || lower.endsWith(".cfg")
+}
 
 internal fun unpack(stream: InputStream, folder: File) {
     val used = mutableSetOf<String>()
@@ -23,13 +33,13 @@ internal fun unpack(stream: InputStream, folder: File) {
             val entry = zip.nextEntry ?: break
             val name = entry.name.trimEnd('/')
             check(name.split('/').all { it.isNotEmpty() && it != "." && it != ".." && '\\' !in it && ':' !in it }) { "插件包路径无效" }
-            check(used.add(name.lowercase(Locale.ROOT)) && used.size <= 1000) { "插件文件重复或数量超限" }
+            check(used.add(name.lowercase(Locale.ROOT))) { "插件文件重复" }
             val output = File(folder, name)
             check(output.canonicalPath.startsWith(folder.canonicalPath + File.separator)) { "插件包路径无效" }
             if (entry.isDirectory) { output.mkdirs(); continue }
             val model = (name.startsWith("model/apk/") && name.endsWith(".apk")) || (name.startsWith("model/classify/") || name.startsWith("model/detect/")) && name.endsWith(".onnx")
-            check(model || name == "plugin.json" || name == COORDINATE_MARKER || name == RESTORE_APP_MARKER || name == BUDGET_MARKER || name == NESTED_MARKER || name == LOOP_SCREEN_MARKER || name == INTERACTIVE_MARKER || name == POLICY_MARKER || name == APP_TEST_MARKER || name == "autohub-install-v2.json" || name == WIDGET_MARKER || name == "autohub-widgets-v2.json" ||
-                name.startsWith("pipeline/") && name.endsWith(".json") || name.startsWith("image/") && name.endsWith(".png", true)) { "插件文件类型无效" }
+            check(model || name == "plugin.json" || name == COORDINATE_MARKER || name == RESTORE_APP_MARKER || name == BUDGET_MARKER || name == AGENT_MARKER || name == DISPLAY_MARKER || name == NESTED_MARKER || name == LOOP_SCREEN_MARKER || name == INTERACTIVE_MARKER || name == POLICY_MARKER || name == APP_TEST_MARKER || name == "autohub-install-v2.json" || name == WIDGET_MARKER || name == "autohub-widgets-v2.json" ||
+                name.startsWith("pipeline/") && name.endsWith(".json") || name.startsWith("image/") && name.endsWith(".png", true) || isAgentFile(name)) { "插件文件类型无效：$name" }
             val entryLimit = if (model) MODEL_LIMIT else ENTRY_LIMIT
             output.parentFile?.mkdirs()
             output.outputStream().use { file ->

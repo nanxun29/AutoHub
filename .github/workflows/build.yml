@@ -201,6 +201,11 @@ jobs:
           gradle-version: '8.14'
       - name: 准备 MaaFramework 和 OCR 模型
         run: ./scripts/setup-maa.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 准备内嵌 Python 3.13 Agent 运行时
+        run: python scripts/build-python-runtime.py
       - name: 校验插件公钥并构建调试包
         env:
           AUTOHUB_PUBLIC_KEY: ${{ vars.AUTOHUB_PUBLIC_KEY || secrets.AUTOHUB_PUBLIC_KEY }}

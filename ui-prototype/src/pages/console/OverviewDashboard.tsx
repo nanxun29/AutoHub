@@ -161,27 +161,25 @@ export default function OverviewDashboard({
               {unconfirmedRuns.map((run) => {
                 const devName = data.devices.find((d) => d.id === run.deviceId)?.name ?? run.deviceId.slice(0, 8);
                 return (
-                  <Alert
-                    key={run.id}
-                    type="warning"
-                    showIcon
-                    title={`设备「${devName}」状态待核实，已暂停新任务与重试`}
-                    description={`任务：${run.items[0]?.name || run.id} · 更新于 ${displayTime(run.createdAt)}`}
-                    action={<Button size="small" onClick={() => onOpenRun(run.id)}>立即核实</Button>}
-                  />
+                  <button key={run.id} className="hub-run" onClick={() => onOpenRun(run.id)}>
+                    <span>
+                      <strong>{devName} · {run.items[0]?.name || run.id}</strong>
+                      <small>状态待核实，已暂停新任务 · {displayTime(run.createdAt)}</small>
+                    </span>
+                    <Tag color="warning" style={{ margin: 0 }}>待核实</Tag>
+                  </button>
                 );
               })}
               {deviceEntries
                 .filter((d) => d.state === 'permission_issue')
                 .map(({ device, guidance }) => (
-                  <Alert
-                    key={device.id}
-                    type="warning"
-                    showIcon
-                    title={`设备「${device.name}」权限异常`}
-                    description={guidance?.summary}
-                    action={<Button size="small" onClick={() => onOpenDevice(device.id)}>查看详情</Button>}
-                  />
+                  <button key={device.id} className="hub-run" onClick={() => onOpenDevice(device.id)}>
+                    <span>
+                      <strong>{device.name}</strong>
+                      <small>{guidance?.summary || '执行权限未就绪'}</small>
+                    </span>
+                    <Tag color="warning" style={{ margin: 0 }}>权限异常</Tag>
+                  </button>
                 ))}
               {failedRuns.length > 0 && (
                 <Flex vertical gap={6}>
@@ -414,7 +412,12 @@ export default function OverviewDashboard({
                                 )}
                               </Space>
                             </Flex>
-                            <Progress percent={run.progress} size="small" status="active" />
+                            <Progress
+                              percent={run.progress}
+                              size="small"
+                              status="active"
+                              format={(p) => (!p ? '进行中' : `${p}%`)}
+                            />
                             <MetaText value={`步骤 ${run.currentItem || 0}/${run.items.length} · 启动于 ${displayTime(run.createdAt)}`} />
                           </Flex>
                         </Card>

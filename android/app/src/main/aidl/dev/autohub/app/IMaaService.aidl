@@ -16,4 +16,5 @@ interface IMaaService {
     String remoteAction(String payloadJson) = 7;
     String localSteps(String target) = 8;
     void cancelRemoteAction(String id) = 9;
+    void setPythonDirectory(String dir) = 10;
 }

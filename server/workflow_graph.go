@@ -19,6 +19,7 @@ type Workflow struct {
 	Viewport     *WorkflowViewport            `json:"viewport,omitempty"`
 	Defaults     *WorkflowDefaults            `json:"defaults,omitempty"`
 	TaskDefaults map[string]*WorkflowDefaults `json:"taskDefaults,omitempty"`
+	AgentFiles   map[string]string            `json:"agentFiles,omitempty"`
 }
 
 type WorkflowViewport struct {
@@ -37,48 +38,51 @@ type WorkflowNode struct {
 	Hooks  *ExecutionHooks    `json:"hooks,omitempty"`
 	Policy *RecognitionPolicy `json:"policy,omitempty"`
 	RecognitionOptions
-	ID           string                      `json:"id"`
-	Label        string                      `json:"label"`
-	X            float64                     `json:"x"`
-	Y            float64                     `json:"y"`
-	Recognition  string                      `json:"recognition"`
-	Action       string                      `json:"action"`
-	Next         string                      `json:"next,omitempty"`
-	NextBranches []string                    `json:"nextBranches,omitempty"`
-	OnError      string                      `json:"onError,omitempty"`
-	BreakLoop    bool                        `json:"breakLoop,omitempty"`
-	ReturnTo     string                      `json:"returnTo,omitempty"`
-	Loop         *WorkflowLoop               `json:"loop,omitempty"`
-	Lower        []int                       `json:"lower,omitempty"`
-	Upper        []int                       `json:"upper,omitempty"`
-	Count        *int                        `json:"count,omitempty"`
-	Connected    *bool                       `json:"connected,omitempty"`
-	Template     string                      `json:"template,omitempty"`
-	Threshold    *float64                    `json:"threshold,omitempty"`
-	Target       []int                       `json:"target,omitempty"`
-	Begin        []int                       `json:"begin,omitempty"`
-	End          []int                       `json:"end,omitempty"`
-	Duration     *int                        `json:"duration,omitempty"`
-	DurationMax  *int                        `json:"durationMax,omitempty"`
-	Disabled     bool                        `json:"disabled,omitempty"`
-	StableMs     *int                        `json:"stableMs,omitempty"`
-	Timeout      *int                        `json:"timeout,omitempty"`
-	Package      string                      `json:"package,omitempty"`
-	Install      *InstallSource              `json:"install,omitempty"`
-	KeyCodes     []int                       `json:"keyCodes,omitempty"`
-	InputText    string                      `json:"inputText,omitempty"`
-	Swipes       []WorkflowSwipe             `json:"swipes,omitempty"`
-	Intervention *WorkflowIntervention       `json:"intervention,omitempty"`
-	AI           *WorkflowAIAct              `json:"ai,omitempty"`
-	Variable     *WorkflowVariable           `json:"variable,omitempty"`
-	HTTP         *WorkflowHTTP               `json:"http,omitempty"`
-	WebView      *WorkflowWebView            `json:"webview,omitempty"`
-	Subflow      *WorkflowSubflowCall        `json:"subflow,omitempty"`
-	SaveAs       string                      `json:"saveAs,omitempty"`
-	SaveRegex    string                      `json:"saveRegex,omitempty"`
-	Note         string                      `json:"note,omitempty"`
-	Group        string                      `json:"group,omitempty"`
-	Coordinates  map[string]RelativePosition `json:"coordinates,omitempty"`
+	ID                     string                      `json:"id"`
+	Label                  string                      `json:"label"`
+	X                      float64                     `json:"x"`
+	Y                      float64                     `json:"y"`
+	Recognition            string                      `json:"recognition"`
+	Action                 string                      `json:"action"`
+	CustomRecognitionParam any                         `json:"customRecognitionParam,omitempty"`
+	CustomAction           string                      `json:"customAction,omitempty"`
+	CustomActionParam      any                         `json:"customActionParam,omitempty"`
+	Next                   string                      `json:"next,omitempty"`
+	NextBranches           []string                    `json:"nextBranches,omitempty"`
+	OnError                string                      `json:"onError,omitempty"`
+	BreakLoop              bool                        `json:"breakLoop,omitempty"`
+	ReturnTo               string                      `json:"returnTo,omitempty"`
+	Loop                   *WorkflowLoop               `json:"loop,omitempty"`
+	Lower                  []int                       `json:"lower,omitempty"`
+	Upper                  []int                       `json:"upper,omitempty"`
+	Count                  *int                        `json:"count,omitempty"`
+	Connected              *bool                       `json:"connected,omitempty"`
+	Template               string                      `json:"template,omitempty"`
+	Threshold              *float64                    `json:"threshold,omitempty"`
+	Target                 []int                       `json:"target,omitempty"`
+	Begin                  []int                       `json:"begin,omitempty"`
+	End                    []int                       `json:"end,omitempty"`
+	Duration               *int                        `json:"duration,omitempty"`
+	DurationMax            *int                        `json:"durationMax,omitempty"`
+	Disabled               bool                        `json:"disabled,omitempty"`
+	StableMs               *int                        `json:"stableMs,omitempty"`
+	Timeout                *int                        `json:"timeout,omitempty"`
+	Package                string                      `json:"package,omitempty"`
+	Install                *InstallSource              `json:"install,omitempty"`
+	KeyCodes               []int                       `json:"keyCodes,omitempty"`
+	InputText              string                      `json:"inputText,omitempty"`
+	Swipes                 []WorkflowSwipe             `json:"swipes,omitempty"`
+	Intervention           *WorkflowIntervention       `json:"intervention,omitempty"`
+	AI                     *WorkflowAIAct              `json:"ai,omitempty"`
+	Variable               *WorkflowVariable           `json:"variable,omitempty"`
+	HTTP                   *WorkflowHTTP               `json:"http,omitempty"`
+	WebView                *WorkflowWebView            `json:"webview,omitempty"`
+	Subflow                *WorkflowSubflowCall        `json:"subflow,omitempty"`
+	SaveAs                 string                      `json:"saveAs,omitempty"`
+	SaveRegex              string                      `json:"saveRegex,omitempty"`
+	Note                   string                      `json:"note,omitempty"`
+	Group                  string                      `json:"group,omitempty"`
+	Coordinates            map[string]RelativePosition `json:"coordinates,omitempty"`
 }
 
 type WorkflowAIAct struct {
@@ -509,6 +513,15 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		if !incomplete && (len(n.nextNodes()) != 0 || n.OnError != "" || n.ReturnTo != "") {
 			return invalid("停止当前任务是终点，请清除下一步和异常连线")
 		}
+	case "Custom":
+		if !incomplete && strings.TrimSpace(n.CustomAction) == "" {
+			return invalid("自定义动作缺少 customAction 名称")
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = strings.TrimSpace(n.CustomAction)
+		if n.CustomActionParam != nil {
+			fields["custom_action_param"] = n.CustomActionParam
+		}
 	default:
 		return invalid("动作不受支持")
 	}
@@ -572,6 +585,13 @@ func compileWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	}
 	if err := validateWorkflowLinks(expanded, false); err != nil {
 		return nil, err
+	}
+	if len(graph.AgentFiles) == 0 {
+		for _, node := range expanded.Nodes {
+			if node.Recognition == "Custom" && node.CustomRecognition != androidRecognition {
+				return nil, nodeInvalid(node, fmt.Sprintf("仅支持内置自定义识别 %s（如需外部自定义识别请附带 Python Agent）", androidRecognition))
+			}
+		}
 	}
 	resources := map[string]bool{}
 	for _, image := range images {
@@ -824,6 +844,37 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 			break
 		}
 	}
+	if graph.Manifest.Display != nil && graph.Manifest.Display.Mode != "" && graph.Manifest.Display.Mode != "none" {
+		if err := write(displayMarker, encoded(graph.Manifest.Display)); err != nil {
+			return nil, err
+		}
+	}
+	if len(graph.AgentFiles) > 0 {
+		entry := "agent/main.py"
+		if graph.Manifest.Agent != nil && strings.TrimSpace(graph.Manifest.Agent.Entry) != "" {
+			entry = strings.TrimSpace(graph.Manifest.Agent.Entry)
+		}
+		if err := write(agentMarker, encoded(map[string]any{"version": 1, "entry": entry})); err != nil {
+			return nil, err
+		}
+		agentPaths := make([]string, 0, len(graph.AgentFiles))
+		for p := range graph.AgentFiles {
+			agentPaths = append(agentPaths, p)
+		}
+		sort.Strings(agentPaths)
+		for _, rel := range agentPaths {
+			clean := path.Clean(strings.TrimPrefix(rel, "/"))
+			if !strings.HasPrefix(clean, "agent/") {
+				clean = "agent/" + clean
+			}
+			if !isAgentArchivePath(clean) {
+				continue
+			}
+			if err := write(clean, []byte(graph.AgentFiles[rel])); err != nil {
+				return nil, err
+			}
+		}
+	}
 	sort.Slice(images, func(i, j int) bool { return images[i].Name < images[j].Name })
 	for _, image := range images {
 		if err := write("image/"+image.Name, image.Content); err != nil {
@@ -839,7 +890,7 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		return nil, err
 	}
 	if archive.Len() > maxArchive {
-		return nil, badRequest("生成的插件包超过 64 MiB，请减少资源")
+		return nil, badRequest("生成的插件包超过 256 MiB，请减少资源")
 	}
 	if _, err := validateArchive(archive.Bytes()); err != nil {
 		return nil, badRequest(err.Error())

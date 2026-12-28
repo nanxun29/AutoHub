@@ -45,13 +45,26 @@ type Action struct {
 	Entry string `json:"entry"`
 }
 
+type DisplayConfig struct {
+	Mode        string `json:"mode,omitempty"`        // "", "none", "force_16_9", "widescreen_roi"
+	Width       int    `json:"width,omitempty"`       // short side e.g. 720
+	Height      int    `json:"height,omitempty"`      // long side e.g. 1280
+	Orientation string `json:"orientation,omitempty"` // "landscape" | "portrait"
+}
+
+type AgentConfig struct {
+	Entry string `json:"entry,omitempty"` // e.g. "agent/main.py"
+}
+
 type Manifest struct {
-	BudgetSeconds int      `json:"budgetSeconds,omitempty"`
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	Description   string   `json:"description"`
-	Tasks         []Action `json:"tasks"`
+	BudgetSeconds int            `json:"budgetSeconds,omitempty"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Version       string         `json:"version"`
+	Description   string         `json:"description"`
+	Tasks         []Action       `json:"tasks"`
+	Display       *DisplayConfig `json:"display,omitempty"`
+	Agent         *AgentConfig   `json:"agent,omitempty"`
 }
 
 type Device struct {

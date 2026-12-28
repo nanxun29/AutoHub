@@ -34,8 +34,11 @@ type remoteActionPayload struct {
 	JS         string     `json:"js,omitempty"`
 	Keyword    string     `json:"keyword,omitempty"`
 	Index      int        `json:"index,omitempty"`
-	Command    string     `json:"command,omitempty"`
-	TimeoutSec int        `json:"timeoutSec,omitempty"`
+	Command     string     `json:"command,omitempty"`
+	TimeoutSec  int        `json:"timeoutSec,omitempty"`
+	Width       int        `json:"width,omitempty"`
+	Height      int        `json:"height,omitempty"`
+	Orientation string     `json:"orientation,omitempty"`
 }
 
 type remoteActionResult struct {
@@ -179,6 +182,21 @@ func validateRemoteAction(a *remoteActionPayload) error {
 		if a.TimeoutSec < 0 {
 			a.TimeoutSec = 0
 		}
+	case "set_display":
+		if a.Width <= 0 {
+			a.Width = 720
+		}
+		if a.Height <= 0 {
+			a.Height = 1280
+		}
+		if a.Width < 360 || a.Width > 2160 || a.Height < 640 || a.Height > 3840 {
+			return badRequest("目标分辨率超出有效范围")
+		}
+		a.Orientation = strings.ToLower(strings.TrimSpace(a.Orientation))
+		if a.Orientation == "" {
+			a.Orientation = "landscape"
+		}
+	case "reset_display":
 	default:
 		return badRequest(fmt.Sprintf("不支持的远程操作类型：%s", a.Action))
 	}
@@ -501,7 +519,8 @@ func (s *server) listLauncherAppsSync(ctx context.Context, deviceID string) (lau
 }
 
 func (s *server) executeRemoteActionWithData(ctx context.Context, deviceID string, action remoteActionPayload) (string, error) {
-	if strings.EqualFold(strings.TrimSpace(action.Action), "shell") {
+	act := strings.ToLower(strings.TrimSpace(action.Action))
+	if act == "shell" || act == "set_display" || act == "reset_display" {
 		if err := s.ensureDeviceOnline(ctx, deviceID); err != nil {
 			return "", err
 		}
@@ -526,6 +545,39 @@ func (s *server) executeRemoteActionWithData(ctx context.Context, deviceID strin
 func (s *server) executeRemoteActionSync(ctx context.Context, deviceID string, action remoteActionPayload) error {
 	_, err := s.executeRemoteActionWithData(ctx, deviceID, action)
 	return err
+}
+
+func (s *server) controlDeviceDisplay(c *gin.Context) {
+	noStore(c)
+	deviceID := strings.TrimSpace(c.Param("device"))
+	var input struct {
+		Op          string `json:"op"` // "set_16_9" | "reset"
+		Width       int    `json:"width"`
+		Height      int    `json:"height"`
+		Orientation string `json:"orientation"`
+	}
+	_ = c.ShouldBindJSON(&input)
+	op := strings.ToLower(strings.TrimSpace(input.Op))
+	if op == "" {
+		op = "reset"
+	}
+	var payload remoteActionPayload
+	if op == "set_16_9" || op == "set_display" {
+		payload = remoteActionPayload{
+			Action:      "set_display",
+			Width:       input.Width,
+			Height:      input.Height,
+			Orientation: input.Orientation,
+		}
+	} else {
+		payload = remoteActionPayload{Action: "reset_display"}
+	}
+	data, err := s.executeRemoteActionWithData(c.Request.Context(), deviceID, payload)
+	if err != nil {
+		fail(c, 400, err.Error())
+		return
+	}
+	c.JSON(200, gin.H{"ok": true, "op": op, "data": data})
 }
 
 func (s *server) captureWebViewDom(c *gin.Context) {

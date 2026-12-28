@@ -37,6 +37,17 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 			p.timeout = 30 * time.Second
 		case "device_shell":
 			p.timeout = 60 * time.Second
+		case "device_display":
+			p.resources = []string{"device/" + device}
+			p.timeout = 15 * time.Second
+		case "inspect_mfw_project":
+			p.parallel = true
+			p.timeout = 60 * time.Second
+		case "import_mfw_to_draft":
+			p.resources = []string{"plugin/" + plugin}
+			p.timeout = 60 * time.Second
+		case "convert_mfw_project":
+			p.timeout = 90 * time.Second
 		case "sandbox_exec", "sandbox_write_file":
 			p.resources = []string{"sandbox/default"}
 			p.timeout = 60 * time.Second
@@ -187,7 +198,88 @@ func (e *agentExecutor) reads(ctx context.Context, wire []aiWireToolCall, limit 
 func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToolOutput {
 	cb, readOnlyMode, action, deviceCtx := e.cb, e.readOnlyMode, e.action, e.deviceCtx
 	var toolOut aiToolOutput
-	if cb.Workspace != nil && cb.Workspace.handles(call.Tool) {
+	if call.Tool == "import_mfw_to_draft" {
+		if readOnlyMode {
+			msg := fmt.Sprintf("当前处于 /%s 只读模式，不允许导入修改画布。", action)
+			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
+		} else {
+			cached, err := resolveMfwSource(toolCtx, call.ImportToken, call.GithubURL, call.Ref)
+			if err != nil {
+				toolOut = toolAnswer("", err)
+			} else {
+				req := mfwImportDraftRequest{
+					ImportToken:       cached.Token,
+					Groups:            call.Groups,
+					Tasks:             call.Tasks,
+					Options:           call.OptionValues,
+					DisplayMode:       call.DisplayMode,
+					IncludeAgent:      call.IncludeAgent,
+					PruneUnusedImages: call.PruneUnusedImages,
+				}
+				candidate := cloneWorkflow(e.graph)
+				res := importMfwTasksIntoWorkflow(cached.Parsed, &candidate, req)
+				if len(res.ImportedTasks) == 0 {
+					toolOut = aiToolOutput{
+						OK:         false,
+						Summary:    "未匹配到可导入任务",
+						TextForLLM: fmt.Sprintf("未能导入任何任务（跳过：%s）。请检查 groups/tasks 名称或先调用 inspect_mfw_project 查看准确任务名。", strings.Join(res.SkippedTasks, "、")),
+					}
+				} else {
+					if cb.Workspace != nil && len(res.WorkflowImages) > 0 {
+						if saveErr := cb.Workspace.saveImagesBatch(toolCtx, res.WorkflowImages); saveErr != nil {
+							toolOut = toolAnswer("", fmt.Errorf("写入模板图片失败：%w", saveErr))
+							return toolOut
+						}
+					}
+					existingImg := make(map[string]bool, len(e.images))
+					for _, img := range e.images {
+						existingImg[strings.ToLower(img.Name)] = true
+					}
+					for _, img := range res.WorkflowImages {
+						key := strings.ToLower(img.Name)
+						if !existingImg[key] {
+							existingImg[key] = true
+							e.images = append(e.images, img)
+						}
+					}
+					e.graph = candidate
+					e.mutated = true
+					sum := fmt.Sprintf("导入 %d 个任务（%d 节点，%d 张模板图）", len(res.ImportedTasks), res.ImportedNodes, res.ImportedImages)
+					e.summary = sum
+					valid := true
+					valErr := ""
+					if _, cerr := compileWorkflow(e.graph, e.images, e.models...); cerr != nil {
+						valid = false
+						valErr = cerr.Error()
+						e.hadIssue = true
+					} else if e.hadIssue {
+						e.repaired = true
+					}
+					if cb.OnWorkflowUpdate != nil {
+						cb.OnWorkflowUpdate(cloneWorkflow(e.graph), sum, valid, valErr)
+					}
+					reportPayload := map[string]any{
+						"importToken":    cached.Token,
+						"importedTasks":  res.ImportedTasks,
+						"importedNodes":  res.ImportedNodes,
+						"importedImages": res.ImportedImages,
+						"agentFileCount": res.AgentFileCount,
+						"displayMode":    res.DisplayMode,
+						"skippedTasks":   res.SkippedTasks,
+						"totalSubflows":  len(e.graph.Subflows),
+						"totalMainNodes": len(e.graph.Nodes),
+						"valid":          valid,
+						"validationErr":  valErr,
+					}
+					toolOut = aiToolOutput{
+						OK:         true,
+						Summary:    sum,
+						TextForLLM: "已实时写入当前画布草稿：\n" + string(encoded(reportPayload)),
+					}
+				}
+			}
+		}
+	} else if cb.Workspace != nil && cb.Workspace.handles(call.Tool) {
 		var img WorkflowImage
 		img, toolOut = cb.Workspace.execute(toolCtx, call, e.graph, readOnlyMode)
 		if img.Name != "" && toolOut.OK {
@@ -315,7 +407,7 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 			}
 		}
 	} else if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
-		if readOnlyMode && (call.Tool == "device_action" || call.Tool == "webview_action" || call.Tool == "device_shell") {
+		if readOnlyMode && (call.Tool == "device_action" || call.Tool == "webview_action" || call.Tool == "device_shell" || call.Tool == "device_display") {
 			msg := fmt.Sprintf("当前处于 /%s 只读模式，禁止操控真机或执行 Shell，请仅使用只读采集或输出文字。", action)
 			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
 		} else {

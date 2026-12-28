@@ -19,6 +19,7 @@ type deviceHealth struct {
 	FreeBytes          int64     `json:"freeBytes"`
 	Controller         string    `json:"controller"`
 	Authorization      string    `json:"authorization"`
+	PythonRuntime      string    `json:"pythonRuntime,omitempty"`
 	ReportedAt         time.Time `json:"reportedAt"`
 }
 

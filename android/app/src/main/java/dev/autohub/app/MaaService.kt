@@ -27,8 +27,15 @@ class MaaService : IMaaService.Stub() {
     }
     override fun destroy() { localRecorder.stop(); stop() }
 
+    @Volatile private var pythonDirectory: String = ""
+
+    override fun setPythonDirectory(dir: String?) {
+        pythonDirectory = dir.orEmpty()
+    }
+
     override fun stop() {
         cancelActiveRemoteAction()
+        MaaAgentSession.stopActive()
         synchronized(handles) {
             stopped = true
             active?.let { (maa, tasker) -> maa.MaaTaskerPostStop(tasker) }
@@ -458,26 +465,45 @@ class MaaService : IMaaService.Stub() {
                 tasker = checkNotNull(maa.MaaTaskerCreate()) { "无法创建 Maa 执行器" }
                 check(maa.MaaTaskerBindResource(tasker, resource).toInt() != 0 && maa.MaaTaskerBindController(tasker, controller).toInt() != 0) { "无法绑定 Maa 资源或控制器" }
                 check(maa.MaaTaskerAddContextSink(tasker, contextSink, null) > 0L) { "无法订阅 Maa 执行事件" }
-                if (File(root, BUDGET_MARKER).isFile) {
-                    val seconds = org.json.JSONObject(File(root, "plugin.json").readText()).getInt("budgetSeconds")
-                    require(seconds in 1..86400) { "任务总时限无效" }
-                    budget.start(seconds * 1000L)
-                }
-                diagnostics.stage("正在启动 Pipeline")
-                for (startNode in startNodes) {
-                    while (true) {
-                        val task = synchronized(handles) {
-                            check(!stopped) { "任务已停止" }
-                            active = maa to tasker
-                            maa.MaaTaskerPostTask(tasker, startNode, "{}")
-                        }
-                        if (task != 0L && maa.MaaTaskerWait(tasker, task) == SUCCEEDED) break
-                        check(isolated.isNotEmpty() && startNode != isolated) { "Maa Pipeline 执行失败或已停止" }
-                        diagnostics.stage("上游识别失败「$startNode」，请调整页面后重试或停止")
-                        while (!synchronized(handles) { stopped } && intervention.holdStage("重试识别 · $startNode")) {
-                            android.os.SystemClock.sleep(120)
+                var agentSession: MaaAgentSession? = null
+                try {
+                    if (File(root, AGENT_MARKER).isFile) {
+                        val pyDir = pythonDirectory.trim()
+                        check(pyDir.isNotEmpty()) { "Python 运行时目录未初始化" }
+                        agentSession = MaaAgentSession.startIfPresent(
+                            workDir = root,
+                            pythonRoot = File(pyDir),
+                            libraryDirectory = libraryDirectory,
+                            maa = maa,
+                            resource = resource,
+                            controller = controller,
+                            tasker = tasker,
+                            report = diagnostics::stage,
+                        )
+                    }
+                    if (File(root, BUDGET_MARKER).isFile) {
+                        val seconds = org.json.JSONObject(File(root, "plugin.json").readText()).getInt("budgetSeconds")
+                        require(seconds in 1..86400) { "任务总时限无效" }
+                        budget.start(seconds * 1000L)
+                    }
+                    diagnostics.stage("正在启动 Pipeline")
+                    for (startNode in startNodes) {
+                        while (true) {
+                            val task = synchronized(handles) {
+                                check(!stopped) { "任务已停止" }
+                                active = maa to tasker
+                                maa.MaaTaskerPostTask(tasker, startNode, "{}")
+                            }
+                            if (task != 0L && maa.MaaTaskerWait(tasker, task) == SUCCEEDED) break
+                            check(isolated.isNotEmpty() && startNode != isolated) { "Maa Pipeline 执行失败或已停止" }
+                            diagnostics.stage("上游识别失败「$startNode」，请调整页面后重试或停止")
+                            while (!synchronized(handles) { stopped } && intervention.holdStage("重试识别 · $startNode")) {
+                                android.os.SystemClock.sleep(120)
+                            }
                         }
                     }
+                } finally {
+                    agentSession?.close()
                 }
             } finally {
                 budget.close()

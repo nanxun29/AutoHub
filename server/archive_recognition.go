@@ -66,7 +66,10 @@ func validateZIPRecognition(raw json.RawMessage, location string, resources map[
 			}
 			node.Recognition, node.WidgetSelector = "AndroidWidget", &selector
 		default:
-			return invalid("不支持该自定义识别")
+			if strings.TrimSpace(input.Custom) == "" {
+				return invalid("缺少自定义识别名称")
+			}
+			node.CustomRecognition = strings.TrimSpace(input.Custom)
 		}
 	case "And", "Or":
 		children := input.All

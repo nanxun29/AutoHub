@@ -11,9 +11,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type assistWorkspace struct {
+	srv                                         *server
 	editTargets                                 []editTarget
 	lockedReadOnly                              bool
 	contextVersion                              int
@@ -55,6 +57,9 @@ var workspaceDescriptions = map[string]string{
 	"sandbox_exec":        "在隔离的 AIO Sandbox 容器中执行 Shell 命令、Python 或 Node.js 脚本（用于数据处理、脚本验证或调试外部接口，不影响服务端与手机）。",
 	"sandbox_read_file":   "读取隔离沙箱（AIO Sandbox）中的文件内容，file 为绝对路径（如 /home/gem/result.json）。",
 	"sandbox_write_file":  "向隔离沙箱（AIO Sandbox）写入脚本或数据文件，file 为绝对路径（如 /home/gem/script.py），content 为文件内容。",
+	"inspect_mfw_project": "解析第三方 MaaFramework（MFW）开源项目（支持 importToken 或 GitHub 仓库地址），返回任务分组、任务列表、节点数、模板图数量、配置项以及是否包含 Python Agent 自定义脚本。",
+	"import_mfw_to_draft": "将已解析的第三方 MFW 项目任务分批或全量实时写入当前画布草稿（自动生成子流程、主画布入口节点、任务清单、PNG 模板图、agent/ Python 脚本及 16:9 显示适配配置），前端画布会立即实时渲染。",
+	"convert_mfw_project": "将第三方 MFW 项目一次性打包转换为 AutoHub 插件 ZIP（可选直接签名发布为新版本），适合在全局助手或无需逐节点编辑时直接生成完整插件。",
 }
 
 func (w *assistWorkspace) handles(name string) bool { return workspaceDescriptions[name] != "" }
@@ -63,8 +68,14 @@ func (w *assistWorkspace) sandboxReady(ro bool) bool {
 }
 func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 	var out []aiToolDefinition
-	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template", "sandbox_exec", "sandbox_read_file", "sandbox_write_file"} {
+	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template", "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "inspect_mfw_project", "import_mfw_to_draft", "convert_mfw_project"} {
 		if name == "save_template_image" && (ro || len(w.png) == 0 || w.revision <= 0) || name == "copy_template" && (ro || !w.global || w.revision <= 0) {
+			continue
+		}
+		if name == "import_mfw_to_draft" && (ro || w.revision <= 0) {
+			continue
+		}
+		if name == "convert_mfw_project" && ro {
 			continue
 		}
 		if (name == "sandbox_exec" || name == "sandbox_read_file" || name == "sandbox_write_file") && !w.sandboxReady(ro) {
@@ -100,6 +111,34 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 			props["file"] = gin.H{"type": "string", "description": "沙箱内绝对路径，如 /home/gem/run.py"}
 			props["content"] = gin.H{"type": "string", "description": "要写入的文本内容"}
 			required = []string{"file", "content"}
+		case "inspect_mfw_project":
+			props["importToken"] = gin.H{"type": "string", "description": "由导入入口预解析生成的会话令牌（与 githubUrl 二选一）"}
+			props["githubUrl"] = gin.H{"type": "string", "description": "GitHub 仓库地址（如 https://github.com/duorua/narutomobile 或 owner/repo）"}
+			props["ref"] = gin.H{"type": "string", "description": "可选分支或标签名（留空自动尝试 main/master）"}
+		case "import_mfw_to_draft":
+			props["importToken"] = gin.H{"type": "string", "description": "inspect_mfw_project 返回的 importToken（与 githubUrl 二选一）"}
+			props["githubUrl"] = gin.H{"type": "string", "description": "可选 GitHub 仓库地址（无 importToken 时使用）"}
+			props["ref"] = gin.H{"type": "string", "description": "可选分支或标签名"}
+			props["groups"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "description": "可选：只导入指定分组名的任务（建议按分组分批调用以实时展示画布变化）"}
+			props["tasks"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "description": "可选：只导入指定任务名称列表（与 groups 均留空则导入全部任务）"}
+			props["optionValues"] = gin.H{"type": "object", "description": "可选：覆盖 interface.json 中的 option 取值（key 为 option 名，value 为 case 名）"}
+			props["displayMode"] = gin.H{"type": "string", "enum": []string{"force_16_9", "widescreen_roi", "none"}, "description": "分辨率适配模式：默认 force_16_9（运行前切 720x1280 横屏并自动恢复），或 widescreen_roi / none"}
+			props["includeAgent"] = gin.H{"type": "boolean", "description": "是否打包项目中的 agent/ Python 自定义脚本（默认 true）"}
+			props["pruneUnusedImages"] = gin.H{"type": "boolean", "description": "是否仅导入已引用到的 PNG 模板图以减小体积（默认 true）"}
+		case "convert_mfw_project":
+			props["importToken"] = gin.H{"type": "string", "description": "已缓存的 importToken（与 githubUrl 二选一）"}
+			props["githubUrl"] = gin.H{"type": "string", "description": "GitHub 仓库地址（如 https://github.com/duorua/narutomobile）"}
+			props["ref"] = gin.H{"type": "string", "description": "可选分支或标签名"}
+			props["pluginId"] = gin.H{"type": "string", "description": "目标插件 ID（小写字母开头，仅含小写字母/数字/._-）"}
+			props["name"] = gin.H{"type": "string", "description": "目标插件中文名称"}
+			props["version"] = gin.H{"type": "string", "description": "可选版本号（如 1.0.0）"}
+			props["groups"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "description": "可选任务分组过滤"}
+			props["tasks"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "description": "可选任务名过滤"}
+			props["optionValues"] = gin.H{"type": "object", "description": "可选 option 取值映射"}
+			props["displayMode"] = gin.H{"type": "string", "enum": []string{"force_16_9", "widescreen_roi", "none"}, "description": "默认 force_16_9"}
+			props["includeAgent"] = gin.H{"type": "boolean", "description": "默认 true"}
+			props["pruneUnusedImages"] = gin.H{"type": "boolean", "description": "默认 true"}
+			props["publishNow"] = gin.H{"type": "boolean", "description": "是否立即签名并发布为可安装插件版本（默认 true）"}
 		default:
 			required = []string{"query"}
 		}
@@ -163,6 +202,110 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 		}
 		s, err := sandboxWriteFile(ctx, w.sandboxCfg, c.File, c.Content)
 		return none, toolAnswer(s, err)
+	case "inspect_mfw_project":
+		cached, err := resolveMfwSource(ctx, c.ImportToken, c.GithubURL, c.Ref)
+		if err != nil {
+			return none, toolAnswer("", err)
+		}
+		proj := cached.Parsed
+		resp := mfwInspectResponse{
+			ImportToken:    cached.Token,
+			SuggestedID:    sanitizePluginID(cached.SourceName),
+			Name:           proj.Name,
+			Description:    proj.Description,
+			Version:        proj.Version,
+			HasAgent:       len(proj.AgentFiles) > 0,
+			AgentEntry:     proj.AgentEntry,
+			AgentFileCount: len(proj.AgentFiles),
+			PipelineCount:  len(proj.PipelineNodes),
+			ImageCount:     len(proj.Images),
+			Groups:         proj.Groups,
+			Tasks:          proj.TaskSummaries,
+			Options:        proj.Options,
+		}
+		return none, toolAnswer(string(encoded(resp)), nil)
+	case "convert_mfw_project":
+		if ro {
+			return none, toolAnswer("", errors.New("当前处于只读模式，不允许打包发布插件"))
+		}
+		cached, err := resolveMfwSource(ctx, c.ImportToken, c.GithubURL, c.Ref)
+		if err != nil {
+			return none, toolAnswer("", err)
+		}
+		proj := cached.Parsed
+		pid := strings.TrimSpace(c.PluginID)
+		if pid == "" {
+			pid = sanitizePluginID(cached.SourceName)
+		}
+		if !identifier.MatchString(pid) {
+			return none, toolAnswer("", errors.New("pluginId 格式无效（须以小写字母开头，仅含小写字母、数字、._-）"))
+		}
+		pname := strings.TrimSpace(c.Name)
+		if pname == "" {
+			pname = proj.Name
+		}
+		ver := strings.TrimSpace(c.Version)
+		if ver == "" {
+			ver = proj.Version
+		}
+		if ver == "" {
+			ver = "1.0.0"
+		}
+		req := mfwImportDraftRequest{
+			ImportToken:       cached.Token,
+			Groups:            c.Groups,
+			Tasks:             c.Tasks,
+			Options:           c.OptionValues,
+			DisplayMode:       c.DisplayMode,
+			IncludeAgent:      c.IncludeAgent,
+			PruneUnusedImages: c.PruneUnusedImages,
+		}
+		archive, manifest, err := buildMfwPluginArchive(proj, pid, pname, ver, req)
+		if err != nil {
+			return none, toolAnswer("", err)
+		}
+		publishNow := true
+		if c.PublishNow != nil {
+			publishNow = *c.PublishNow
+		}
+		if publishNow && w.srv != nil && db != nil {
+			signed := w.srv.signedVersion(manifest, archive)
+			pubErr := db.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Plugin{
+					ID:    manifest.ID,
+					Draft: signed.Manifest,
+				}).Error; err != nil {
+					return err
+				}
+				if _, err := previousVersion(tx, manifest); err != nil {
+					return err
+				}
+				return tx.Create(&signed).Error
+			})
+			if pubErr != nil {
+				return none, toolAnswer("", pubErr)
+			}
+			return none, toolAnswer(string(encoded(gin.H{
+				"published":   true,
+				"pluginId":    manifest.ID,
+				"name":        manifest.Name,
+				"version":     manifest.Version,
+				"taskCount":   len(manifest.Tasks),
+				"archiveSize": len(archive),
+				"hasAgent":    manifest.Agent != nil,
+				"display":     manifest.Display,
+			})), nil)
+		}
+		return none, toolAnswer(string(encoded(gin.H{
+			"published":   false,
+			"pluginId":    manifest.ID,
+			"name":        manifest.Name,
+			"version":     manifest.Version,
+			"taskCount":   len(manifest.Tasks),
+			"archiveSize": len(archive),
+			"hasAgent":    manifest.Agent != nil,
+			"display":     manifest.Display,
+		})), nil)
 	case "parallel_review":
 		return none, w.review(ctx, c, graph)
 	case "todo_write", "todo_read":
@@ -332,8 +475,8 @@ func (w *assistWorkspace) save(ctx context.Context, img *WorkflowImage) error {
 		if err != nil {
 			return err
 		}
-		if len(names) >= 997 || size+int64(len(img.Content)) > 64<<20 {
-			return errors.New("图片资源数量或总大小超限")
+		if size+int64(len(img.Content)) > 256<<20 {
+			return errors.New("图片资源总大小超过 256 MiB")
 		}
 		used := map[string]bool{}
 		for _, v := range names {
@@ -355,6 +498,63 @@ func (w *assistWorkspace) save(ctx context.Context, img *WorkflowImage) error {
 	if err == nil {
 		w.revision++
 		w.emit("resources", gin.H{"revision": w.revision, "images": append(names, *img)})
+	}
+	return err
+}
+
+func (w *assistWorkspace) saveImagesBatch(ctx context.Context, imgs []WorkflowImage) error {
+	if len(imgs) == 0 || w.db == nil || w.plugin == "" || w.plugin == "_unsaved" || w.plugin == "_global" {
+		return nil
+	}
+	var allNames []WorkflowImage
+	var added int
+	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var draft WorkflowDraft
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&draft, "plugin_id = ?", w.plugin).Error; err != nil {
+			return err
+		}
+		existing, err := workflowImages(tx, w.plugin, false)
+		if err != nil {
+			return err
+		}
+		used := make(map[string]bool, len(existing))
+		for _, v := range existing {
+			used[strings.ToLower(v.Name)] = true
+		}
+		var toInsert []WorkflowImage
+		for _, img := range imgs {
+			key := strings.ToLower(strings.TrimSpace(img.Name))
+			if key == "" || used[key] || !imageName(img.Name) {
+				continue
+			}
+			used[key] = true
+			img.PluginID = w.plugin
+			toInsert = append(toInsert, img)
+		}
+		allNames = existing
+		if len(toInsert) == 0 {
+			return nil
+		}
+		if err := tx.CreateInBatches(toInsert, 50).Error; err != nil {
+			return err
+		}
+		added = len(toInsert)
+		for _, ins := range toInsert {
+			allNames = append(allNames, WorkflowImage{
+				PluginID: ins.PluginID,
+				Name:     ins.Name,
+				Width:    ins.Width,
+				Height:   ins.Height,
+			})
+		}
+		draft.Revision++
+		return tx.Model(&draft).Update("revision", draft.Revision).Error
+	})
+	if err == nil && added > 0 {
+		w.revision++
+		if w.emit != nil {
+			w.emit("resources", gin.H{"revision": w.revision, "images": allNames})
+		}
 	}
 	return err
 }

@@ -1112,10 +1112,22 @@ type aiToolCall struct {
 	Selector    string                 `json:"selector,omitempty"`
 	JS          string                 `json:"js,omitempty"`
 	Index       int                    `json:"index,omitempty"`
-	Command     string                 `json:"command,omitempty"`
-	Cwd         string                 `json:"cwd,omitempty"`
-	File        string                 `json:"file,omitempty"`
-	Content     string                 `json:"content,omitempty"`
+	Command           string            `json:"command,omitempty"`
+	Cwd               string            `json:"cwd,omitempty"`
+	File              string            `json:"file,omitempty"`
+	Content           string            `json:"content,omitempty"`
+	GithubURL         string            `json:"githubUrl,omitempty"`
+	Ref               string            `json:"ref,omitempty"`
+	ImportToken       string            `json:"importToken,omitempty"`
+	Groups            []string          `json:"groups,omitempty"`
+	OptionValues      map[string]string `json:"optionValues,omitempty"`
+	DisplayMode       string            `json:"displayMode,omitempty"`
+	IncludeAgent      *bool             `json:"includeAgent,omitempty"`
+	PruneUnusedImages *bool             `json:"pruneUnusedImages,omitempty"`
+	PluginID          string            `json:"pluginId,omitempty"`
+	Version           string            `json:"version,omitempty"`
+	PublishNow        *bool             `json:"publishNow,omitempty"`
+	Orientation       string            `json:"orientation,omitempty"`
 }
 
 func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool, hasTestRecognition bool) []aiToolDefinition {
@@ -1455,6 +1467,25 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 				},
 			})
 		}
+		if !readOnlyMode && deviceCtx.AllowControl && deviceCtx.SupportsControl {
+			tools = append(tools, aiToolDefinition{
+				Type: "function",
+				Function: aiToolFunctionSchema{
+					Name:        "device_display",
+					Description: "切换真机虚拟分辨率与方向（如切换为 16:9 横屏 720x1280 以适配游戏/MFW 插件）或恢复系统默认分辨率。",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"op":          map[string]any{"type": "string", "enum": []string{"set_16_9", "reset"}, "description": "操作类型：set_16_9 切为 16:9 横屏（默认 720x1280），reset 恢复系统默认分辨率与旋转设置"},
+							"width":       map[string]any{"type": "integer", "description": "可选短边像素宽（默认 720，范围 360-2160）"},
+							"height":      map[string]any{"type": "integer", "description": "可选长边像素高（默认 1280，范围 640-4096）"},
+							"orientation": map[string]any{"type": "string", "enum": []string{"landscape", "portrait", "keep"}, "description": "可选方向，默认 landscape"},
+						},
+						"required": []string{"op"},
+					},
+				},
+			})
+		}
 		if hasTestRecognition {
 			tools = append(tools, aiToolDefinition{
 				Type: "function",
@@ -1727,6 +1758,29 @@ func describeToolCall(call aiToolCall) string {
 			return "执行真机 Shell：" + cmd
 		}
 		return "执行真机 Shell"
+	case "device_display":
+		if strings.EqualFold(strings.TrimSpace(call.Op), "reset") {
+			return "恢复真机默认分辨率"
+		}
+		return "切换真机为 16:9 横屏模式"
+	case "inspect_mfw_project":
+		if u := strings.TrimSpace(call.GithubURL); u != "" {
+			return "解析 MFW 项目：" + u
+		}
+		return "解析 MFW 项目结构"
+	case "import_mfw_to_draft":
+		if len(call.Groups) > 0 {
+			return "导入 MFW 分组到画布：" + strings.Join(call.Groups, "、")
+		}
+		if len(call.Tasks) > 0 {
+			return fmt.Sprintf("导入 %d 个 MFW 任务到画布", len(call.Tasks))
+		}
+		return "导入 MFW 任务到当前画布"
+	case "convert_mfw_project":
+		if id := strings.TrimSpace(call.PluginID); id != "" {
+			return "打包转换 MFW 插件：" + id
+		}
+		return "打包转换 MFW 项目为插件"
 	case "upsert_node":
 		if call.Node != nil {
 			name := strings.TrimSpace(call.Node.Label)
@@ -2400,6 +2454,32 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allo
 				Summary:    "执行完成",
 				TextForLLM: "Shell 输出：\n" + data,
 			}
+
+		case "device_display":
+			if !allowControl {
+				msg := "用户未开启「允许 AI 操控真机」，无法调整真机分辨率与方向。"
+				return aiToolOutput{OK: false, Summary: "未授权操控真机", TextForLLM: msg}
+			}
+			op := strings.ToLower(strings.TrimSpace(call.Op))
+			var payload remoteActionPayload
+			if op == "reset" {
+				payload = remoteActionPayload{Action: "reset_display"}
+			} else {
+				payload = remoteActionPayload{
+					Action:      "set_display",
+					Width:       call.Width,
+					Height:      call.Height,
+					Orientation: call.Orientation,
+				}
+			}
+			data, err := s.executeRemoteActionWithData(ctx, deviceID, payload)
+			if err != nil {
+				return aiToolOutput{OK: false, Summary: err.Error(), TextForLLM: "真机显示设置失败：" + err.Error()}
+			}
+			if op == "reset" {
+				return aiToolOutput{OK: true, Summary: "已恢复默认分辨率", TextForLLM: "已恢复真机默认分辨率与旋转设置。" + data}
+			}
+			return aiToolOutput{OK: true, Summary: "已切换 16:9 横屏", TextForLLM: "已切换真机虚拟分辨率与方向，调试或运行结束后请记得恢复默认分辨率。" + data}
 
 		default:
 			msg := fmt.Sprintf("未知工具：%s", call.Tool)
@@ -3530,7 +3610,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		}
 	}
 	sandboxCfg := resolveAISandboxConfig(c.Request.Context(), s.db)
-	ws := &assistWorkspace{db: s.db, plugin: pluginID, plugins: selectedPlugins, global: input.GlobalSearch, allowSandbox: input.AllowSandbox && !input.ReadOnly, sandboxCfg: sandboxCfg, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
+	ws := &assistWorkspace{srv: s, db: s.db, plugin: pluginID, plugins: selectedPlugins, global: input.GlobalSearch, allowSandbox: input.AllowSandbox && !input.ReadOnly, sandboxCfg: sandboxCfg, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
 	if isUnsaved {
 		ws.revision = 0
 	} else if ws.revision == 0 && input.TaskID == "" {

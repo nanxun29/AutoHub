@@ -1,0 +1,142 @@
+package dev.autohub.app
+
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.NativeLibrary
+import com.sun.jna.Pointer
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+private interface MaaAgentNative : Library {
+    fun MaaAgentClientCreateV2(identifier: Pointer?): Pointer?
+    fun MaaAgentClientDestroy(client: Pointer)
+    fun MaaAgentClientIdentifier(client: Pointer, buffer: Pointer): Byte
+    fun MaaAgentClientBindResource(client: Pointer, resource: Pointer): Byte
+    fun MaaAgentClientRegisterResourceSink(client: Pointer, resource: Pointer): Byte
+    fun MaaAgentClientRegisterControllerSink(client: Pointer, controller: Pointer): Byte
+    fun MaaAgentClientRegisterTaskerSink(client: Pointer, tasker: Pointer): Byte
+    fun MaaAgentClientConnect(client: Pointer): Byte
+    fun MaaAgentClientDisconnect(client: Pointer): Byte
+    fun MaaAgentClientConnected(client: Pointer): Byte
+}
+
+internal class MaaAgentSession private constructor(
+    private val native: MaaAgentNative,
+    private val client: Pointer,
+    private val process: Process,
+) : AutoCloseable {
+    companion object {
+        private val activeSession = AtomicReference<MaaAgentSession?>(null)
+
+        fun stopActive() {
+            activeSession.getAndSet(null)?.close()
+        }
+
+        fun startIfPresent(
+            workDir: File,
+            pythonRoot: File,
+            libraryDirectory: String,
+            maa: Maa,
+            resource: Pointer,
+            controller: Pointer,
+            tasker: Pointer,
+            report: (String) -> Unit,
+        ): MaaAgentSession? {
+            val marker = File(workDir, AGENT_MARKER)
+            if (!marker.isFile) return null
+            val cfg = JSONObject(marker.readText())
+            val entryRel = cfg.optString("entry", "agent/main.py").trim().ifEmpty { "agent/main.py" }
+            val entryFile = File(workDir, entryRel)
+            check(entryFile.isFile) { "插件缺少 Python Agent 入口：$entryRel" }
+
+            val pyBin = PythonRuntime.findPythonBinary(pythonRoot)
+                ?: error("内置 Python 运行时未找到 python3 可执行文件")
+            val pyHome = PythonRuntime.findPythonHome(pythonRoot)
+            val siteDirs = PythonRuntime.findSitePackages(pythonRoot)
+
+            val libFile = File(libraryDirectory, "libMaaAgentClient.so")
+            check(libFile.isFile) { "APK 缺少 libMaaAgentClient.so 原生库" }
+            NativeLibrary.addSearchPath("MaaAgentClient", libraryDirectory)
+            val agentNative = Native.load("MaaAgentClient", MaaAgentNative::class.java)
+
+            val client = checkNotNull(agentNative.MaaAgentClientCreateV2(null)) { "无法创建 MaaAgentClient" }
+            var process: Process? = null
+            try {
+                val idBuf = checkNotNull(maa.MaaStringBufferCreate()) { "无法创建标识符缓冲区" }
+                val socketId = try {
+                    check(agentNative.MaaAgentClientIdentifier(client, idBuf).toInt() != 0) { "无法获取 Agent Socket ID" }
+                    maa.MaaStringBufferGet(idBuf)
+                } finally {
+                    maa.MaaStringBufferDestroy(idBuf)
+                }
+                check(socketId.isNotBlank()) { "Agent Socket ID 为空" }
+
+                check(agentNative.MaaAgentClientBindResource(client, resource).toInt() != 0) { "无法绑定 Agent 资源" }
+                agentNative.MaaAgentClientRegisterResourceSink(client, resource)
+                agentNative.MaaAgentClientRegisterControllerSink(client, controller)
+                agentNative.MaaAgentClientRegisterTaskerSink(client, tasker)
+
+                val pb = ProcessBuilder(pyBin.absolutePath, "-u", entryFile.absolutePath, socketId)
+                    .directory(workDir)
+                    .redirectErrorStream(true)
+                val env = pb.environment()
+                env["PYTHONHOME"] = pyHome.absolutePath
+                val pythonPathParts = mutableListOf<String>()
+                entryFile.parentFile?.absolutePath?.let { pythonPathParts.add(it) }
+                pythonPathParts.add(workDir.absolutePath)
+                siteDirs.forEach { pythonPathParts.add(it.absolutePath) }
+                env["PYTHONPATH"] = pythonPathParts.joinToString(File.pathSeparator)
+
+                val ldParts = mutableListOf(libraryDirectory)
+                File(pyHome, "lib").takeIf { it.isDirectory }?.let { ldParts.add(it.absolutePath) }
+                siteDirs.map { File(it, "chaquopy/lib") }.filter { it.isDirectory }.forEach { ldParts.add(it.absolutePath) }
+                env["LD_LIBRARY_PATH"] = ldParts.joinToString(File.pathSeparator)
+                env["MAAFW_BINARY_PATH"] = libraryDirectory
+                env["PYTHONUNBUFFERED"] = "1"
+                env["HOME"] = workDir.absolutePath
+
+                report("正在启动 Python Agent（$entryRel）…")
+                val proc = pb.start()
+                process = proc
+
+                Thread {
+                    runCatching {
+                        proc.inputStream.bufferedReader().useLines { lines ->
+                            lines.forEach { line ->
+                                val trimmed = line.trim()
+                                if (trimmed.isNotEmpty() && (trimmed.contains("ERROR", true) || trimmed.contains("Traceback", true) || trimmed.contains("AgentServer", true))) {
+                                    report("Agent · ${trimmed.take(200)}")
+                                }
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+
+                val connected = agentNative.MaaAgentClientConnect(client).toInt() != 0
+                check(connected) { "无法连接到 Python Agent 进程（请检查脚本依赖或错误日志）" }
+                report("Python Agent 已连接")
+                val session = MaaAgentSession(agentNative, client, proc)
+                activeSession.set(session)
+                return session
+            } catch (err: Throwable) {
+                process?.let { killProcessTree(it) }
+                runCatching { agentNative.MaaAgentClientDisconnect(client) }
+                runCatching { agentNative.MaaAgentClientDestroy(client) }
+                throw err
+            }
+        }
+    }
+
+    override fun close() {
+        activeSession.compareAndSet(this, null)
+        runCatching { native.MaaAgentClientDisconnect(client) }
+        runCatching {
+            if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                killProcessTree(process)
+            }
+        }
+        runCatching { native.MaaAgentClientDestroy(client) }
+    }
+}

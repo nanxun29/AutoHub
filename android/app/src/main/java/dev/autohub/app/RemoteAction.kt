@@ -25,7 +25,7 @@ private fun processPid(process: java.lang.Process): Int? = runCatching {
     field.getInt(process)
 }.getOrNull()
 
-private fun killProcessTree(process: java.lang.Process) {
+internal fun killProcessTree(process: java.lang.Process) {
     val rootPid = processPid(process)
     if (rootPid != null && rootPid > 1) {
         runCatching {
@@ -292,6 +292,40 @@ internal fun executeRemoteAction(payloadJson: String): String {
                 } finally {
                     tracker.process.compareAndSet(process, null)
                 }
+            }
+            "set_display" -> {
+                val w = obj.optInt("width", 720).coerceIn(360, 2160)
+                val h = obj.optInt("height", 1280).coerceIn(640, 3840)
+                val orientation = obj.optString("orientation", "landscape").trim().lowercase()
+                val prevAccel = runCatching {
+                    runShellCommand("/system/bin/settings", "get", "system", "accelerometer_rotation", tracker = tracker).trim()
+                }.getOrDefault("")
+                val prevRot = runCatching {
+                    runShellCommand("/system/bin/settings", "get", "system", "user_rotation", tracker = tracker).trim()
+                }.getOrDefault("")
+                runShellCommand("/system/bin/wm", "size", "${w}x${h}", tracker = tracker)
+                if (orientation == "landscape") {
+                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", "0", tracker = tracker) }
+                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "user_rotation", "1", tracker = tracker) }
+                } else if (orientation == "portrait") {
+                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", "0", tracker = tracker) }
+                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "user_rotation", "0", tracker = tracker) }
+                }
+                return JSONObject().put("accel", prevAccel).put("rotation", prevRot).put("size", "${w}x${h}").toString()
+            }
+            "reset_display" -> {
+                runShellCommand("/system/bin/wm", "size", "reset", tracker = tracker)
+                val accel = obj.optString("accel").trim()
+                val rot = obj.optString("rotation").trim()
+                if (accel == "0" || accel == "1") {
+                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", accel, tracker = tracker) }
+                } else {
+                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", "1", tracker = tracker) }
+                }
+                if (rot in listOf("0", "1", "2", "3")) {
+                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "user_rotation", rot, tracker = tracker) }
+                }
+                return JSONObject().put("reset", true).toString()
             }
             else -> error("不支持的远程操作类型：$action")
         }
