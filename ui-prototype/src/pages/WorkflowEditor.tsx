@@ -34,9 +34,9 @@ import { Field, RecognitionFields, VectorInputs, modelKind, recognitionLabels, t
 import './WorkflowEditor.css';
 import type { Receiver } from './NotificationSettings';
 import AIAssistModal from './AIAssistModal';
-import { AIActFields, DefaultsFields, HttpRequestFields, SetVariableFields, SubflowCallFields, WebViewFields, type AIActSpec, type HttpRequestSpec, type SubflowCallSpec, type SubflowSummary, type VariableSpec, type WebViewSpec, type WorkflowDefaults } from './WorkflowAuxPanels';
+import { AIActFields, DefaultsFields, HttpRequestFields, SetVariableFields, SharedVarFields, SubflowCallFields, WebViewFields, type AIActSpec, type HttpRequestSpec, type SharedVarSpec, type SubflowCallSpec, type SubflowSummary, type VariableSpec, type WebViewSpec, type WorkflowDefaults } from './WorkflowAuxPanels';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ScreenOff' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'CallSubflow';
+type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ScreenOff' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'SharedVar' | 'CallSubflow';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[]; saveAs?: string; autoInput?: boolean };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
@@ -89,6 +89,7 @@ type Step = RecognitionSpec & {
   variable?: VariableSpec;
   http?: HttpRequestSpec;
   webview?: WebViewSpec;
+  sharedVar?: SharedVarSpec;
   subflow?: SubflowCallSpec;
   saveAs?: string;
   saveRegex?: string;
@@ -128,7 +129,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; elapsed?:number; breaks: st
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
   DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', RestoreApp:'恢复应用到前台', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
-  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', WebView: 'WebView DOM', CallSubflow: '调用子流程', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ScreenOff: '息屏锁屏', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
+  MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', WebView: 'WebView DOM', SharedVar: '跨设备共享变量', CallSubflow: '调用子流程', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ScreenOff: '息屏锁屏', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
 };
 const keyPresets = [
   { value: 4, label: '返回 (4)' }, { value: 3, label: '主页 (3)' }, { value: 187, label: '多任务 (187)' },
@@ -141,7 +142,7 @@ const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
   DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, RestoreApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
-  InputText: FontSizeOutlined, TypeKeys: KeyOutlined, WebView: CodeOutlined, CallSubflow: ApartmentOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ScreenOff: PoweroffOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
+  InputText: FontSizeOutlined, TypeKeys: KeyOutlined, WebView: CodeOutlined, SharedVar: ApiOutlined, CallSubflow: ApartmentOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ScreenOff: PoweroffOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
 };
 const recognitionIcons: Record<RecognitionSpec['recognition'], typeof AimOutlined> = {
   DirectHit: CheckCircleOutlined, ColorMatch: HighlightOutlined, TemplateMatch: PictureOutlined, OCR: ScanOutlined,
@@ -163,6 +164,7 @@ function actionDefaults(action: ActionType): Partial<Step> {
     variable: action === 'SetVariable' ? { name: '', value: '', op: 'set' } : undefined,
     http: action === 'HttpRequest' ? { method: 'GET', url: '', timeoutSeconds: 15 } : undefined,
     webview: action === 'WebView' ? { op: 'click' } : undefined,
+    sharedVar: action === 'SharedVar' ? { op: 'get', key: '' } : undefined,
     subflow: action === 'CallSubflow' ? { subflowId: '' } : undefined,
     intervention: action === 'WaitForOperator' || action === 'NotifyQR'
       ? { mode: action === 'NotifyQR' ? 'qr' : 'manual', seconds: 180 } : undefined };
@@ -777,6 +779,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {step.action === 'AIAct' && <AIActFields value={step.ai} update={(ai) => update({ ai })} />}
     {step.action === 'SetVariable' && <SetVariableFields value={step.variable} update={(variable) => update({ variable })} />}
     {step.action === 'HttpRequest' && <HttpRequestFields value={step.http} update={(http) => update({ http })} />}
+    {step.action === 'SharedVar' && <SharedVarFields value={step.sharedVar} update={(sharedVar) => update({ sharedVar })} />}
     {step.action === 'WebView' && <WebViewFields value={step.webview} devices={devices} preferredDevice={appDevice} update={(webview) => update({ webview })} />}
     {step.action === 'CallSubflow' && (
       <SubflowCallFields key={step.id}

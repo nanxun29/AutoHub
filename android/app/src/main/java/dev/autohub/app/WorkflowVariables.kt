@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal const val SET_VAR_ACTION = "AutoHubSetVar"
 internal const val TYPE_KEYS_ACTION = "AutoHubTypeKeys"
+internal const val SHARED_VAR_ACTION = "AutoHubSharedVar"
 
 internal class WorkflowVariables(
     private val nowMillis: () -> Long = System::currentTimeMillis,
@@ -16,6 +17,16 @@ internal class WorkflowVariables(
     fun set(name: String, value: String) {
         val key = name.trim()
         if (key.isNotEmpty()) values[key] = value
+    }
+
+    fun snapshotNonSecretJson(): String {
+        val obj = org.json.JSONObject()
+        for ((k, v) in values) {
+            val key = k.trim()
+            if (key.isEmpty() || key.startsWith("secret.", ignoreCase = true) || key.startsWith("__")) continue
+            obj.put(key, v)
+        }
+        return obj.toString()
     }
 
     fun get(name: String): String? {

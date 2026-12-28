@@ -76,6 +76,7 @@ import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
 import SecretSettings from './SecretSettings';
 import ScheduleSettings from './ScheduleSettings';
+import OrchestrationSettings from './OrchestrationSettings';
 import ActivityCenter from './console/ActivityCenter';
 import VersionLibrary from './VersionLibrary';
 import { ColumnHeightOutlined, HistoryOutlined, LogoutOutlined, RobotOutlined } from '@ant-design/icons';
@@ -138,6 +139,7 @@ const NAV_ICON_BY_PATH: Record<string, React.ReactNode> = {
   '/devices': NAV_ICONS.devices,
   '/plugins': NAV_ICONS.plugins,
   '/tasks': NAV_ICONS.tasks,
+  '/orchestrations': NAV_ICONS.plugins,
   '/schedules': NAV_ICONS.schedules,
   '/logs': NAV_ICONS.logs,
   '/notifications': NAV_ICONS.notifications,
@@ -2543,6 +2545,7 @@ function Manager({
                 page.path !== '/diagnostics' &&
                 page.path !== '/notifications' &&
                 page.path !== '/schedules' &&
+                page.path !== '/orchestrations' &&
                 page.path !== '/ai' &&
                 (page.path !== '/plugins' || data.plugins.length > 0) && (
                   <Flex wrap align="center" justify="space-between" gap={10}>
@@ -2628,6 +2631,7 @@ function Manager({
               )}
 
               {page.path === '/notifications' && <NotificationSettings />}
+              {page.path === '/orchestrations' && <OrchestrationSettings devices={data.devices} versions={data.versions} />}
               {page.path === '/schedules' && <ScheduleSettings devices={data.devices} versions={data.versions} />}
 
               {/* /settings with X14 Notification Preferences + V01 Glossary + existing groups */}

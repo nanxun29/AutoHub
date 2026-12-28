@@ -57,6 +57,9 @@ var aiSessionsSchema string
 //go:embed ai_max_tokens_schema.sql
 var aiMaxTokensSchema string
 
+//go:embed orchestrations_schema.sql
+var orchestrationsSchema string
+
 type server struct {
 	uninstallPeers sync.Map
 	launchers      sync.Map // device ID -> *launcherPeer
@@ -72,6 +75,8 @@ type server struct {
 	debug          debugHub
 	clawbot        *clawbotManager
 	draftDebug     draftDebugStore
+	sharedVars     sharedVarHub
+	orchestrator   orchestratorHub
 }
 
 func main() {
@@ -155,7 +160,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema, "ALTER TABLE pairing_codes ADD COLUMN IF NOT EXISTS target_device_id text NOT NULL DEFAULT ''", globalSecretsSchema, webhooksSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS auto_update_plugins boolean NOT NULL DEFAULT true", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pre_hook jsonb, ADD COLUMN IF NOT EXISTS post_hook jsonb"} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema, "ALTER TABLE pairing_codes ADD COLUMN IF NOT EXISTS target_device_id text NOT NULL DEFAULT ''", globalSecretsSchema, webhooksSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS auto_update_plugins boolean NOT NULL DEFAULT true", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pre_hook jsonb, ADD COLUMN IF NOT EXISTS post_hook jsonb", orchestrationsSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -240,8 +245,22 @@ func (s *server) routes(web string) *gin.Engine {
 	device.PUT("/interventions/:id", s.finishIntervention)
 	device.POST("/ai/step", s.deviceAIStep)
 	device.POST("/http-proxy", s.deviceHTTPProxy)
+	device.PUT("/shared-vars", s.deviceSetSharedVar)
+	device.GET("/shared-vars", s.deviceGetSharedVar)
+	device.DELETE("/shared-vars", s.deviceDeleteSharedVar)
 	device.GET("/self-update/:token", s.downloadSelfUpdateAPK)
 	admin := api.Group("", s.requireAdmin)
+	admin.GET("/shared-vars", s.adminListSharedVars)
+	admin.PUT("/shared-vars", s.adminSetSharedVar)
+	admin.DELETE("/shared-vars", s.adminDeleteSharedVar)
+	admin.GET("/orchestrations", s.listOrchestrations)
+	admin.POST("/orchestrations", s.saveOrchestration)
+	admin.PUT("/orchestrations/:id", s.saveOrchestration)
+	admin.DELETE("/orchestrations/:id", s.deleteOrchestration)
+	admin.POST("/orchestrations/:id/run", s.triggerOrchestration)
+	admin.GET("/orchestration-runs", s.listOrchestrationRuns)
+	admin.GET("/orchestration-runs/:id", s.getOrchestrationRun)
+	admin.POST("/orchestration-runs/:id/stop", s.stopOrchestrationRunHandler)
 	admin.POST("/session/refresh", s.renewSession)
 	admin.DELETE("/session", func(c *gin.Context) { s.cookie(c, "", -1); c.Status(204) })
 	admin.GET("/workspace", s.workspace)

@@ -128,6 +128,7 @@ type Schedule struct {
 	DeviceIDs        JSON       `json:"deviceIds"`
 	PluginID         string     `json:"pluginId"`
 	ActionID         string     `json:"actionId"`
+	OrchestrationID  string     `gorm:"column:orchestration_id" json:"orchestrationId,omitempty"`
 	TaskName         string     `json:"taskName"`
 	Count            int        `json:"count"`
 	TimeOfDay        string     `json:"timeOfDay"`
@@ -371,6 +372,7 @@ func (s *server) saveSchedule(c *gin.Context) {
 		DeviceIDs        []string          `json:"deviceIds"`
 		PluginID         string            `json:"pluginId"`
 		ActionID         string            `json:"actionId"`
+		OrchestrationID  string            `json:"orchestrationId"`
 		TaskName         string            `json:"taskName"`
 		Count            int               `json:"count"`
 		TimeOfDay        string            `json:"timeOfDay"`
@@ -396,12 +398,13 @@ func (s *server) saveSchedule(c *gin.Context) {
 		return
 	}
 	input.Name = strings.TrimSpace(input.Name)
+	input.OrchestrationID = strings.TrimSpace(input.OrchestrationID)
 	if input.Name == "" || len(input.Name) > 80 {
 		fail(c, 400, "请填写有效的定时计划名称")
 		return
 	}
-	if len(input.DeviceIDs) == 0 || input.PluginID == "" || input.ActionID == "" {
-		fail(c, 400, "请选择至少一台设备和要执行的插件任务")
+	if input.OrchestrationID == "" && (len(input.DeviceIDs) == 0 || input.PluginID == "" || input.ActionID == "") {
+		fail(c, 400, "请选择至少一台设备和要执行的插件任务，或选择一个多设备联动编排")
 		return
 	}
 	if !scheduleTimePattern.MatchString(input.TimeOfDay) {
@@ -460,6 +463,9 @@ func (s *server) saveSchedule(c *gin.Context) {
 		postHookJSON = &j
 	}
 	id := c.Param("id")
+	if input.DeviceIDs == nil {
+		input.DeviceIDs = []string{}
+	}
 	sched := Schedule{
 		SchedulePolicy:   input.SchedulePolicy,
 		ID:               id,
@@ -468,6 +474,7 @@ func (s *server) saveSchedule(c *gin.Context) {
 		DeviceIDs:        encoded(input.DeviceIDs),
 		PluginID:         input.PluginID,
 		ActionID:         input.ActionID,
+		OrchestrationID:  input.OrchestrationID,
 		TaskName:         strings.TrimSpace(input.TaskName),
 		Count:            input.Count,
 		TimeOfDay:        input.TimeOfDay,
@@ -573,6 +580,18 @@ func (s *server) triggerScheduleNow(c *gin.Context) {
 	if report(c, s.db.First(&sched, "id = ?", c.Param("id")).Error) {
 		return
 	}
+	if strings.TrimSpace(sched.OrchestrationID) != "" {
+		var schedVars map[string]string
+		_ = json.Unmarshal(sched.Vars, &schedVars)
+		orchRun, err := s.startOrchestrationRun(c.Request.Context(), sched.OrchestrationID, "schedule", schedVars)
+		if report(c, err) {
+			return
+		}
+		now := time.Now()
+		_ = s.db.Model(&sched).Updates(map[string]any{"last_run_at": now, "last_status": "started", "last_error": ""}).Error
+		c.JSON(200, gin.H{"started": 1, "skipped": []string{}, "orchestrationRunId": orchRun.ID})
+		return
+	}
 	var started int
 	var skipped []string
 	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
@@ -589,7 +608,9 @@ func (s *server) triggerScheduleNow(c *gin.Context) {
 // Commit the occurrence, its commands and the next deadline together. A crash
 // before commit leaves the old deadline due for the next poll.
 func (s *server) dispatchDue(ctx context.Context, sched Schedule, now time.Time) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var orchToStart string
+	var orchVars map[string]string
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current Schedule
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("id=? AND enabled AND next_run_at=? AND next_run_at<=?", sched.ID, sched.NextRunAt, now).First(&current).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -613,11 +634,25 @@ func (s *server) dispatchDue(ctx context.Context, sched Schedule, now time.Time)
 		if current.missed(now) {
 			return tx.Model(&current).Updates(map[string]any{"last_run_at": now, "last_status": "skipped", "last_error": "已超过补偿窗口", "next_run_at": next}).Error
 		}
+		if strings.TrimSpace(current.OrchestrationID) != "" {
+			orchToStart = current.OrchestrationID
+			_ = json.Unmarshal(current.Vars, &orchVars)
+			return tx.Model(&current).Updates(map[string]any{"last_run_at": now, "last_status": "started", "last_error": "", "next_run_at": next}).Error
+		}
 		if _, _, err := dispatchSchedule(tx, current); err != nil {
 			return err
 		}
 		return tx.Model(&current).Update("next_run_at", next).Error
 	})
+	if err != nil {
+		return err
+	}
+	if orchToStart != "" {
+		if _, startErr := s.startOrchestrationRun(ctx, orchToStart, "schedule", orchVars); startErr != nil {
+			_ = s.db.WithContext(ctx).Model(&Schedule{}).Where("id = ?", sched.ID).Updates(map[string]any{"last_status": "failed", "last_error": shortText(startErr.Error(), 300)}).Error
+		}
+	}
+	return nil
 }
 
 func dispatchSchedule(db *gorm.DB, sched Schedule) (int, []string, error) {

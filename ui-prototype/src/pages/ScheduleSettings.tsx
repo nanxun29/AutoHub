@@ -47,6 +47,7 @@ type Schedule = SchedulePolicy & {
   deviceIds: string[];
   pluginId: string;
   actionId: string;
+  orchestrationId?: string;
   taskName: string;
   count: number;
   timeOfDay: string;
@@ -68,6 +69,8 @@ type Schedule = SchedulePolicy & {
 type ScheduleForm = SchedulePolicy & {
   name: string;
   enabled: boolean;
+  targetMode?: 'plugin' | 'orchestration';
+  orchestrationId?: string;
   deviceIds: string[];
   pluginAction: string;
   count: number;
@@ -146,6 +149,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
   const [conflictsOnly, filterConflicts] = useState(false);
   const [group, setGroup] = useState<string>();
   const [rows, setRows] = useState<Schedule[]>([]);
+  const [orchs, setOrchs] = useState<{ id: string; name: string }[]>([]);
   const [receiverError, setReceiverError] = useState(false);
   const [receivers, setReceivers] = useState<Receiver[]>([]);
   const [editing, setEditing] = useState<Schedule | 'new'>();
@@ -153,6 +157,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<ScheduleForm>();
+  const targetMode = Form.useWatch('targetMode', form) ?? 'plugin';
 
   const latestByPlugin = new Map<string, WorkspaceData['versions'][number]>();
   for (const v of versions) {
@@ -182,13 +187,15 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
   }
   async function refresh() {
     try {
-      const [s, r] = await Promise.all([
+      const [s, r, oRes] = await Promise.all([
         api<Schedule[]>('/schedules'),
         api<Receiver[]>('/notifications').catch(() => null),
+        api<{ orchestrations: { id: string; name: string }[] }>('/orchestrations').catch(() => ({ orchestrations: [] })),
       ]);
       setRows(s);
       setReceiverError(r === null);
       if (r) setReceivers(r);
+      setOrchs(oRes.orchestrations ?? []);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -208,6 +215,7 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
       form.setFieldsValue({
         ...policyFields({ conflictPolicy:'queue', catchUpMinutes:30 }),
         enabled: true,
+        targetMode: 'plugin',
         count: 1,
         timeOfDay: '08:00',
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
@@ -227,8 +235,10 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
         ...policyFields(item),
         name: item.name,
         enabled: item.enabled,
+        targetMode: item.orchestrationId ? 'orchestration' : 'plugin',
+        orchestrationId: item.orchestrationId || undefined,
         deviceIds: item.deviceIds,
-        pluginAction: `${item.pluginId}:${item.actionId}`,
+        pluginAction: item.pluginId && item.actionId ? `${item.pluginId}:${item.actionId}` : '',
         count: item.count,
         timeOfDay: item.timeOfDay,
         timeZone: item.timeZone || '',
@@ -252,15 +262,17 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
     setSaving(true);
     setError('');
     try {
-      const [pluginId, actionId] = values.pluginAction.split(':');
-      const matched = taskOptions.find((t) => t.value === values.pluginAction);
+      const isOrch = values.targetMode === 'orchestration';
+      const [pluginId, actionId] = isOrch ? ['', ''] : (values.pluginAction || '').split(':');
+      const matched = isOrch ? undefined : taskOptions.find((t) => t.value === values.pluginAction);
       const body = {
         ...policyFields(values),
         name: values.name,
         enabled: values.enabled,
-        deviceIds: values.deviceIds,
+        deviceIds: isOrch ? [] : values.deviceIds,
         pluginId,
         actionId,
+        orchestrationId: isOrch ? (values.orchestrationId || '') : '',
         taskName: matched?.taskName ?? values.name,
         count: values.count,
         timeOfDay: values.timeOfDay,
@@ -393,12 +405,31 @@ export default function ScheduleSettings({ devices, versions }: { devices: Devic
               <Switch />
             </Form.Item>
           </Flex>
-          <Form.Item name="deviceIds" label="目标设备" rules={[{ required: true, message: '请至少选择一台设备' }]}>
-            <Select mode="multiple" placeholder="选择执行设备" options={devices.map((d) => ({ value: d.id, label: d.name }))} />
+          <Form.Item name="targetMode" label="执行目标">
+            <Select
+              options={[
+                { value: 'plugin', label: '单插件任务（可广播至多台设备）' },
+                { value: 'orchestration', label: '多设备联动编排' },
+              ]}
+            />
           </Form.Item>
-          <Form.Item name="pluginAction" label="插件任务" rules={[{ required: true, message: '请选择插件任务' }]}>
-            <Select placeholder="选择已发布的插件任务" options={taskOptions} />
-          </Form.Item>
+          {targetMode === 'orchestration' ? (
+            <Form.Item name="orchestrationId" label="多设备联动编排" rules={[{ required: true, message: '请选择联动编排' }]}>
+              <Select
+                placeholder="选择已创建的联动编排"
+                options={orchs.map((o) => ({ value: o.id, label: o.name }))}
+              />
+            </Form.Item>
+          ) : (
+            <>
+              <Form.Item name="deviceIds" label="目标设备" rules={[{ required: true, message: '请至少选择一台设备' }]}>
+                <Select mode="multiple" placeholder="选择执行设备" options={devices.map((d) => ({ value: d.id, label: d.name }))} />
+              </Form.Item>
+              <Form.Item name="pluginAction" label="插件任务" rules={[{ required: true, message: '请选择插件任务' }]}>
+                <Select placeholder="选择已发布的插件任务" options={taskOptions} />
+              </Form.Item>
+            </>
+          )}
           <Flex gap={12} wrap>
             <Form.Item name="timeOfDay" label="触发时间 (HH:MM)" rules={[{ required: true, pattern: /^([01]\d|2[0-3]):[0-5]\d$/, message: '格式如 08:30' }]}>
               <Input style={{ width: 130 }} placeholder="08:00" />

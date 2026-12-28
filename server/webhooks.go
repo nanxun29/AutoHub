@@ -37,6 +37,7 @@ type Webhook struct {
 	DeviceID        string     `gorm:"column:device_id" json:"deviceId"`
 	PluginID        string     `gorm:"column:plugin_id" json:"pluginId"`
 	ActionID        string     `gorm:"column:action_id" json:"actionId"`
+	OrchestrationID string     `gorm:"column:orchestration_id" json:"orchestrationId,omitempty"`
 	TaskName        string     `gorm:"column:task_name" json:"taskName"`
 	Count           int        `json:"count"`
 	Vars            JSON       `gorm:"type:jsonb" json:"vars"`
@@ -61,14 +62,15 @@ func (s *server) listWebhooks(c *gin.Context) {
 func (s *server) saveWebhook(c *gin.Context) {
 	noStore(c)
 	var input struct {
-		Name     string            `json:"name"`
-		DeviceID string            `json:"deviceId"`
-		PluginID string            `json:"pluginId"`
-		ActionID string            `json:"actionId"`
-		TaskName string            `json:"taskName"`
-		Count    int               `json:"count"`
-		Vars     map[string]string `json:"vars"`
-		Enabled  *bool             `json:"enabled"`
+		Name            string            `json:"name"`
+		DeviceID        string            `json:"deviceId"`
+		PluginID        string            `json:"pluginId"`
+		ActionID        string            `json:"actionId"`
+		OrchestrationID string            `json:"orchestrationId"`
+		TaskName        string            `json:"taskName"`
+		Count           int               `json:"count"`
+		Vars            map[string]string `json:"vars"`
+		Enabled         *bool             `json:"enabled"`
 	}
 	if !bind(c, &input) {
 		return
@@ -77,12 +79,13 @@ func (s *server) saveWebhook(c *gin.Context) {
 	deviceID := strings.TrimSpace(input.DeviceID)
 	pluginID := strings.TrimSpace(input.PluginID)
 	actionID := strings.TrimSpace(input.ActionID)
+	orchID := strings.TrimSpace(input.OrchestrationID)
 	if name == "" || len(name) > 120 {
 		fail(c, 400, "请输入 1-120 字的 Webhook 名称")
 		return
 	}
-	if deviceID == "" || pluginID == "" || actionID == "" {
-		fail(c, 400, "请选择目标设备、插件与任务入口")
+	if orchID == "" && (deviceID == "" || pluginID == "" || actionID == "") {
+		fail(c, 400, "请选择目标设备、插件与任务入口，或选择一个多设备联动编排")
 		return
 	}
 	count := input.Count
@@ -99,15 +102,23 @@ func (s *server) saveWebhook(c *gin.Context) {
 	}
 
 	db := s.db.WithContext(c.Request.Context())
-	var dev Device
-	if err := db.First(&dev, "id = ? AND revoked = false", deviceID).Error; err != nil {
-		fail(c, 404, "目标设备不存在")
-		return
-	}
-	var plugin Plugin
-	if err := db.First(&plugin, "id = ?", pluginID).Error; err != nil {
-		fail(c, 404, "目标插件不存在")
-		return
+	if orchID != "" {
+		var orch Orchestration
+		if err := db.First(&orch, "id = ?", orchID).Error; err != nil {
+			fail(c, 404, "目标联动编排不存在")
+			return
+		}
+	} else {
+		var dev Device
+		if err := db.First(&dev, "id = ? AND revoked = false", deviceID).Error; err != nil {
+			fail(c, 404, "目标设备不存在")
+			return
+		}
+		var plugin Plugin
+		if err := db.First(&plugin, "id = ?", pluginID).Error; err != nil {
+			fail(c, 404, "目标插件不存在")
+			return
+		}
 	}
 
 	id := strings.TrimSpace(c.Param("id"))
@@ -122,6 +133,7 @@ func (s *server) saveWebhook(c *gin.Context) {
 		existing.DeviceID = deviceID
 		existing.PluginID = pluginID
 		existing.ActionID = actionID
+		existing.OrchestrationID = orchID
 		existing.TaskName = taskName
 		existing.Count = count
 		existing.Vars = encoded(vars)
@@ -142,19 +154,20 @@ func (s *server) saveWebhook(c *gin.Context) {
 		enabled = *input.Enabled
 	}
 	rec := Webhook{
-		ID:        randomID(),
-		Name:      name,
-		TokenHash: digest(rawToken),
-		TokenHint: maskSecretValue(rawToken),
-		DeviceID:  deviceID,
-		PluginID:  pluginID,
-		ActionID:  actionID,
-		TaskName:  taskName,
-		Count:     count,
-		Vars:      encoded(vars),
-		Enabled:   enabled,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:              randomID(),
+		Name:            name,
+		TokenHash:       digest(rawToken),
+		TokenHint:       maskSecretValue(rawToken),
+		DeviceID:        deviceID,
+		PluginID:        pluginID,
+		ActionID:        actionID,
+		OrchestrationID: orchID,
+		TaskName:        taskName,
+		Count:           count,
+		Vars:            encoded(vars),
+		Enabled:         enabled,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if err := db.Create(&rec).Error; report(c, err) {
 		return
@@ -227,6 +240,25 @@ func (s *server) triggerWebhook(c *gin.Context) {
 	}
 	if !wh.Enabled {
 		fail(c, 403, "该 Webhook 已停用")
+		return
+	}
+
+	if strings.TrimSpace(wh.OrchestrationID) != "" {
+		mergedVars := map[string]string{}
+		_ = json.Unmarshal(wh.Vars, &mergedVars)
+		for k, v := range overrideVars {
+			mergedVars[k] = v
+		}
+		orchRun, err := s.startOrchestrationRun(c.Request.Context(), wh.OrchestrationID, "webhook", mergedVars)
+		if report(c, err) {
+			return
+		}
+		now := time.Now()
+		_ = db.Model(&Webhook{}).Where("id = ?", wh.ID).Updates(map[string]any{
+			"trigger_count":     gorm.Expr("trigger_count + 1"),
+			"last_triggered_at": now,
+		}).Error
+		c.JSON(200, gin.H{"ok": true, "orchestrationRunId": orchRun.ID, "status": orchRun.Status})
 		return
 	}
 

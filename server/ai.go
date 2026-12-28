@@ -1126,8 +1126,18 @@ type aiToolCall struct {
 	PruneUnusedImages *bool             `json:"pruneUnusedImages,omitempty"`
 	PluginID          string            `json:"pluginId,omitempty"`
 	Version           string            `json:"version,omitempty"`
-	PublishNow        *bool             `json:"publishNow,omitempty"`
-	Orientation       string            `json:"orientation,omitempty"`
+	PublishNow         *bool                `json:"publishNow,omitempty"`
+	Orientation        string               `json:"orientation,omitempty"`
+	OrchestrationID    string               `json:"orchestrationId,omitempty"`
+	OrchestrationRunID string               `json:"orchestrationRunId,omitempty"`
+	Description        string               `json:"description,omitempty"`
+	Stages             []OrchestrationStage `json:"stages,omitempty"`
+	Vars               map[string]string    `json:"vars,omitempty"`
+	Wait               *bool                `json:"wait,omitempty"`
+	Namespace          string               `json:"namespace,omitempty"`
+	Key                string               `json:"key,omitempty"`
+	Value              string               `json:"value,omitempty"`
+	TTLSeconds         int                  `json:"ttlSeconds,omitempty"`
 }
 
 func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool, hasTestRecognition bool) []aiToolDefinition {
@@ -1781,6 +1791,26 @@ func describeToolCall(call aiToolCall) string {
 			return "打包转换 MFW 插件：" + id
 		}
 		return "打包转换 MFW 项目为插件"
+	case "list_orchestrations":
+		return "查询多设备联动编排列表"
+	case "save_orchestration":
+		if n := strings.TrimSpace(call.Name); n != "" {
+			return "保存联动编排「" + n + "」"
+		}
+		return "保存多设备联动编排"
+	case "run_orchestration":
+		return "运行多设备联动编排"
+	case "stop_orchestration_run":
+		return "停止多设备联动执行"
+	case "shared_var":
+		op := strings.TrimSpace(call.Op)
+		if op == "" {
+			op = "list"
+		}
+		if k := strings.TrimSpace(call.Key); k != "" {
+			return fmt.Sprintf("共享变量 %s（%s）", op, k)
+		}
+		return "查询跨设备共享变量"
 	case "upsert_node":
 		if call.Node != nil {
 			name := strings.TrimSpace(call.Node.Label)

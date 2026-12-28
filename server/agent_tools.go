@@ -48,6 +48,13 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 			p.timeout = 60 * time.Second
 		case "convert_mfw_project":
 			p.timeout = 90 * time.Second
+		case "list_orchestrations":
+			p.parallel = true
+			p.timeout = 15 * time.Second
+		case "save_orchestration", "stop_orchestration_run", "shared_var":
+			p.timeout = 20 * time.Second
+		case "run_orchestration":
+			p.timeout = 180 * time.Second
 		case "sandbox_exec", "sandbox_write_file":
 			p.resources = []string{"sandbox/default"}
 			p.timeout = 60 * time.Second

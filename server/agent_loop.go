@@ -45,8 +45,9 @@ func (w *assistWorkspace) replan(messages []aiChatMessage, inputs []string) []ai
 }
 
 const advancedNodeGuide = `   - "SetVariable"（variable:{name:"var_name", op:"set"|"inc", value:"...", regex:"可选提取正则"}）
-   - 流程变量语法（在 InputText / TypeKeys / SetVariable / HttpRequest / AIAct 中通用）：支持索引 {{var[1]}} / {{var[-1]}}、切片 {{var[0:4]}} / {{var[-4:]}}、管道正则 {{var | regex('\d{6}')}}、替换 {{var | replace('\s+','')}}、拆分 {{var | split(',')[1]}}、trim/lower/upper/len/default('兜底') 及任意拼接如 {{a[0:2]}}-{{b[-2:]}}
+   - 流程变量语法（在 InputText / TypeKeys / SetVariable / HttpRequest / SharedVar / AIAct 中通用）：支持索引 {{var[1]}} / {{var[-1]}}、切片 {{var[0:4]}} / {{var[-4:]}}、管道正则 {{var | regex('\d{6}')}}、替换 {{var | replace('\s+','')}}、拆分 {{var | split(',')[1]}}、trim/lower/upper/len/default('兜底') 及任意拼接如 {{a[0:2]}}-{{b[-2:]}}
    - "HttpRequest"（http:{method:"POST", url:"https://...", headers:{}, body:"...", saveAs:"resp"}）
+   - "SharedVar"（跨设备/跨插件实时共享变量与等待信号，sharedVar:{op:"set"|"get"|"wait"|"delete", namespace:"可选，留空自动按当前联动隔离", key:"sms_code", value:"{{code}}", expected:"可选期望值", timeoutSeconds:60, saveAs:"code"}）
    - "AIAct"（ai:{prompt:"自然语言目标（支持 {{var}}）", maxSteps:3}，用于非标准弹窗/动态页面视觉操作）
    - "WaitForOperator"（人工接管/验证码：intervention:{mode:"code"|"manual", prompt:"...", seconds:180, saveAs:"sms_code", autoInput:true}）
    - "NotifyQR"（截屏推送扫码登录二维码：intervention:{mode:"qr", prompt:"请扫码登录", seconds:180, wait:true}）
@@ -140,6 +141,7 @@ func runWorkflowAssistAgent(
 		if !readOnlyMode && cb.Workspace.revision > 0 {
 			actionDoc.WriteString("导入或转换第三方 MaaFramework（MFW）开源项目时，请先调用 inspect_mfw_project 解析项目结构（分组、任务、Python Agent、图片数），再按分组或任务调用 import_mfw_to_draft 实时写入当前画布，使子流程与节点在编辑器中实时呈现，最后简要总结导入结果、16:9 适配及 Python Agent 状态。")
 		}
+		actionDoc.WriteString("当用户需要多设备、多插件串联或并行联动时，先用 list_orchestrations 查看设备与插件列表，再用 save_orchestration / run_orchestration 创建并执行阶段编排；若多台设备需在运行中途实时互传验证码、房间号或同步信号，可在插件中使用 SharedVar 节点（set/get/wait）配合 shared_var 工具联调。")
 	}
 
 	advanced := advancedNodeGuide

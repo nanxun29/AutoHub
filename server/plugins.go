@@ -267,7 +267,7 @@ func validateArchive(data []byte) (Manifest, error) {
 							usesInstall = usesInstall || authored.Install != nil
 						} else if authored.Intervention != nil {
 							usesInteractive = true
-						} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ScreenOff" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" {
+						} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ScreenOff" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" || authored.Action == "SharedVar" {
 						} else if strings.TrimSpace(node.CustomAction) != "" {
 							usesAgentCustom = true
 						} else {

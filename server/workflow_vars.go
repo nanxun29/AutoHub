@@ -12,6 +12,56 @@ const clearInputAction = "AutoHubClearInput"
 const typeKeysAction = "AutoHubTypeKeys"
 const webViewAction = "AutoHubWebView"
 const httpRequestAction = "AutoHubHttp"
+const sharedVarAction = "AutoHubSharedVar"
+
+type WorkflowSharedVar struct {
+	Op             string `json:"op"`                       // "set" | "get" | "wait" | "delete"
+	Namespace      string `json:"namespace,omitempty"`      // defaults to {{orchestration_run_id}} or "default"
+	Key            string `json:"key"`                      // shared variable key
+	Value          string `json:"value,omitempty"`          // op=set
+	Expected       string `json:"expected,omitempty"`       // op=wait optional expected value
+	TTLSeconds     int    `json:"ttlSeconds,omitempty"`     // op=set default 3600
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"` // op=wait default 60, max 600
+	SaveAs         string `json:"saveAs,omitempty"`         // op=get/wait local variable name
+	SaveRegex      string `json:"saveRegex,omitempty"`      // optional regex extraction
+}
+
+func (sv *WorkflowSharedVar) validate(incomplete bool) error {
+	if sv == nil {
+		if incomplete {
+			return nil
+		}
+		return badRequest("请填写共享变量操作参数")
+	}
+	op := strings.ToLower(strings.TrimSpace(sv.Op))
+	if op == "" {
+		op = "get"
+	}
+	if op != "set" && op != "get" && op != "wait" && op != "delete" {
+		return badRequest("不支持的共享变量操作，仅支持 set / get / wait / delete")
+	}
+	if !incomplete && strings.TrimSpace(sv.Key) == "" {
+		return badRequest("请填写共享变量键名")
+	}
+	if len(sv.Namespace) > 128 || len(sv.Key) > 128 || len(sv.Value) > 32768 || len(sv.Expected) > 2000 {
+		return badRequest("共享变量参数过长")
+	}
+	if sv.TTLSeconds < 0 || sv.TTLSeconds > 7*86400 {
+		return badRequest("共享变量 TTL 须在 0 至 604800 秒")
+	}
+	if sv.TimeoutSeconds < 0 || sv.TimeoutSeconds > 600 {
+		return badRequest("共享变量等待超时须在 0 至 600 秒")
+	}
+	if sv.SaveAs != "" && !varNamePattern.MatchString(sv.SaveAs) {
+		return badRequest("共享变量存入本地变量名无效")
+	}
+	if sv.SaveRegex != "" {
+		if _, err := regexp.Compile(sv.SaveRegex); err != nil {
+			return badRequest("共享变量提取正则无效：" + err.Error())
+		}
+	}
+	return nil
+}
 
 type WorkflowWebView struct {
 	Op          string `json:"op"`                    // "click" | "input" | "exists" | "eval"

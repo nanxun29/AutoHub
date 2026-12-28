@@ -9,6 +9,7 @@ type WebhookItem = {
   deviceId: string;
   pluginId: string;
   actionId: string;
+  orchestrationId?: string;
   taskName: string;
   count: number;
   vars?: Record<string, string>;
@@ -22,6 +23,8 @@ type WebhookItem = {
 type WebhookForm = {
   name: string;
   enabled: boolean;
+  targetMode?: 'plugin' | 'orchestration';
+  orchestrationId?: string;
   deviceId: string;
   pluginAction: string;
   count: number;
@@ -47,6 +50,7 @@ function formatVarsText(vars?: Record<string, string>): string {
 
 export default function WebhookSettings({ devices, versions }: { devices: Device[]; versions: WorkspaceData['versions'] }) {
   const [rows, setRows] = useState<WebhookItem[]>([]);
+  const [orchs, setOrchs] = useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<WebhookItem | 'new'>();
   const [saving, setSaving] = useState(false);
@@ -54,6 +58,7 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [form] = Form.useForm<WebhookForm>();
+  const targetMode = Form.useWatch('targetMode', form) ?? 'plugin';
 
   const latestByPlugin = new Map<string, WorkspaceData['versions'][number]>();
   for (const v of versions) {
@@ -70,8 +75,12 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
   async function refresh() {
     setLoading(true);
     try {
-      const res = await api<{ webhooks: WebhookItem[] }>('/webhooks');
+      const [res, oRes] = await Promise.all([
+        api<{ webhooks: WebhookItem[] }>('/webhooks'),
+        api<{ orchestrations: { id: string; name: string }[] }>('/orchestrations').catch(() => ({ orchestrations: [] })),
+      ]);
       setRows(res.webhooks ?? []);
+      setOrchs(oRes.orchestrations ?? []);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -88,13 +97,15 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
     setEditing(item);
     form.resetFields();
     if (item === 'new') {
-      form.setFieldsValue({ enabled: true, count: 1 });
+      form.setFieldsValue({ enabled: true, count: 1, targetMode: 'plugin' });
     } else {
       form.setFieldsValue({
         name: item.name,
         enabled: item.enabled,
+        targetMode: item.orchestrationId ? 'orchestration' : 'plugin',
+        orchestrationId: item.orchestrationId || undefined,
         deviceId: item.deviceId,
-        pluginAction: `${item.pluginId}:${item.actionId}`,
+        pluginAction: item.pluginId && item.actionId ? `${item.pluginId}:${item.actionId}` : '',
         count: item.count || 1,
         varsText: formatVarsText(item.vars),
       });
@@ -105,14 +116,16 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
     setSaving(true);
     setError('');
     try {
-      const [pluginId, actionId] = values.pluginAction.split(':');
-      const matched = taskOptions.find((t) => t.value === values.pluginAction);
+      const isOrch = values.targetMode === 'orchestration';
+      const [pluginId, actionId] = isOrch ? ['', ''] : (values.pluginAction || '').split(':');
+      const matched = isOrch ? undefined : taskOptions.find((t) => t.value === values.pluginAction);
       const body = {
         name: values.name.trim(),
         enabled: values.enabled,
-        deviceId: values.deviceId,
+        deviceId: isOrch ? '' : values.deviceId,
         pluginId,
         actionId,
+        orchestrationId: isOrch ? (values.orchestrationId || '') : '',
         taskName: matched?.taskName ?? values.name.trim(),
         count: values.count || 1,
         vars: parseVarsText(values.varsText) ?? {},
@@ -263,15 +276,34 @@ export default function WebhookSettings({ devices, versions }: { devices: Device
               <Switch />
             </Form.Item>
           </Flex>
-          <Form.Item name="deviceId" label="目标设备" rules={[{ required: true, message: '请选择目标设备' }]}>
-            <Select placeholder="选择执行设备" options={devices.map((d) => ({ value: d.id, label: d.name }))} />
+          <Form.Item name="targetMode" label="触发目标">
+            <Select
+              options={[
+                { value: 'plugin', label: '单设备插件任务' },
+                { value: 'orchestration', label: '多设备联动编排' },
+              ]}
+            />
           </Form.Item>
-          <Form.Item name="pluginAction" label="插件任务" rules={[{ required: true, message: '请选择插件任务' }]}>
-            <Select placeholder="选择已发布的插件任务" options={taskOptions} />
-          </Form.Item>
-          <Form.Item name="count" label="默认执行次数">
-            <InputNumber min={1} max={5} precision={0} style={{ width: 120 }} />
-          </Form.Item>
+          {targetMode === 'orchestration' ? (
+            <Form.Item name="orchestrationId" label="多设备联动编排" rules={[{ required: true, message: '请选择联动编排' }]}>
+              <Select
+                placeholder="选择已创建的联动编排"
+                options={orchs.map((o) => ({ value: o.id, label: o.name }))}
+              />
+            </Form.Item>
+          ) : (
+            <>
+              <Form.Item name="deviceId" label="目标设备" rules={[{ required: true, message: '请选择目标设备' }]}>
+                <Select placeholder="选择执行设备" options={devices.map((d) => ({ value: d.id, label: d.name }))} />
+              </Form.Item>
+              <Form.Item name="pluginAction" label="插件任务" rules={[{ required: true, message: '请选择插件任务' }]}>
+                <Select placeholder="选择已发布的插件任务" options={taskOptions} />
+              </Form.Item>
+              <Form.Item name="count" label="默认执行次数">
+                <InputNumber min={1} max={5} precision={0} style={{ width: 120 }} />
+              </Form.Item>
+            </>
+          )}
           <Form.Item name="varsText" label="默认流程变量（每行 key=value，可选）">
             <Input.TextArea rows={2} placeholder={'keyword=测试\npin={{secret.unlock_pin}}'} />
           </Form.Item>

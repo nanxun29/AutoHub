@@ -17,6 +17,7 @@ export const ROUTE_CATALOG: RouteMeta[] = [
   { path: '/devices', name: '设备管理', group: 'automation', groupLabel: '自动化管理', subtitle: '配对设备、在线状态、健康权限与实机画面' },
   { path: '/plugins', name: '插件中心', group: 'automation', groupLabel: '自动化管理', subtitle: '流程草稿、版本发布与设备分发' },
   { path: '/tasks', name: '任务管理', group: 'automation', groupLabel: '自动化管理', subtitle: '按设备配置任务参数、分行执行与批量派发' },
+  { path: '/orchestrations', name: '联动编排', group: 'automation', groupLabel: '自动化管理', subtitle: '多设备、多插件分阶段编排与跨设备共享变量' },
   { path: '/schedules', name: '定时计划', group: 'automation', groupLabel: '自动化管理', subtitle: '定时触发、调度策略、维护时段与依赖计划' },
   { path: '/logs', name: '执行记录', group: 'automation', groupLabel: '自动化管理', subtitle: '执行历史、实时日志、批量停止与失败排查' },
   { path: '/notifications', name: '通知接收端', group: 'system', groupLabel: '系统与集成', subtitle: '管理执行通知通道与告警推送' },

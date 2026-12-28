@@ -57,9 +57,14 @@ var workspaceDescriptions = map[string]string{
 	"sandbox_exec":        "在隔离的 AIO Sandbox 容器中执行 Shell 命令、Python 或 Node.js 脚本（用于数据处理、脚本验证或调试外部接口，不影响服务端与手机）。",
 	"sandbox_read_file":   "读取隔离沙箱（AIO Sandbox）中的文件内容，file 为绝对路径（如 /home/gem/result.json）。",
 	"sandbox_write_file":  "向隔离沙箱（AIO Sandbox）写入脚本或数据文件，file 为绝对路径（如 /home/gem/script.py），content 为文件内容。",
-	"inspect_mfw_project": "解析第三方 MaaFramework（MFW）开源项目（支持 importToken 或 GitHub 仓库地址），返回任务分组、任务列表、节点数、模板图数量、配置项以及是否包含 Python Agent 自定义脚本。",
-	"import_mfw_to_draft": "将已解析的第三方 MFW 项目任务分批或全量实时写入当前画布草稿（自动生成子流程、主画布入口节点、任务清单、PNG 模板图、agent/ Python 脚本及 16:9 显示适配配置），前端画布会立即实时渲染。",
-	"convert_mfw_project": "将第三方 MFW 项目一次性打包转换为 AutoHub 插件 ZIP（可选直接签名发布为新版本），适合在全局助手或无需逐节点编辑时直接生成完整插件。",
+	"inspect_mfw_project":    "解析第三方 MaaFramework（MFW）开源项目（支持 importToken 或 GitHub 仓库地址），返回任务分组、任务列表、节点数、模板图数量、配置项以及是否包含 Python Agent 自定义脚本。",
+	"import_mfw_to_draft":    "将已解析的第三方 MFW 项目任务分批或全量实时写入当前画布草稿（自动生成子流程、主画布入口节点、任务清单、PNG 模板图、agent/ Python 脚本及 16:9 显示适配配置），前端画布会立即实时渲染。",
+	"convert_mfw_project":    "将第三方 MFW 项目一次性打包转换为 AutoHub 插件 ZIP（可选直接签名发布为新版本），适合在全局助手或无需逐节点编辑时直接生成完整插件。",
+	"list_orchestrations":    "查询当前所有多设备、多插件联动编排列表、可用在线设备与已安装插件清单以及最近联动执行记录。",
+	"save_orchestration":     "创建或更新一条多设备、多插件联动编排（支持分阶段串行 + 阶段内多设备并行 + 变量传递 {{steps.<stepId>.outputs.<key>}} + 条件跳过与失败策略）。",
+	"run_orchestration":      "立即启动指定的多设备联动编排（可选 wait=true 等待执行结束并汇总各设备输出变量，或 wait=false 立即返回 orchestrationRunId）。",
+	"stop_orchestration_run": "一键停止正在运行的联动编排实例及其所有关联设备子任务。",
+	"shared_var":             "读写或查看跨设备/跨插件实时共享变量通道（op: list | get | set | delete），用于联调多设备实时协作（如验证码、房间号、就绪信号）。",
 }
 
 func (w *assistWorkspace) handles(name string) bool { return workspaceDescriptions[name] != "" }
@@ -68,14 +73,14 @@ func (w *assistWorkspace) sandboxReady(ro bool) bool {
 }
 func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 	var out []aiToolDefinition
-	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template", "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "inspect_mfw_project", "import_mfw_to_draft", "convert_mfw_project"} {
+	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template", "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "inspect_mfw_project", "import_mfw_to_draft", "convert_mfw_project", "list_orchestrations", "save_orchestration", "run_orchestration", "stop_orchestration_run", "shared_var"} {
 		if name == "save_template_image" && (ro || len(w.png) == 0 || w.revision <= 0) || name == "copy_template" && (ro || !w.global || w.revision <= 0) {
 			continue
 		}
 		if name == "import_mfw_to_draft" && (ro || w.revision <= 0) {
 			continue
 		}
-		if name == "convert_mfw_project" && ro {
+		if (name == "convert_mfw_project" || name == "save_orchestration" || name == "run_orchestration" || name == "stop_orchestration_run") && ro {
 			continue
 		}
 		if (name == "sandbox_exec" || name == "sandbox_read_file" || name == "sandbox_write_file") && !w.sandboxReady(ro) {
@@ -139,6 +144,59 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 			props["includeAgent"] = gin.H{"type": "boolean", "description": "默认 true"}
 			props["pruneUnusedImages"] = gin.H{"type": "boolean", "description": "默认 true"}
 			props["publishNow"] = gin.H{"type": "boolean", "description": "是否立即签名并发布为可安装插件版本（默认 true）"}
+		case "list_orchestrations":
+		case "save_orchestration":
+			props["orchestrationId"] = gin.H{"type": "string", "description": "可选：编辑已有联动编排时传其 ID，留空则新建"}
+			props["name"] = gin.H{"type": "string", "description": "联动编排名称（1-120字）"}
+			props["description"] = gin.H{"type": "string", "description": "可选说明"}
+			props["stages"] = gin.H{
+				"type":        "array",
+				"description": "串行阶段列表；同一阶段内的 steps 在不同设备上并发执行",
+				"items": gin.H{
+					"type": "object",
+					"properties": gin.H{
+						"id":   gin.H{"type": "string"},
+						"name": gin.H{"type": "string"},
+						"steps": gin.H{
+							"type": "array",
+							"items": gin.H{
+								"type": "object",
+								"properties": gin.H{
+									"id":             gin.H{"type": "string", "description": "步骤唯一标识（供后续 {{steps.<id>.outputs.<key>}} 引用）"},
+									"name":           gin.H{"type": "string"},
+									"deviceId":       gin.H{"type": "string"},
+									"pluginId":       gin.H{"type": "string"},
+									"actionId":       gin.H{"type": "string"},
+									"count":          gin.H{"type": "integer", "minimum": 1, "maximum": 20},
+									"vars":           gin.H{"type": "object", "description": "入参键值，支持 {{steps.<id>.outputs.<key>}} 与 {{shared.<ns>.<key>}}"},
+									"condition":      gin.H{"type": "string", "description": "可选条件表达式，如 {{steps.s1.status}} == done"},
+									"onFailure":      gin.H{"type": "string", "enum": []string{"stop", "continue", "skip_stage"}},
+									"timeoutSeconds": gin.H{"type": "integer", "minimum": 0, "maximum": 86400},
+								},
+								"required": []string{"deviceId", "pluginId", "actionId"},
+							},
+						},
+					},
+					"required": []string{"steps"},
+				},
+			}
+			required = []string{"name", "stages"}
+		case "run_orchestration":
+			props["orchestrationId"] = gin.H{"type": "string", "description": "要运行的联动编排 ID"}
+			props["vars"] = gin.H{"type": "object", "description": "可选初始变量，供步骤中 {{vars.<key>}} 引用"}
+			props["wait"] = gin.H{"type": "boolean", "description": "是否等待联动执行结束再返回结果（默认 true）"}
+			props["timeoutSec"] = gin.H{"type": "integer", "minimum": 1, "description": "可选等待超时秒数（默认 180 秒）"}
+			required = []string{"orchestrationId"}
+		case "stop_orchestration_run":
+			props["orchestrationRunId"] = gin.H{"type": "string", "description": "要停止的联动执行 ID"}
+			required = []string{"orchestrationRunId"}
+		case "shared_var":
+			props["op"] = gin.H{"type": "string", "enum": []string{"list", "get", "set", "delete"}, "description": "操作类型：list / get / set / delete"}
+			props["namespace"] = gin.H{"type": "string", "description": "命名空间（默认 default）"}
+			props["key"] = gin.H{"type": "string", "description": "变量键名（get/set/delete 时必填）"}
+			props["value"] = gin.H{"type": "string", "description": "变量值（set 时使用）"}
+			props["ttlSeconds"] = gin.H{"type": "integer", "description": "过期秒数（set 时默认 3600）"}
+			required = []string{"op"}
 		default:
 			required = []string{"query"}
 		}
@@ -306,6 +364,162 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 			"hasAgent":    manifest.Agent != nil,
 			"display":     manifest.Display,
 		})), nil)
+	case "list_orchestrations":
+		if db == nil {
+			return none, toolAnswer("", errors.New("当前环境无法访问数据库"))
+		}
+		var orchs []Orchestration
+		_ = db.Order("updated_at DESC").Limit(50).Find(&orchs).Error
+		var recentRuns []OrchestrationRun
+		_ = db.Order("created_at DESC").Limit(15).Find(&recentRuns).Error
+		var devices []Device
+		_ = db.Where("revoked = false").Order("name").Find(&devices).Error
+		devList := make([]gin.H, 0, len(devices))
+		for _, d := range devices {
+			var installed map[string]string
+			_ = json.Unmarshal(d.Installed, &installed)
+			devList = append(devList, gin.H{
+				"id":        d.ID,
+				"name":      d.Name,
+				"online":    available(d),
+				"installed": installed,
+			})
+		}
+		var versions []Version
+		_ = db.Select("plugin_id, version, manifest").Order("created_at DESC").Find(&versions).Error
+		seenPlugin := map[string]bool{}
+		pluginTasks := []gin.H{}
+		for _, v := range versions {
+			if seenPlugin[v.PluginID] {
+				continue
+			}
+			seenPlugin[v.PluginID] = true
+			var m Manifest
+			if json.Unmarshal(v.Manifest, &m) == nil {
+				pluginTasks = append(pluginTasks, gin.H{
+					"pluginId": v.PluginID,
+					"name":     m.Name,
+					"version":  v.Version,
+					"tasks":    m.Tasks,
+				})
+			}
+		}
+		return none, toolAnswer(string(encoded(gin.H{
+			"orchestrations": orchs,
+			"recentRuns":     recentRuns,
+			"devices":        devList,
+			"plugins":        pluginTasks,
+		})), nil)
+	case "save_orchestration":
+		if ro {
+			return none, toolAnswer("", errors.New("当前处于只读模式，不允许保存联动编排"))
+		}
+		if w.srv == nil {
+			return none, toolAnswer("", errors.New("当前环境不支持保存联动编排"))
+		}
+		saved, err := w.srv.saveOrchestrationRecord(ctx, c.OrchestrationID, c.Name, c.Description, c.Stages, "", "")
+		if err != nil {
+			return none, toolAnswer("", err)
+		}
+		return none, toolAnswer(string(encoded(saved)), nil)
+	case "run_orchestration":
+		if ro {
+			return none, toolAnswer("", errors.New("当前处于只读模式，不允许运行联动编排"))
+		}
+		if w.srv == nil {
+			return none, toolAnswer("", errors.New("当前环境不支持运行联动编排"))
+		}
+		runRec, err := w.srv.startOrchestrationRun(ctx, c.OrchestrationID, "ai", c.Vars)
+		if err != nil {
+			return none, toolAnswer("", err)
+		}
+		wait := true
+		if c.Wait != nil {
+			wait = *c.Wait
+		}
+		if !wait {
+			return none, toolAnswer(string(encoded(runRec)), nil)
+		}
+		waitSec := c.TimeoutSec
+		if waitSec <= 0 {
+			waitSec = 160
+		}
+		deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for time.Now().Before(deadline) {
+			var cur OrchestrationRun
+			if err := db.First(&cur, "id = ?", runRec.ID).Error; err == nil {
+				runRec = cur
+				if cur.Status != "running" {
+					return none, toolAnswer(string(encoded(cur)), nil)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return none, toolAnswer(string(encoded(runRec)), ctx.Err())
+			case <-ticker.C:
+			}
+		}
+		return none, toolAnswer(string(encoded(gin.H{
+			"note": "联动编排仍在后台运行，可稍后用 list_orchestrations 查看或用 stop_orchestration_run 停止",
+			"run":  runRec,
+		})), nil)
+	case "stop_orchestration_run":
+		if ro {
+			return none, toolAnswer("", errors.New("当前处于只读模式，不允许停止联动编排"))
+		}
+		if w.srv == nil {
+			return none, toolAnswer("", errors.New("当前环境不支持停止联动编排"))
+		}
+		if err := w.srv.stopOrchestrationRun(ctx, c.OrchestrationRunID); err != nil {
+			return none, toolAnswer("", err)
+		}
+		return none, toolAnswer(string(encoded(gin.H{"ok": true, "orchestrationRunId": c.OrchestrationRunID})), nil)
+	case "shared_var":
+		if w.srv == nil {
+			return none, toolAnswer("", errors.New("当前环境不支持共享变量操作"))
+		}
+		op := strings.ToLower(strings.TrimSpace(c.Op))
+		if op == "" {
+			op = "list"
+		}
+		switch op {
+		case "list":
+			rows, err := w.srv.listSharedVarRecords(ctx, c.Namespace)
+			if err != nil {
+				return none, toolAnswer("", err)
+			}
+			return none, toolAnswer(string(encoded(gin.H{"vars": rows})), nil)
+		case "get":
+			row, found, err := w.srv.getSharedVarRecord(ctx, c.Namespace, c.Key)
+			if err != nil {
+				return none, toolAnswer("", err)
+			}
+			if !found {
+				return none, toolAnswer(string(encoded(gin.H{"found": false})), nil)
+			}
+			return none, toolAnswer(string(encoded(gin.H{"found": true, "var": row})), nil)
+		case "set":
+			if ro {
+				return none, toolAnswer("", errors.New("只读模式不允许写入共享变量"))
+			}
+			row, err := w.srv.setSharedVarRecord(ctx, c.Namespace, c.Key, c.Value, "ai", c.TTLSeconds)
+			if err != nil {
+				return none, toolAnswer("", err)
+			}
+			return none, toolAnswer(string(encoded(row)), nil)
+		case "delete":
+			if ro {
+				return none, toolAnswer("", errors.New("只读模式不允许删除共享变量"))
+			}
+			if err := w.srv.deleteSharedVarRecord(ctx, c.Namespace, c.Key); err != nil {
+				return none, toolAnswer("", err)
+			}
+			return none, toolAnswer(string(encoded(gin.H{"ok": true})), nil)
+		default:
+			return none, toolAnswer("", errors.New("不支持的 shared_var 操作，仅支持 list/get/set/delete"))
+		}
 	case "parallel_review":
 		return none, w.review(ctx, c, graph)
 	case "todo_write", "todo_read":

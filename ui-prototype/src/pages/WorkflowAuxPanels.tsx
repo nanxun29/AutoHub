@@ -30,6 +30,17 @@ export type HttpRequestSpec = {
   saveRegex?: string;
   timeoutSeconds?: number;
 };
+export type SharedVarSpec = {
+  op?: 'set' | 'get' | 'wait' | 'delete';
+  namespace?: string;
+  key: string;
+  value?: string;
+  expected?: string;
+  ttlSeconds?: number;
+  timeoutSeconds?: number;
+  saveAs?: string;
+  saveRegex?: string;
+};
 
 export function DefaultsFields({ value, inherited, onChange }: {
   value?: WorkflowDefaults;
@@ -383,5 +394,109 @@ export function WebViewFields({
     )}
   </>;
 }
+
+export function SharedVarFields({ value, update }: { value?: SharedVarSpec; update: (value: SharedVarSpec) => void }) {
+  const cur: SharedVarSpec = value ?? { op: 'get', key: '' };
+  const op = cur.op ?? 'get';
+  return <>
+    <Field label="操作类型">
+      <Select
+        aria-label="共享变量操作类型"
+        value={op}
+        onChange={(nextOp: 'set' | 'get' | 'wait' | 'delete') => update({ ...cur, op: nextOp })}
+        options={[
+          { value: 'set', label: '写入共享变量 (set)' },
+          { value: 'get', label: '读取共享变量 (get)' },
+          { value: 'wait', label: '阻塞等待信号 (wait)' },
+          { value: 'delete', label: '删除共享变量 (delete)' },
+        ]}
+      />
+    </Field>
+    <Field label="命名空间（可选，留空自动按当前联动隔离）">
+      <Input
+        aria-label="共享变量命名空间"
+        placeholder="留空默认 default 或当前联动 ID"
+        value={cur.namespace ?? ''}
+        onChange={(e) => update({ ...cur, namespace: e.target.value.trim() || undefined })}
+      />
+    </Field>
+    <Field label="键名">
+      <Input
+        aria-label="共享变量键名"
+        placeholder="例如 sms_code / room_id / ready"
+        value={cur.key ?? ''}
+        onChange={(e) => update({ ...cur, key: e.target.value })}
+      />
+    </Field>
+    {op === 'set' && (
+      <>
+        <Field label="写入值（支持 {{变量}}）">
+          <Input.TextArea
+            aria-label="共享变量写入值"
+            rows={2}
+            placeholder="例如 {{code}} 或 ready"
+            value={cur.value ?? ''}
+            onChange={(e) => update({ ...cur, value: e.target.value })}
+          />
+        </Field>
+        <Field label="有效期（秒，默认 3600）">
+          <InputNumber
+            aria-label="共享变量 TTL"
+            min={1}
+            max={604800}
+            style={{ width: '100%' }}
+            value={cur.ttlSeconds ?? 3600}
+            onChange={(v) => update({ ...cur, ttlSeconds: v ?? 3600 })}
+          />
+        </Field>
+      </>
+    )}
+    {op === 'wait' && (
+      <>
+        <Field label="期望值（可选，留空表示任意非空值即唤醒）">
+          <Input
+            aria-label="共享变量期望值"
+            placeholder="例如 ready"
+            value={cur.expected ?? ''}
+            onChange={(e) => update({ ...cur, expected: e.target.value || undefined })}
+          />
+        </Field>
+        <Field label="等待超时（秒，1–600，超时走异常分支）">
+          <InputNumber
+            aria-label="共享变量等待超时"
+            min={1}
+            max={600}
+            style={{ width: '100%' }}
+            value={cur.timeoutSeconds ?? 60}
+            onChange={(v) => update({ ...cur, timeoutSeconds: v ?? 60 })}
+          />
+        </Field>
+      </>
+    )}
+    {(op === 'get' || op === 'wait') && (
+      <>
+        <Field label="存入本地变量（可选）">
+          <Input
+            aria-label="共享变量存入本地变量"
+            placeholder="例如 sms_code"
+            value={cur.saveAs ?? ''}
+            onChange={(e) => update({ ...cur, saveAs: e.target.value.trim() || undefined })}
+          />
+        </Field>
+        {cur.saveAs && (
+          <Field label="正则提取（可选）">
+            <Input
+              aria-label="共享变量正则提取"
+              placeholder="例如 (\d{6})"
+              value={cur.saveRegex ?? ''}
+              onChange={(e) => update({ ...cur, saveRegex: e.target.value || undefined })}
+            />
+          </Field>
+        )}
+      </>
+    )}
+  </>;
+}
+
 
 

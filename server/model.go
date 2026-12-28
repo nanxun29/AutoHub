@@ -142,10 +142,12 @@ type Run struct {
 	HasFailureImage  bool      `json:"hasFailureImage,omitempty"`
 	NotifyReceiverID string    `json:"notifyReceiverId,omitempty"`
 	NotifyOn         string    `json:"notifyOn,omitempty"`
-	ScheduleID       string    `json:"scheduleId,omitempty"`
-	RetryAttempt     int       `json:"retryAttempt,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	ScheduleID         string    `json:"scheduleId,omitempty"`
+	OrchestrationRunID string    `gorm:"column:orchestration_run_id" json:"orchestrationRunId,omitempty"`
+	Outputs            JSON      `gorm:"column:outputs;type:jsonb" json:"outputs,omitempty"`
+	RetryAttempt       int       `json:"retryAttempt,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
 type RunEvent struct {

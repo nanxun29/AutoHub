@@ -14,4 +14,6 @@ interface IMaaIntervention {
     String aiStep(String payload, in byte[] image);
     String initialVars();
     String httpRequest(String payload);
+    String sharedVar(String payload);
+    void reportOutputs(String outputsJson);
 }

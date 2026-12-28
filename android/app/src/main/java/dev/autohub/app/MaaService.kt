@@ -302,6 +302,103 @@ class MaaService : IMaaService.Stub() {
                     0.toByte()
                 }
             }
+            val sharedVarAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
+                    val op = cfg.optString("op", "get").trim().lowercase()
+                    val rawNs = variables.resolve(cfg.optString("namespace")).trim()
+                    val ns = rawNs.ifEmpty {
+                        variables.get("orchestration_run_id")?.trim().orEmpty().ifEmpty { "default" }
+                    }
+                    val key = variables.resolve(cfg.optString("key")).trim()
+                    if (key.isEmpty()) {
+                        diagnostics.stage("共享变量缺少键名")
+                        return@runCatching 0.toByte()
+                    }
+                    when (op) {
+                        "set" -> {
+                            val value = variables.resolve(cfg.optString("value"))
+                            val ttl = cfg.optInt("ttlSeconds", 3600)
+                            val payload = org.json.JSONObject()
+                                .put("op", "set")
+                                .put("namespace", ns)
+                                .put("key", key)
+                                .put("value", value)
+                                .put("ttlSeconds", ttl)
+                            val resp = org.json.JSONObject(intervention.sharedVar(payload.toString()))
+                            val err = resp.optString("error").trim()
+                            if (err.isNotEmpty()) {
+                                diagnostics.stage("写入共享变量失败 · $err")
+                                return@runCatching 0.toByte()
+                            }
+                            diagnostics.stage("已写入共享变量「$ns/$key」")
+                            1.toByte()
+                        }
+                        "delete" -> {
+                            val payload = org.json.JSONObject()
+                                .put("op", "delete")
+                                .put("namespace", ns)
+                                .put("key", key)
+                            val resp = org.json.JSONObject(intervention.sharedVar(payload.toString()))
+                            val err = resp.optString("error").trim()
+                            if (err.isNotEmpty()) {
+                                diagnostics.stage("删除共享变量失败 · $err")
+                                return@runCatching 0.toByte()
+                            }
+                            diagnostics.stage("已删除共享变量「$ns/$key」")
+                            1.toByte()
+                        }
+                        "get", "wait" -> {
+                            val expected = variables.resolve(cfg.optString("expected"))
+                            val totalTimeout = if (op == "wait") cfg.optInt("timeoutSeconds", 60).coerceIn(1, 600) else 0
+                            val deadline = System.currentTimeMillis() + totalTimeout * 1000L
+                            var foundValue: String? = null
+                            if (op == "wait") {
+                                diagnostics.stage("正在等待共享变量「$ns/$key」（最长 ${totalTimeout}s）")
+                            }
+                            while (true) {
+                                if (synchronized(handles) { stopped }) return@runCatching 0.toByte()
+                                val remainSec = if (op == "wait") {
+                                    ((deadline - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceIn(0, 25)
+                                } else 0
+                                val payload = org.json.JSONObject()
+                                    .put("op", "get")
+                                    .put("namespace", ns)
+                                    .put("key", key)
+                                    .put("expected", expected)
+                                    .put("waitSeconds", remainSec)
+                                val resp = org.json.JSONObject(intervention.sharedVar(payload.toString()))
+                                val err = resp.optString("error").trim()
+                                if (err.isNotEmpty()) {
+                                    diagnostics.stage("读取共享变量失败 · $err")
+                                    return@runCatching 0.toByte()
+                                }
+                                if (resp.optBoolean("found", false)) {
+                                    foundValue = resp.optString("value")
+                                    break
+                                }
+                                if (op != "wait" || System.currentTimeMillis() >= deadline) break
+                            }
+                            if (foundValue == null) {
+                                diagnostics.stage(if (op == "wait") "等待共享变量「$ns/$key」超时" else "共享变量「$ns/$key」不存在")
+                                return@runCatching 0.toByte()
+                            }
+                            val saveAs = cfg.optString("saveAs").trim()
+                            val extracted = WorkflowVariables.extractText(foundValue, cfg.optString("saveRegex"))
+                            if (saveAs.isNotEmpty()) {
+                                variables.set(saveAs, extracted)
+                            }
+                            variables.set("last_text", extracted)
+                            diagnostics.stage("已获取共享变量「$ns/$key」")
+                            1.toByte()
+                        }
+                        else -> 0.toByte()
+                    }
+                }.getOrElse {
+                    diagnostics.stage("共享变量操作异常 · ${it.message ?: it.javaClass.simpleName}")
+                    0.toByte()
+                }
+            }
             val setVarAction = CustomAction { _, _, _, _, params, _, _, _ ->
                 runCatching {
                     val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
@@ -452,6 +549,9 @@ class MaaService : IMaaService.Stub() {
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubHttp", httpAction, null).toInt() != 0) {
                     "无法注册内置 HTTP 请求动作"
                 }
+                check(maa.MaaResourceRegisterCustomAction(resource, SHARED_VAR_ACTION, sharedVarAction, null).toInt() != 0) {
+                    "无法注册内置共享变量动作"
+                }
                 aiPipeline.register(maa, resource)
                 val bundle = maa.MaaResourcePostBundle(resource, root.absolutePath)
                 check(bundle != 0L && maa.MaaResourceWait(resource, bundle) == SUCCEEDED) { "加载 Pipeline 失败" }
@@ -503,6 +603,7 @@ class MaaService : IMaaService.Stub() {
                         }
                     }
                 } finally {
+                    runCatching { intervention.reportOutputs(variables.snapshotNonSecretJson()) }
                     agentSession?.close()
                 }
             } finally {
@@ -514,6 +615,7 @@ class MaaService : IMaaService.Stub() {
                 local.close()
                 maa.MaaResourceDestroy(resource)
                 maa.close()
+                java.lang.ref.Reference.reachabilityFence(sharedVarAction)
                 java.lang.ref.Reference.reachabilityFence(restoreAppAction)
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(sleepAction)

@@ -77,6 +77,7 @@ type WorkflowNode struct {
 	Variable               *WorkflowVariable           `json:"variable,omitempty"`
 	HTTP                   *WorkflowHTTP               `json:"http,omitempty"`
 	WebView                *WorkflowWebView            `json:"webview,omitempty"`
+	SharedVar              *WorkflowSharedVar          `json:"sharedVar,omitempty"`
 	Subflow                *WorkflowSubflowCall        `json:"subflow,omitempty"`
 	SaveAs                 string                      `json:"saveAs,omitempty"`
 	SaveRegex              string                      `json:"saveRegex,omitempty"`
@@ -504,6 +505,29 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		fields["action"] = "Custom"
 		fields["custom_action"] = webViewAction
 		fields["custom_action_param"] = wv
+	case "SharedVar":
+		if err := n.SharedVar.validate(incomplete); err != nil {
+			return invalid(err.Error())
+		}
+		var sv WorkflowSharedVar
+		if n.SharedVar != nil {
+			sv = *n.SharedVar
+		}
+		if strings.TrimSpace(sv.Op) == "" {
+			sv.Op = "get"
+		}
+		sv.Op = strings.ToLower(strings.TrimSpace(sv.Op))
+		sv.Namespace = strings.TrimSpace(sv.Namespace)
+		sv.Key = strings.TrimSpace(sv.Key)
+		if sv.Op == "set" && sv.TTLSeconds == 0 {
+			sv.TTLSeconds = 3600
+		}
+		if sv.Op == "wait" && sv.TimeoutSeconds == 0 {
+			sv.TimeoutSeconds = 60
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = sharedVarAction
+		fields["custom_action_param"] = sv
 	case "CallSubflow":
 		if err := n.Subflow.validate(incomplete); err != nil {
 			return invalid(err.Error())
@@ -539,6 +563,9 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 	}
 	if n.WebView != nil && n.Action != "WebView" {
 		return invalid("此动作不支持 WebView 操作参数")
+	}
+	if n.SharedVar != nil && n.Action != "SharedVar" {
+		return invalid("此动作不支持共享变量参数")
 	}
 	if n.Subflow != nil && n.Action != "CallSubflow" {
 		return invalid("此动作不支持子流程调用参数")

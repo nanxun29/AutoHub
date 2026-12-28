@@ -222,8 +222,9 @@ func (s *server) socket(c *gin.Context) {
 
 type eventInput struct {
 	RunID  string `json:"runId"`
-	Items  []Item `json:"items"`
-	Events []struct {
+	Items   []Item            `json:"items"`
+	Outputs map[string]string `json:"outputs,omitempty"`
+	Events  []struct {
 		Sequence    int       `json:"sequence"`
 		Status      string    `json:"status"`
 		CurrentItem int       `json:"currentItem"`
@@ -312,12 +313,32 @@ func (s *server) receiveEvents(c *gin.Context) {
 		if !changed || closed {
 			return nil
 		}
+		updates := map[string]any{"status": run.Status, "current_item": run.CurrentItem, "progress": run.Progress, "updated_at": time.Now()}
+		if len(input.Outputs) > 0 {
+			cleanOutputs := make(map[string]string, len(input.Outputs))
+			count := 0
+			for k, v := range input.Outputs {
+				k = strings.TrimSpace(k)
+				if k == "" || len(k) > 128 || strings.HasPrefix(strings.ToLower(k), "secret.") || strings.HasPrefix(k, "__") {
+					continue
+				}
+				cleanOutputs[k] = shortText(redactGlobalSecrets(c.Request.Context(), s.db, v), 4096)
+				count++
+				if count >= 100 {
+					break
+				}
+			}
+			if len(cleanOutputs) > 0 {
+				run.Outputs = encoded(cleanOutputs)
+				updates["outputs"] = run.Outputs
+			}
+		}
 		if terminal(run.Status) {
 			terminalStatus = run.Status
 			finalRun = run
 			finalMessage = lastMessage
 		}
-		return tx.Model(&run).Updates(map[string]any{"status": run.Status, "current_item": run.CurrentItem, "progress": run.Progress, "updated_at": time.Now()}).Error
+		return tx.Model(&run).Updates(updates).Error
 	})
 	if !report(c, err) {
 		if terminalStatus != "" {
@@ -325,6 +346,7 @@ func (s *server) receiveEvents(c *gin.Context) {
 			if finalRun.NotifyReceiverID != "" {
 				go s.notifyRunOutcome(finalRun, finalMessage)
 			}
+			s.notifyOrchestrationRunTerminal(finalRun)
 		}
 		c.JSON(200, gin.H{"sequence": last})
 	}

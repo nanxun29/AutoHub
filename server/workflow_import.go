@@ -371,7 +371,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != restoreAppAction && name != wakeUpAction && name != screenOffAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction) {
+		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != restoreAppAction && name != wakeUpAction && name != screenOffAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction && name != sharedVarAction) {
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")
@@ -428,6 +428,15 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			}
 			node.Action = "HttpRequest"
 			node.HTTP = &h
+			break
+		}
+		if name == sharedVarAction {
+			var sv WorkflowSharedVar
+			if err := read("custom_action_param", &sv); err != nil || sv.validate(incomplete) != nil {
+				return node, fmt.Errorf("共享变量参数无效")
+			}
+			node.Action = "SharedVar"
+			node.SharedVar = &sv
 			break
 		}
 		if name == setVarAction {

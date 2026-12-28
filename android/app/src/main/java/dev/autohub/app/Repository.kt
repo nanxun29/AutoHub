@@ -429,6 +429,56 @@ class Repository(private val context: Context) {
                 JSONObject().put("error", err.message ?: "HTTP 代理请求失败").toString()
             }
         }
+        override fun sharedVar(payload: String): String {
+            if (stopRequested.get() || activeRun != runId) return JSONObject().put("error", "任务已停止").toString()
+            if (!connected.value) return JSONObject().put("error", "设备未连接到服务端").toString()
+            return runCatching {
+                val obj = JSONObject(payload)
+                val op = obj.optString("op", "get").trim().lowercase()
+                val ns = java.net.URLEncoder.encode(obj.optString("namespace", "default"), "UTF-8")
+                val key = java.net.URLEncoder.encode(obj.optString("key"), "UTF-8")
+                val httpClient = client.newBuilder()
+                    .callTimeout(40, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(35, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val req = when (op) {
+                    "set" -> deviceRequest("/shared-vars").put(payload.toRequestBody(JSON_TYPE)).build()
+                    "delete" -> deviceRequest("/shared-vars?namespace=$ns&key=$key").delete().build()
+                    else -> {
+                        val expected = java.net.URLEncoder.encode(obj.optString("expected"), "UTF-8")
+                        val waitSec = obj.optInt("waitSeconds", 0).coerceIn(0, 30)
+                        deviceRequest("/shared-vars?namespace=$ns&key=$key&expected=$expected&waitSeconds=$waitSec").get().build()
+                    }
+                }
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 204) return@use JSONObject().put("ok", true).toString()
+                    val text = resp.body?.string().orEmpty()
+                    if (text.isNotEmpty() && text.trimStart().startsWith("{")) text
+                    else JSONObject().put("error", "服务端返回 HTTP ${resp.code}").toString()
+                }
+            }.getOrElse { err ->
+                JSONObject().put("error", err.message ?: "共享变量请求失败").toString()
+            }
+        }
+        override fun reportOutputs(outputsJson: String) {
+            runCatching {
+                val parsed = JSONObject(outputsJson)
+                if (parsed.length() == 0) return
+                kotlinx.coroutines.runBlocking {
+                    recordLock.withLock {
+                        database.withTransaction {
+                            val key = "run:$runId"
+                            val raw = store.get(key) ?: return@withTransaction
+                            val runObj = JSONObject(raw)
+                            val merged = runObj.optJSONObject("outputs") ?: JSONObject()
+                            for (k in parsed.keys()) merged.put(k, parsed.optString(k))
+                            runObj.put("outputs", merged)
+                            store.put(Record(key, runObj.toString()))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun send(value: JSONObject) { socket?.send(value.toString()) }
@@ -1001,6 +1051,7 @@ class Repository(private val context: Context) {
                 val chunk = JSONArray()
                 for (i in sent until minOf(sent + 30, events.length())) chunk.put(events.getJSONObject(i))
                 val upload = JSONObject().put("runId", run.getString("id")).put("items", run.items()).put("events", chunk)
+                run.optJSONObject("outputs")?.let { if (it.length() > 0) upload.put("outputs", it) }
                 val request = deviceRequest("/events",binding).post(upload.toString().toRequestBody(JSON_TYPE)).build()
                 val received = runCatching { client.newCall(request).execute().use { JSONObject(body(it)).getInt("sequence") } }.getOrNull()
                 if (received == null || received <= sent || received > events.length()) {
