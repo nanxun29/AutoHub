@@ -61,7 +61,7 @@ func validateManifest(m Manifest) error {
 	if m.BudgetSeconds < 0 || m.BudgetSeconds > 86400 {
 		return errors.New("任务总时限须为 0 至 86400 秒")
 	}
-	if !identifier.MatchString(m.ID) || !versionPattern.MatchString(m.Version) || strings.TrimSpace(m.Name) == "" || len(m.Name) > 240 || len(m.Description) > 4000 || len(m.Tasks) == 0 || len(m.Tasks) > 500 {
+	if !identifier.MatchString(m.ID) || !versionPattern.MatchString(m.Version) || strings.TrimSpace(m.Name) == "" || len(m.Name) > 240 || len(m.Description) > 4000 || len(m.Tasks) == 0 {
 		return errors.New("插件标识、名称、版本或任务列表无效")
 	}
 	seen := map[string]bool{}

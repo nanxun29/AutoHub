@@ -1139,10 +1139,6 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 		}
 		merged := proj.mergedPipeline(overrides...)
 
-		// Limit per-subflow nodes to a clean cap for visual editor responsiveness.
-		if len(reach) > 120 {
-			reach = reach[:120]
-		}
 		slug := mfwTaskSlug(t.Name)
 		sfID := "sf_" + strings.ReplaceAll(slug, "-", "_")
 		if len(sfID) > 48 {

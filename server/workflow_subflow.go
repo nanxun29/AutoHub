@@ -72,11 +72,7 @@ func (c *WorkflowSubflowCall) validate(incomplete bool) error {
 }
 
 func validateSubflowsShape(graph Workflow, incomplete bool) error {
-	if len(graph.Subflows) > maxSubflowCount {
-		return badRequest(fmt.Sprintf("子流程数量不能超过 %d 个", maxSubflowCount))
-	}
 	seenSubflows := make(map[string]bool, len(graph.Subflows))
-	totalNodes := len(graph.Nodes)
 	for _, sf := range graph.Subflows {
 		if strings.TrimSpace(sf.ID) != sf.ID || sf.ID == "" || len(sf.ID) > 64 || strings.ContainsAny(sf.ID, "[]\x00\r\n/\\") || seenSubflows[sf.ID] {
 			return badRequest(fmt.Sprintf("子流程标识无效或重复：%q", sf.ID))
@@ -91,7 +87,6 @@ func validateSubflowsShape(graph Workflow, incomplete bool) error {
 			return badRequest(fmt.Sprintf("子流程「%s」画布缩放或位置超限", sf.Name))
 		}
 		seenSubflows[sf.ID] = true
-		totalNodes += len(sf.Nodes)
 		nodeIDs := make(map[string]bool, len(sf.Nodes))
 		for _, node := range sf.Nodes {
 			if strings.TrimSpace(node.ID) != node.ID || node.ID == "" || len(node.ID) > 128 || strings.ContainsAny(node.ID, "[]\x00\r\n") || nodeIDs[node.ID] {
@@ -102,9 +97,6 @@ func validateSubflowsShape(graph Workflow, incomplete bool) error {
 			}
 			nodeIDs[node.ID] = true
 		}
-	}
-	if totalNodes > maxExpandedNodes {
-		return badRequest(fmt.Sprintf("主流程与子流程节点总数不能超过 %d 个", maxExpandedNodes))
 	}
 	return nil
 }
@@ -493,9 +485,6 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 			out = append(out, bridge)
 			out = append(out, inputNodes...)
 			out = append(out, remapped...)
-			if len(out) > maxExpandedNodes {
-				return nil, badRequest(fmt.Sprintf("子流程展平后总节点数超过上限（%d），请精简复用或嵌套", maxExpandedNodes))
-			}
 		}
 		return out, nil
 	}
@@ -503,9 +492,6 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 	expandedNodes, err := expandNodes(graph.Nodes, "", "", 0)
 	if err != nil {
 		return Workflow{}, err
-	}
-	if len(expandedNodes) > maxExpandedNodes {
-		return Workflow{}, badRequest(fmt.Sprintf("子流程展平后总节点数超过上限（%d）", maxExpandedNodes))
 	}
 	expanded := graph
 	expanded.Nodes = expandedNodes
