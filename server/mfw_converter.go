@@ -753,28 +753,93 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 		node.Timeout = &t
 	}
 
-	// Map next & on_error edges using local subflow node IDs.
-	nextRaw := mfwStringSlice(body["next"])
-	var mappedNext []string
-	for _, ref := range nextRaw {
-		clean := strings.TrimPrefix(strings.TrimPrefix(ref, "[JumpBack]"), "[Anchor]")
-		if targetID, ok := idMap[clean]; ok && targetID != node.ID {
-			mappedNext = append(mappedNext, targetID)
+	// Map next & on_error edges using local subflow node IDs (deduplicated; StopTask is terminal).
+	if node.Action != "StopTask" {
+		stripPrefix := func(ref string) string {
+			for {
+				trimmed := strings.TrimSpace(ref)
+				switch {
+				case strings.HasPrefix(trimmed, "[JumpBack]"):
+					ref = strings.TrimPrefix(trimmed, "[JumpBack]")
+				case strings.HasPrefix(trimmed, "[Anchor]"):
+					ref = strings.TrimPrefix(trimmed, "[Anchor]")
+				default:
+					return trimmed
+				}
+			}
 		}
-	}
-	if len(mappedNext) == 1 {
-		node.Next = mappedNext[0]
-	} else if len(mappedNext) > 1 {
-		node.NextBranches = mappedNext
-	}
-	for _, ref := range mfwStringSlice(body["on_error"]) {
-		clean := strings.TrimPrefix(strings.TrimPrefix(ref, "[JumpBack]"), "[Anchor]")
-		if targetID, ok := idMap[clean]; ok && targetID != node.ID {
-			node.OnError = targetID
-			break
+		nextRaw := mfwStringSlice(body["next"])
+		var mappedNext []string
+		seenNext := map[string]bool{}
+		for _, ref := range nextRaw {
+			clean := stripPrefix(ref)
+			if targetID, ok := idMap[clean]; ok && targetID != "" && targetID != node.ID && !seenNext[targetID] {
+				seenNext[targetID] = true
+				mappedNext = append(mappedNext, targetID)
+			}
+		}
+		if len(mappedNext) > 0 {
+			node.setNext(mappedNext)
+		}
+		for _, ref := range mfwStringSlice(body["on_error"]) {
+			clean := stripPrefix(ref)
+			if targetID, ok := idMap[clean]; ok && targetID != "" && targetID != node.ID {
+				node.OnError = targetID
+				break
+			}
 		}
 	}
 	return node
+}
+
+// mfwBreakSubflowCycles breaks DFS back-edges in an imported MFW subflow so it satisfies
+// AutoHub's acyclic graph validator without requiring manual per-node edits.
+func mfwBreakSubflowCycles(nodes []WorkflowNode, entryID string) []WorkflowNode {
+	idxByID := make(map[string]int, len(nodes))
+	for i, n := range nodes {
+		idxByID[n.ID] = i
+	}
+	color := make(map[string]int, len(nodes)) // 0=unvisited, 1=visiting, 2=done
+	var dfs func(id string)
+	dfs = func(id string) {
+		i, ok := idxByID[id]
+		if !ok || color[id] != 0 {
+			return
+		}
+		color[id] = 1
+		n := &nodes[i]
+		// Filter nextNodes (Next + NextBranches) and write back via setNext.
+		if rawNext := n.nextNodes(); len(rawNext) > 0 {
+			kept := make([]string, 0, len(rawNext))
+			seen := map[string]bool{}
+			for _, to := range rawNext {
+				if to == "" || to == n.ID || seen[to] || color[to] == 1 {
+					continue
+				}
+				seen[to] = true
+				kept = append(kept, to)
+				dfs(to)
+			}
+			n.setNext(kept)
+		}
+		if n.OnError != "" {
+			if n.OnError == n.ID || color[n.OnError] == 1 {
+				n.OnError = ""
+			} else {
+				dfs(n.OnError)
+			}
+		}
+		color[id] = 2
+	}
+	if entryID != "" {
+		dfs(entryID)
+	}
+	for i := range nodes {
+		if color[nodes[i].ID] == 0 {
+			dfs(nodes[i].ID)
+		}
+	}
+	return nodes
 }
 
 type mfwImportDraftRequest struct {
@@ -940,6 +1005,7 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 			wn := mfwConvertNode(origName, body, i, idMap, widescreenROI)
 			sfNodes = append(sfNodes, wn)
 		}
+		sfNodes = mfwBreakSubflowCycles(sfNodes, idMap[t.Entry])
 		label := strings.TrimSpace(t.Label)
 		if label == "" {
 			label = t.Name

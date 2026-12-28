@@ -199,3 +199,45 @@ func TestBuildMfwPluginArchiveAndNo1000FileLimit(t *testing.T) {
 		t.Fatalf("unexpected validated manifest: %+v", validated)
 	}
 }
+
+func TestMfwDuplicateNextAndCyclesPassCompileWorkflow(t *testing.T) {
+	proj := &mfwProject{
+		Name:    "CycleAndDup",
+		Version: "1.0.0",
+		Tasks: []mfwTaskDef{
+			{Name: "BlackMarket", Label: "黑市商人", Entry: "Entry"},
+		},
+		PipelineNodes: map[string]map[string]any{
+			"Entry": {
+				"recognition": "DirectHit",
+				"action":      "DoNothing",
+				"next":        []any{"StepA", "[JumpBack]StepA", "[Anchor]StepB", "StepB", "Done"},
+			},
+			"StepA": {
+				"recognition": "DirectHit",
+				"action":      "DoNothing",
+				"next":        []any{"Entry", "StepB"}, // cycle back to Entry
+			},
+			"StepB": {
+				"recognition": "DirectHit",
+				"action":      "DoNothing",
+				"next":        []any{"Done", "StepA"}, // cycle back to StepA
+			},
+			"Done": {
+				"recognition": "DirectHit",
+				"action":      "StopTask",
+				"next":        []any{"Entry"}, // StopTask with next in raw MFW JSON
+			},
+		},
+	}
+	graph := Workflow{
+		Manifest: Manifest{ID: "cycle-dup-test", Name: "去重与破环测试", Version: "1.0.0"},
+	}
+	res := importMfwTasksIntoWorkflow(proj, &graph, mfwImportDraftRequest{DisplayMode: "none"})
+	if len(res.ImportedTasks) != 1 {
+		t.Fatalf("expected 1 imported task, got %d", len(res.ImportedTasks))
+	}
+	if _, err := compileWorkflow(graph, nil); err != nil {
+		t.Fatalf("compileWorkflow should pass after dedup & cycle breaking, got: %v", err)
+	}
+}

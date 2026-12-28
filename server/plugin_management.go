@@ -102,9 +102,13 @@ func (s *server) deletePlugin(c *gin.Context) {
 		if err := tx.Where("plugin_id = ?", id).Delete(&Version{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("scope_id = ?", id).Delete(&AIChatThread{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&plugin).Error
 	})
 	if !report(c, err) {
+		_ = collectHistoryBlobs(s.db)
 		c.Status(204)
 	}
 }
