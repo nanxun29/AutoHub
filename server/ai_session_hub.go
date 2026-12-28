@@ -736,6 +736,7 @@ func (s *server) startAISessionRun(c *gin.Context) {
 		Graph              Workflow              `json:"graph"`
 		ImageBase64        string                `json:"imageBase64"`
 		DeviceID           string                `json:"deviceId"`
+		DeviceIDs          []string              `json:"deviceIds"`
 		AllowDeviceControl bool                  `json:"allowDeviceControl"`
 		AllowShell         bool                  `json:"allowShell"`
 		AllowSandbox       bool                  `json:"allowSandbox"`
@@ -775,8 +776,12 @@ func (s *server) startAISessionRun(c *gin.Context) {
 	}
 
 	hasImg := strings.TrimSpace(input.ImageBase64) != "" || input.AttachmentID != "" || input.OriginalPNG != ""
-	deviceID := strings.TrimSpace(input.DeviceID)
-	cfg, err := s.resolveAIConfig(c.Request.Context(), input.ConfigID, hasImg || deviceID != "")
+	selectedDeviceIDs := normalizeSelectedDeviceIDs(input.DeviceID, input.DeviceIDs)
+	deviceID := ""
+	if len(selectedDeviceIDs) > 0 {
+		deviceID = selectedDeviceIDs[0]
+	}
+	cfg, err := s.resolveAIConfig(c.Request.Context(), input.ConfigID, hasImg || len(selectedDeviceIDs) > 0)
 	if report(c, err) {
 		return
 	}
@@ -864,50 +869,23 @@ func (s *server) startAISessionRun(c *gin.Context) {
 		input.ImageBase64 = "data:image/png;base64," + base64.StdEncoding.EncodeToString(ws.png)
 	}
 
-	var lastShotMu sync.Mutex
-	var lastShot []byte
-	setLastShot := func(b []byte) {
-		if len(b) == 0 {
-			return
-		}
-		cp := make([]byte, len(b))
-		copy(cp, b)
-		lastShotMu.Lock()
-		lastShot = cp
-		lastShotMu.Unlock()
-	}
-	getLastShot := func() []byte {
-		lastShotMu.Lock()
-		defer lastShotMu.Unlock()
-		return lastShot
-	}
-
 	allowControl := input.AllowDeviceControl && !input.ReadOnly
 	allowShell := input.AllowShell && !input.ReadOnly
-	var deviceCtx *aiAssistDeviceContext
-	var runDraftDebug func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput
-	var cropTemplateImage func(ctx context.Context, name string, x, y, width, height int, overwrite bool) (WorkflowImage, aiToolOutput)
-	var testRecognition func(ctx context.Context, node WorkflowNode, fresh bool) aiToolOutput
-	if deviceID != "" {
-		var dev Device
-		if err := s.db.WithContext(c.Request.Context()).First(&dev, "id = ? AND revoked = false", deviceID).Error; err == nil && available(dev) {
-			deviceCtx = &aiAssistDeviceContext{
-				DeviceID:        dev.ID,
-				DeviceName:      dev.Name,
-				AllowControl:    allowControl,
-				AllowShell:      allowShell,
-				SupportsControl: s.remoteActions.supports(dev.ID),
-				ExecuteTool:     s.makeDeviceToolExecutor(dev.ID, allowControl, allowShell, setLastShot),
-			}
-			testRecognition = s.makeRecognitionTester(dev.ID, setLastShot)
-			if !input.ReadOnly && !isGlobal {
-				cropTemplateImage = s.makeTemplateImageCropper(ws, dev.ID, getLastShot)
-			}
-			if allowControl && !isGlobal {
-				runDraftDebug = s.makeDraftDebugRunner(scopeID, dev.ID)
-			}
-		}
-	}
+	devBundle := s.buildAssistDeviceBundle(
+		c.Request.Context(),
+		ws,
+		scopeID,
+		!isGlobal,
+		allowControl,
+		allowShell,
+		input.ReadOnly,
+		input.DeviceID,
+		input.DeviceIDs,
+	)
+	deviceCtx := devBundle.deviceCtx
+	runDraftDebug := devBundle.runDraftDebug
+	cropTemplateImage := devBundle.cropTemplateImage
+	testRecognition := devBundle.testRecognition
 
 	var fetchRecentRuns func(ctx context.Context, limit int) aiToolOutput
 	if !isGlobal {

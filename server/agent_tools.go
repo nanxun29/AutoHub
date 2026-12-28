@@ -340,7 +340,7 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 				if call.Fresh != nil {
 					fresh = *call.Fresh
 				}
-				toolOut = cb.TestRecognition(toolCtx, target, fresh)
+				toolOut = cb.TestRecognition(withAssistTargetDevice(toolCtx, call.DeviceID), target, fresh)
 			}
 		}
 	} else if call.Tool == "run_draft_debug" {
@@ -350,7 +350,7 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 		} else if deviceCtx == nil || !deviceCtx.AllowControl {
 			toolOut = aiToolOutput{OK: false, Summary: "未授权操控真机", TextForLLM: "请先关联真机并开启「允许 AI 操控真机」后再试跑草稿。"}
 		} else if cb.RunDraftDebug != nil {
-			toolOut = cb.RunDraftDebug(toolCtx, cloneWorkflow(e.graph), e.images, e.models, call.Entry, call.DebugNode, call.TimeoutSec)
+			toolOut = cb.RunDraftDebug(withAssistTargetDevice(toolCtx, call.DeviceID), cloneWorkflow(e.graph), e.images, e.models, call.Entry, call.DebugNode, call.TimeoutSec)
 		} else {
 			toolOut = aiToolOutput{OK: false, Summary: "暂不可用", TextForLLM: "当前环境不支持真机草稿试跑。"}
 		}
@@ -363,7 +363,7 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 			if call.Overwrite != nil {
 				overwrite = *call.Overwrite
 			}
-			savedImg, out := cb.CropTemplateImage(toolCtx, call.Name, call.X, call.Y, call.Width, call.Height, overwrite)
+			savedImg, out := cb.CropTemplateImage(withAssistTargetDevice(toolCtx, call.DeviceID), call.Name, call.X, call.Y, call.Width, call.Height, overwrite)
 			toolOut = out
 			if out.OK && savedImg.Name != "" {
 				replaced := false

@@ -1074,6 +1074,7 @@ type aiToolCall struct {
 	Source      string                 `json:"source,omitempty"`
 	Tasks       []string               `json:"tasks,omitempty"`
 	Tool        string                 `json:"tool"`
+	DeviceID    string                 `json:"deviceId,omitempty"`
 	Keyword     string                 `json:"keyword,omitempty"`
 	Action      string                 `json:"action,omitempty"`
 	X           int                    `json:"x,omitempty"`
@@ -1554,6 +1555,9 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 				},
 			})
 		}
+		if len(deviceCtx.Devices) > 1 {
+			injectMultiDeviceParam(tools, deviceCtx.Devices)
+		}
 	}
 
 	return tools
@@ -1611,6 +1615,7 @@ type aiAssistCallbacks struct {
 type aiAssistDeviceContext struct {
 	DeviceID        string
 	DeviceName      string
+	Devices         []aiDeviceInfo
 	AllowControl    bool
 	AllowShell      bool
 	SupportsControl bool
@@ -3519,6 +3524,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		ImageBase64        string                `json:"imageBase64"`
 		Stream             bool                  `json:"stream"`
 		DeviceID           string                `json:"deviceId"`
+		DeviceIDs          []string              `json:"deviceIds"`
 		AllowDeviceControl bool                  `json:"allowDeviceControl"`
 		AllowShell         bool                  `json:"allowShell"`
 		AllowSandbox       bool                  `json:"allowSandbox"`
@@ -3595,8 +3601,12 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 	}
 
 	hasImg := strings.TrimSpace(input.ImageBase64) != "" || input.AttachmentID != "" || input.OriginalPNG != ""
-	deviceID := strings.TrimSpace(input.DeviceID)
-	cfg, err := s.resolveAIConfig(c.Request.Context(), input.ConfigID, hasImg || deviceID != "")
+	selectedDeviceIDs := normalizeSelectedDeviceIDs(input.DeviceID, input.DeviceIDs)
+	deviceID := ""
+	if len(selectedDeviceIDs) > 0 {
+		deviceID = selectedDeviceIDs[0]
+	}
+	cfg, err := s.resolveAIConfig(c.Request.Context(), input.ConfigID, hasImg || len(selectedDeviceIDs) > 0)
 	if report(c, err) {
 		return
 	}
@@ -3678,50 +3688,23 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		}
 		input.ImageBase64 = "data:image/png;base64," + base64.StdEncoding.EncodeToString(ws.png)
 	}
-	var lastShotMu sync.Mutex
-	var lastShot []byte
-	setLastShot := func(b []byte) {
-		if len(b) == 0 {
-			return
-		}
-		cp := make([]byte, len(b))
-		copy(cp, b)
-		lastShotMu.Lock()
-		lastShot = cp
-		lastShotMu.Unlock()
-	}
-	getLastShot := func() []byte {
-		lastShotMu.Lock()
-		defer lastShotMu.Unlock()
-		return lastShot
-	}
-
 	allowControl := input.AllowDeviceControl && !input.ReadOnly
 	allowShell := input.AllowShell && !input.ReadOnly
-	var deviceCtx *aiAssistDeviceContext
-	var runDraftDebug func(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, entry string, debugNode string, timeoutSec int) aiToolOutput
-	var cropTemplateImage func(ctx context.Context, name string, x, y, width, height int, overwrite bool) (WorkflowImage, aiToolOutput)
-	var testRecognition func(ctx context.Context, node WorkflowNode, fresh bool) aiToolOutput
-	if deviceID != "" {
-		var dev Device
-		if err := s.db.WithContext(c.Request.Context()).First(&dev, "id = ? AND revoked = false", deviceID).Error; err == nil && available(dev) {
-			deviceCtx = &aiAssistDeviceContext{
-				DeviceID:        dev.ID,
-				DeviceName:      dev.Name,
-				AllowControl:    allowControl,
-				AllowShell:      allowShell,
-				SupportsControl: s.remoteActions.supports(dev.ID),
-				ExecuteTool:     s.makeDeviceToolExecutor(dev.ID, allowControl, allowShell, setLastShot),
-			}
-			testRecognition = s.makeRecognitionTester(dev.ID, setLastShot)
-			if !input.ReadOnly && !isUnsaved {
-				cropTemplateImage = s.makeTemplateImageCropper(ws, dev.ID, getLastShot)
-			}
-			if allowControl && !isUnsaved {
-				runDraftDebug = s.makeDraftDebugRunner(pluginID, dev.ID)
-			}
-		}
-	}
+	devBundle := s.buildAssistDeviceBundle(
+		c.Request.Context(),
+		ws,
+		pluginID,
+		!isUnsaved,
+		allowControl,
+		allowShell,
+		input.ReadOnly,
+		deviceID,
+		input.DeviceIDs,
+	)
+	deviceCtx := devBundle.deviceCtx
+	runDraftDebug := devBundle.runDraftDebug
+	cropTemplateImage := devBundle.cropTemplateImage
+	testRecognition := devBundle.testRecognition
 
 	if prior != nil && prior.DeviceID != "" && deviceCtx == nil {
 		fail(c, 409, "原设备已离线，无法继续")

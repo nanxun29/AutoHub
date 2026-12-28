@@ -98,9 +98,20 @@ func runWorkflowAssistAgent(
 
 	var deviceNote strings.Builder
 	if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
-		deviceNote.WriteString("\n\n真机联动状态：当前已关联在线真机")
-		if deviceCtx.DeviceName != "" {
-			deviceNote.WriteString("「" + deviceCtx.DeviceName + "」")
+		if len(deviceCtx.Devices) > 1 {
+			deviceNote.WriteString(fmt.Sprintf("\n\n真机联动状态：当前已同时关联 %d 台在线真机：", len(deviceCtx.Devices)))
+			for i, d := range deviceCtx.Devices {
+				if i > 0 {
+					deviceNote.WriteString("、")
+				}
+				deviceNote.WriteString(fmt.Sprintf("「%s」(id=%s)", d.Name, d.ID))
+			}
+			deviceNote.WriteString("。调用任意真机工具（capture_widgets / capture_ocr / list_apps / capture_webview_dom / device_action / webview_action / device_shell / device_display / test_recognition / crop_template_image / run_draft_debug）时，可传 deviceId 指定目标设备（不传默认第一台），并支持一次并行调用分别操作不同设备。")
+		} else {
+			deviceNote.WriteString("\n\n真机联动状态：当前已关联在线真机")
+			if deviceCtx.DeviceName != "" {
+				deviceNote.WriteString("「" + deviceCtx.DeviceName + "」")
+			}
 		}
 		if readOnlyMode {
 			deviceNote.WriteString("（只读模式，仅允许使用采集工具）。")

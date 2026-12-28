@@ -897,7 +897,8 @@ export default function AIAssistModal({
   };
   const [configs, setConfigs] = useState<AIConfigItem[]>([]);
   const [configId, setConfigId] = useState<string | undefined>(undefined);
-  const [deviceId, setDeviceId] = useState<string | undefined>(undefined);
+  const [deviceIds, setDeviceIds] = useState<string[]>([]);
+  const hasDevice = deviceIds.length > 0;
   const [allowControl, setAllowControl] = useState(true);
   const [allowShell, setAllowShell] = useState<boolean>(() => loadAllowShell());
   const [allowSandbox, setAllowSandbox] = useState<boolean>(() => loadAllowSandbox());
@@ -1243,12 +1244,14 @@ export default function AIAssistModal({
   const onlineDevices = useMemo(() => devices.filter((d) => online(d)), [devices]);
   const deviceOptions = useMemo(() => {
     const list = onlineDevices.map((d) => ({ value: d.id, label: d.name }));
-    if (deviceId && !list.some((item) => item.value === deviceId)) {
-      const existing = devices.find((d) => d.id === deviceId);
-      if (existing) list.unshift({ value: existing.id, label: existing.name });
+    for (const id of deviceIds) {
+      if (id && !list.some((item) => item.value === id)) {
+        const existing = devices.find((d) => d.id === id);
+        if (existing) list.unshift({ value: existing.id, label: existing.name });
+      }
     }
     return list;
-  }, [onlineDevices, devices, deviceId]);
+  }, [onlineDevices, devices, deviceIds]);
 
   const slashQuery = useMemo(() => {
     const match = input.match(/^\/([a-zA-Z]*)$/);
@@ -2377,9 +2380,10 @@ export default function AIAssistModal({
             editTargets: editTargets.map(({ id, scope }) => ({ id, scope: scope || '' })),
             selectedNodeId: selectedNodeId ?? '',
             readOnly: effectiveReadOnly,
-            deviceId: deviceId ?? '',
-            allowDeviceControl: Boolean(deviceId && allowControl && !effectiveReadOnly),
-            allowShell: Boolean(deviceId && allowShell && !effectiveReadOnly),
+            deviceId: deviceIds[0] ?? '',
+            deviceIds,
+            allowDeviceControl: Boolean(hasDevice && allowControl && !effectiveReadOnly),
+            allowShell: Boolean(hasDevice && allowShell && !effectiveReadOnly),
             allowSandbox: Boolean(allowSandbox && !effectiveReadOnly),
             action: action ?? '',
           }),
@@ -2593,9 +2597,10 @@ export default function AIAssistModal({
           selectedNodeId: selectedNodeId ?? '',
           readOnly: effectiveReadOnly,
           stream: true,
-          deviceId: deviceId ?? '',
-          allowDeviceControl: Boolean(deviceId && allowControl && !effectiveReadOnly),
-          allowShell: Boolean(deviceId && allowShell && !effectiveReadOnly),
+          deviceId: deviceIds[0] ?? '',
+          deviceIds,
+          allowDeviceControl: Boolean(hasDevice && allowControl && !effectiveReadOnly),
+          allowShell: Boolean(hasDevice && allowShell && !effectiveReadOnly),
           allowSandbox: Boolean(allowSandbox && !effectiveReadOnly),
           action: action ?? '',
         }),
@@ -3220,7 +3225,7 @@ export default function AIAssistModal({
 
   // listAIConfigs is ordered by default, then updated_at, as in resolveAIConfig.
   const nextModel = configId ? configs.find(c => c.id === configId)
-    : ((deviceId || attachedImage) && configs.find(c => c.vision)) || configs[0];
+    : ((hasDevice || attachedImage) && configs.find(c => c.vision)) || configs[0];
   const nextWindow = nextModel ? nextModel.contextWindow || 65536 : undefined;
   const usageWindow = generating ? progress?.Window : nextWindow ?? progress?.Window;
   const usagePercent = progress?.Window && usageWindow ? Math.min(100, Math.round(100 * progress.Tokens / usageWindow)) : undefined;
@@ -3864,15 +3869,24 @@ export default function AIAssistModal({
 
           <div className="ai-input-box">
           <div className="ai-chat-device-bar">
-            <Select prefix={<MobileOutlined />}
+            <Select
+              mode="multiple"
+              prefix={<MobileOutlined />}
               allowClear
+              showSearch={false}
+              menuItemSelectedIcon={null}
+              maxTagCount={1}
+              maxTagPlaceholder={(omitted) => `+${omitted.length}`}
               size="small"
               aria-label="助手设备"
               placeholder={deviceOptions.length > 0 ? '选择设备' : '暂无在线设备'}
               disabled={deviceOptions.length === 0}
-              variant="filled" style={{ maxWidth: '100%', width: 148 }}
-              value={deviceId}
-              onChange={(id) => setDeviceId(id)}
+              variant="filled"
+              className="ai-chat-plugin-select"
+              popupMatchSelectWidth={false}
+              styles={{ popup: { root: { minWidth: 200, maxWidth: '85vw' } } }}
+              value={deviceIds}
+              onChange={setDeviceIds}
               options={deviceOptions}
             />
             {plugins.length > 0 && (
@@ -3980,13 +3994,13 @@ export default function AIAssistModal({
               {locked && <Typography.Text type="secondary">草稿已锁定，暂时只能查看。</Typography.Text>}
               <Flex justify="space-between" align="center">
                 <span>允许操作设备</span>
-                <Switch size="small" aria-label="允许操作设备" checked={Boolean(deviceId && allowControl && !effectiveReadOnly)}
-                  disabled={!deviceId || effectiveReadOnly} onChange={setAllowControl}/>
+                <Switch size="small" aria-label="允许操作设备" checked={Boolean(hasDevice && allowControl && !effectiveReadOnly)}
+                  disabled={!hasDevice || effectiveReadOnly} onChange={setAllowControl}/>
               </Flex>
               <Flex justify="space-between" align="center">
                 <span>允许执行 Shell</span>
-                <Switch size="small" aria-label="允许执行 Shell" checked={Boolean(deviceId && allowShell && !effectiveReadOnly)}
-                  disabled={!deviceId || effectiveReadOnly} onChange={(checked) => {
+                <Switch size="small" aria-label="允许执行 Shell" checked={Boolean(hasDevice && allowShell && !effectiveReadOnly)}
+                  disabled={!hasDevice || effectiveReadOnly} onChange={(checked) => {
                     setAllowShell(checked);
                     try { window.localStorage.setItem(ALLOW_SHELL_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
                   }}/>
