@@ -1878,7 +1878,7 @@ function Manager({
       )}
       {device && data.versions.length > 0 && (
         <Button onClick={() => setPluginRunDrawer({ open: true, deviceId: device.id })}>
-          选做插件任务
+          批量选做
         </Button>
       )}
       {deviceTasks.length > 0 && <>
@@ -1892,9 +1892,9 @@ function Manager({
             icon={ACTION_ICONS.run}
             loading={runGuard.busy}
             disabled={!!reason}
-            onClick={() => setRunPreviewOpen(true)}
+            onClick={() => void submitSelectedRuns()}
           >
-            {debug ? '预览并调试' : inProgress && !held ? '预览并入队' : '预览并执行'}
+            {debug ? '调试' : inProgress && !held ? '入队' : '执行'}
             {runTargets.length ? `（${runTargets.length}）` : ''}
           </Button>
         </span>
@@ -2975,12 +2975,15 @@ function Manager({
                                   size="small"
                                   type="primary"
                                   disabled={!device || !online(device) || inProgress || held}
-                                  onClick={() => {
-                                    select([task.id]);
-                                    setRunPreviewOpen(true);
-                                  }}
+                                  onClick={() =>
+                                    void action(async () => {
+                                      const started = await api<Run>('/runs', json('POST', { deviceId: task.deviceId, taskIds: [task.id] }));
+                                      openDetailWithSnapshot({ kind: 'run', id: started.id });
+                                      notifySuccess(`已发送「${task.name}」执行请求`);
+                                    })
+                                  }
                                 >
-                                  执行预览
+                                  执行
                                 </Button>
                                 <Button size="small" onClick={() => openDetailWithSnapshot({ kind: 'task', task })}>编辑</Button>
                                 <Popconfirm
@@ -3003,8 +3006,8 @@ function Manager({
                             <Typography.Text strong>已选 {runnable.length} 项</Typography.Text>
                             <Space size={8}>
                               <Button size="small" onClick={() => select([])}>清空</Button>
-                              <Button size="small" type="primary" disabled={!!reason} onClick={() => setRunPreviewOpen(true)}>
-                                {debug ? '预览调试' : '预览执行'}
+                              <Button size="small" type="primary" disabled={!!reason} onClick={() => void submitSelectedRuns()}>
+                                {debug ? '调试' : '执行'}
                               </Button>
                             </Space>
                           </div>
@@ -3070,7 +3073,7 @@ function Manager({
                                 })
                               }
                             >
-                              立即执行
+                              执行
                             </Button>,
                             <Button key="edit" type="link" onClick={() => openDetailWithSnapshot({ kind: 'task', task })}>编辑</Button>,
                             <Dropdown
