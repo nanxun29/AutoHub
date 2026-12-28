@@ -42,6 +42,27 @@ export function json(method: string, body: unknown): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
+export async function gzipJson(method: string, body: unknown): Promise<RequestInit> {
+  const raw = JSON.stringify(body);
+  if (raw.length < 32 * 1024 || typeof CompressionStream === 'undefined') {
+    return { method, headers: { 'Content-Type': 'application/json' }, body: raw };
+  }
+  try {
+    const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+    const compressed = await new Response(stream).arrayBuffer();
+    return {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+      },
+      body: compressed,
+    };
+  } catch {
+    return { method, headers: { 'Content-Type': 'application/json' }, body: raw };
+  }
+}
+
 export async function downloadFile(path: string, fallbackName: string): Promise<void> {
   const response = await fetch(`/api/v1${path}`, { credentials: 'same-origin' });
   if (!response.ok) {

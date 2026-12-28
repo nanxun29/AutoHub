@@ -1,8 +1,9 @@
 import { UploadOutlined } from '@ant-design/icons';
-import { Badge, Button, Flex, Form, Input, Segmented, Typography, Upload } from 'antd';
+import { Badge, Button, Flex, Form, Input, Progress, Segmented, Typography, Upload } from 'antd';
 import type { UploadFile } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { api, json, online, type Device } from '../api';
+import { uploadFileChunked } from '../chunkedUpload';
 
 const states = {
   idle: '',
@@ -20,6 +21,7 @@ export default function DeviceUpdate({ device }: { device: Device }) {
   const [result, setResult] = useState<Update>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [revision, refresh] = useState(0);
   const [fileList, setFileList] = useState<UploadFile[]>([]);
 
@@ -67,16 +69,21 @@ export default function DeviceUpdate({ device }: { device: Device }) {
       return;
     }
     setBusy(true);
+    setUploadPercent(0);
     setError('');
     try {
-      const form = new FormData();
-      form.append('file', raw);
-      await api(path + '/upload', { method: 'POST', body: form });
+      const { uploadId } = await uploadFileChunked(raw, {
+        onProgress: (pct) => setUploadPercent(pct),
+      });
+      await api(path + '/upload', json('POST', { uploadId }));
       setFileList([]);
       setResult(undefined);
       refresh(value => value + 1);
     } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    finally {
+      setBusy(false);
+      setUploadPercent(null);
+    }
   }
 
   const badgeStatus =
@@ -139,6 +146,9 @@ export default function DeviceUpdate({ device }: { device: Device }) {
           >
             <Button icon={<UploadOutlined />} disabled={busy || upgrading}>选择 .apk 安装包</Button>
           </Upload>
+          {uploadPercent !== null && (
+            <Progress percent={uploadPercent} size="small" status="active" />
+          )}
           <Button type="primary" loading={busy} disabled={upgrading || fileList.length === 0} onClick={() => void submitUpload()}>
             上传并使用 Root 静默升级
           </Button>

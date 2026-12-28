@@ -83,27 +83,61 @@ func (s *server) uploadSelfUpdateDevice(c *gin.Context) {
 	noStore(c)
 	selfUpdateInit.Do(cleanupStaleSelfUpdateFiles)
 	deviceID := strings.TrimSpace(c.Param("device"))
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSelfUpdateAPKBytes+4<<20)
 
-	fh, err := c.FormFile("file")
-	if err != nil {
-		fail(c, 400, "请上传有效的 .apk 安装包")
-		return
+	var src io.ReadCloser
+	var filename string
+	var fileSize int64
+	var cleanupUpload = func() {}
+	defer func() { cleanupUpload() }()
+
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type"))), "application/json") {
+		var in struct {
+			UploadID string `json:"uploadId"`
+		}
+		if err := c.ShouldBindJSON(&in); err != nil || strings.TrimSpace(in.UploadID) == "" {
+			fail(c, 400, "请提供有效的分片上传 uploadId")
+			return
+		}
+		path, name, sz, clean, err := acquireChunkedUpload(in.UploadID, true)
+		if err != nil {
+			fail(c, 400, err.Error())
+			return
+		}
+		cleanupUpload = clean
+		f, err := os.Open(path)
+		if err != nil {
+			fail(c, 500, "无法读取已合并的 APK 文件")
+			return
+		}
+		src = f
+		filename = name
+		fileSize = sz
+	} else {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSelfUpdateAPKBytes+4<<20)
+		fh, err := c.FormFile("file")
+		if err != nil {
+			fail(c, 400, "请上传有效的 .apk 安装包")
+			return
+		}
+		f, err := fh.Open()
+		if err != nil {
+			fail(c, 400, "无法读取上传的 APK 文件")
+			return
+		}
+		src = f
+		filename = fh.Filename
+		fileSize = fh.Size
 	}
-	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(fh.Filename)), ".apk") {
+	defer src.Close()
+
+	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(filename)), ".apk") {
 		fail(c, 400, "仅支持上传 .apk 安装包")
 		return
 	}
-	if fh.Size < minSelfUpdateAPKBytes || fh.Size > maxSelfUpdateAPKBytes {
+	if fileSize < minSelfUpdateAPKBytes || fileSize > maxSelfUpdateAPKBytes {
 		fail(c, 400, "APK 文件大小无效（需在 100KB 至 256MB 之间）")
 		return
 	}
-	src, err := fh.Open()
-	if err != nil {
-		fail(c, 400, "无法读取上传的 APK 文件")
-		return
-	}
-	defer src.Close()
 
 	var header [4]byte
 	if _, err := io.ReadFull(src, header[:]); err != nil || !bytes.Equal(header[:], []byte{'P', 'K', 0x03, 0x04}) {

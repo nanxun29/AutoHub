@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"reflect"
 	"regexp"
@@ -420,12 +421,32 @@ func (s *server) savePlugin(c *gin.Context) {
 	c.JSON(200, plugin)
 }
 
-func readPackage(c *gin.Context, expectedID string) (Manifest, []byte, bool) {
-	c.Request.Body = httpMax(c, maxArchive)
-	data, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		fail(c, 413, "插件包超出大小限制或无法读取")
-		return Manifest{}, nil, false
+func readPackage(c *gin.Context, expectedID string, consume bool) (Manifest, []byte, bool) {
+	var data []byte
+	var err error
+	uploadID := strings.TrimSpace(c.GetHeader("X-Upload-Id"))
+	if uploadID == "" {
+		uploadID = strings.TrimSpace(c.Query("uploadId"))
+	}
+	if uploadID != "" {
+		path, _, _, clean, acqErr := acquireChunkedUpload(uploadID, consume)
+		if acqErr != nil {
+			fail(c, 400, acqErr.Error())
+			return Manifest{}, nil, false
+		}
+		defer clean()
+		data, err = os.ReadFile(path)
+		if err != nil {
+			fail(c, 500, "无法读取已合并的插件包")
+			return Manifest{}, nil, false
+		}
+	} else {
+		c.Request.Body = httpMax(c, maxArchive)
+		data, err = io.ReadAll(c.Request.Body)
+		if err != nil {
+			fail(c, 413, "插件包超出大小限制或无法读取")
+			return Manifest{}, nil, false
+		}
 	}
 	manifest, err := validateArchive(data)
 	if err != nil {
@@ -440,7 +461,7 @@ func readPackage(c *gin.Context, expectedID string) (Manifest, []byte, bool) {
 }
 
 func (s *server) inspectPlugin(c *gin.Context) {
-	manifest, _, ok := readPackage(c, c.Query("pluginId"))
+	manifest, _, ok := readPackage(c, c.Query("pluginId"), false)
 	if !ok {
 		return
 	}
@@ -473,7 +494,7 @@ func previousVersion(tx *gorm.DB, manifest Manifest) (Version, error) {
 }
 
 func (s *server) storePackage(c *gin.Context, expectedID string, fromArchive bool) {
-	manifest, data, ok := readPackage(c, expectedID)
+	manifest, data, ok := readPackage(c, expectedID, true)
 	if !ok {
 		return
 	}

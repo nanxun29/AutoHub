@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -1290,6 +1291,7 @@ func (s *server) prepareMfwImport(c *gin.Context) {
 		pluginName = strings.TrimSpace(c.PostForm("name"))
 	} else {
 		var in struct {
+			UploadID  string `json:"uploadId"`
 			GithubURL string `json:"githubUrl"`
 			Ref       string `json:"ref"`
 			PluginID  string `json:"pluginId"`
@@ -1299,22 +1301,40 @@ func (s *server) prepareMfwImport(c *gin.Context) {
 			fail(c, 400, "请求参数无效")
 			return
 		}
-		owner, repo, resolvedRef, err := parseGithubRepoSpec(in.GithubURL, in.Ref)
-		if err != nil {
-			fail(c, 400, err.Error())
-			return
+		if strings.TrimSpace(in.UploadID) != "" {
+			filePath, fname, _, clean, err := acquireChunkedUpload(in.UploadID, true)
+			if err != nil {
+				fail(c, 400, err.Error())
+				return
+			}
+			body, readErr := os.ReadFile(filePath)
+			clean()
+			if readErr != nil {
+				fail(c, 500, "无法读取已合并的 ZIP 文件")
+				return
+			}
+			zipBytes = body
+			sourceName = fname
+			pluginID = strings.TrimSpace(in.PluginID)
+			pluginName = strings.TrimSpace(in.Name)
+		} else {
+			owner, repo, resolvedRef, err := parseGithubRepoSpec(in.GithubURL, in.Ref)
+			if err != nil {
+				fail(c, 400, err.Error())
+				return
+			}
+			body, actualRef, err := downloadGithubZip(c.Request.Context(), owner, repo, resolvedRef)
+			if err != nil {
+				fail(c, 400, err.Error())
+				return
+			}
+			zipBytes = body
+			githubURL = fmt.Sprintf("https://github.com/%s/%s", owner, repo)
+			ref = actualRef
+			sourceName = repo
+			pluginID = strings.TrimSpace(in.PluginID)
+			pluginName = strings.TrimSpace(in.Name)
 		}
-		body, actualRef, err := downloadGithubZip(c.Request.Context(), owner, repo, resolvedRef)
-		if err != nil {
-			fail(c, 400, err.Error())
-			return
-		}
-		zipBytes = body
-		githubURL = fmt.Sprintf("https://github.com/%s/%s", owner, repo)
-		ref = actualRef
-		sourceName = repo
-		pluginID = strings.TrimSpace(in.PluginID)
-		pluginName = strings.TrimSpace(in.Name)
 	}
 
 	proj, err := parseMfwArchive(zipBytes)

@@ -23,7 +23,7 @@ import TemplateRegression from './TemplateRegression';
 import DevicePreview from './DevicePreview';
 import type {RecordedGesture} from './PreviewTimeline';
 import { compactRunEvents } from './runLogs';
-import { APIError, api, online, downloadFile, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
+import { APIError, api, online, downloadFile, gzipJson, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
 import {traceForCanvas,type TracePoint} from './flowAnalysis';
@@ -2006,12 +2006,12 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     const effectiveRev = revision > 0 ? Math.max(revision, latestRevisionRef.current) : revision;
     const req = (async () => {
       try {
-        return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(effectiveRev)));
+        return await api<Draft>(workflowPath(pluginId), await gzipJson('PUT', buildPayload(effectiveRev)));
       } catch (err) {
         if (effectiveRev > 0 && err instanceof APIError && err.status === 409) {
           const latest = await api<Draft>(workflowPath(pluginId));
           latestRevisionRef.current = Math.max(latestRevisionRef.current, latest.revision);
-          return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(latest.revision)));
+          return await api<Draft>(workflowPath(pluginId), await gzipJson('PUT', buildPayload(latest.revision)));
         }
         throw err;
       }
@@ -2413,12 +2413,12 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       const effectiveRev = Math.max(snapDraft.revision, latestRevisionRef.current);
       const req = (async () => {
         try {
-          return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(effectiveRev)));
+          return await api<Draft>(workflowPath(pluginId), await gzipJson('PUT', buildPayload(effectiveRev)));
         } catch (err) {
           if (err instanceof APIError && err.status === 409) {
             const latest = await api<Draft>(workflowPath(pluginId));
             latestRevisionRef.current = Math.max(latestRevisionRef.current, latest.revision);
-            return await api<Draft>(workflowPath(pluginId), json('PUT', buildPayload(latest.revision)));
+            return await api<Draft>(workflowPath(pluginId), await gzipJson('PUT', buildPayload(latest.revision)));
           }
           throw err;
         }

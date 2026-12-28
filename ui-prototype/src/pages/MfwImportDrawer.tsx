@@ -1,8 +1,9 @@
 import { GithubOutlined, InboxOutlined } from '@ant-design/icons';
-import { App, Button, Drawer, Flex, Form, Input, Segmented, Select, Typography, Upload } from 'antd';
+import { App, Button, Drawer, Flex, Form, Input, Progress, Segmented, Select, Typography, Upload } from 'antd';
 import type { UploadFile } from 'antd';
 import React, { useState } from 'react';
 import { api, json } from '../api';
+import { uploadFileChunked } from '../chunkedUpload';
 
 type PrepareResult = {
   importToken: string;
@@ -37,6 +38,7 @@ export default function MfwImportDrawer({
   const [customGoal, setCustomGoal] = useState('');
   const [displayMode, setDisplayMode] = useState<'force_16_9' | 'widescreen_roi' | 'none'>('force_16_9');
   const [submitting, setSubmitting] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
 
   const reset = () => {
     setGithubUrl('');
@@ -47,6 +49,7 @@ export default function MfwImportDrawer({
     setScope('all');
     setCustomGoal('');
     setDisplayMode('force_16_9');
+    setUploadPercent(null);
   };
 
   const handleSubmit = async () => {
@@ -77,14 +80,18 @@ export default function MfwImportDrawer({
           message.warning('无法读取选中的 ZIP 文件');
           return;
         }
-        const form = new FormData();
-        form.append('file', raw);
-        if (pluginId.trim()) form.append('pluginId', pluginId.trim());
-        if (name.trim()) form.append('name', name.trim());
-        res = await api<PrepareResult>('/plugins/import-mfw/prepare', {
-          method: 'POST',
-          body: form,
+        setUploadPercent(0);
+        const { uploadId } = await uploadFileChunked(raw, {
+          onProgress: (pct) => setUploadPercent(pct),
         });
+        res = await api<PrepareResult>(
+          '/plugins/import-mfw/prepare',
+          json('POST', {
+            uploadId,
+            pluginId: pluginId.trim() || undefined,
+            name: name.trim() || undefined,
+          }),
+        );
       }
       const goal =
         scope === 'daily'
@@ -98,6 +105,7 @@ export default function MfwImportDrawer({
       message.error(err instanceof Error ? err.message : '解析 MFW 项目失败');
     } finally {
       setSubmitting(false);
+      setUploadPercent(null);
     }
   };
 
@@ -170,6 +178,9 @@ export default function MfwImportDrawer({
                 <p className="ant-upload-text">点击或拖拽 MFW 项目 .zip 到此处</p>
                 <p className="ant-upload-hint">支持包含 interface.json、resource/pipeline、image 与 agent/ 的压缩包</p>
               </Upload.Dragger>
+              {uploadPercent !== null && (
+                <Progress percent={uploadPercent} size="small" status="active" style={{ marginTop: 8 }} />
+              )}
             </Form.Item>
           )}
 

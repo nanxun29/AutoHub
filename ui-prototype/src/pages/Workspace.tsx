@@ -3,6 +3,7 @@ import { parseTaskRows } from './taskRows';
 import './Workspace.css';
 import { PluginDelivery, latestVersions, deliver } from './PluginDelivery';
 import DebugControls from './DebugControls';
+import { uploadFileChunked } from '../chunkedUpload';
 import {
   Alert,
   App,
@@ -380,23 +381,33 @@ function PluginEditor({ draft, save }: { draft: Manifest; save: (value: Manifest
 }
 
 function Publish({ id, published }: { id?: string; published: () => Promise<void> }) {
-  const [preview, setPreview] = useState<{ file: File; manifest: Manifest }>();
+  const [preview, setPreview] = useState<{ file: File; uploadId: string; manifest: Manifest }>();
   const [busy, setBusy] = useState<'inspect' | 'publish'>();
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [error, setError] = useState('');
   const query = id ? `?pluginId=${encodeURIComponent(id)}` : '';
 
   async function inspect(file?: File) {
     setPreview(undefined);
     setError('');
+    setUploadPercent(null);
     if (!file) return;
     setBusy('inspect');
     try {
-      const manifest = await api<Manifest>(`/plugins/inspect${query}`, { method: 'POST', body: file });
-      setPreview({ file, manifest });
+      setUploadPercent(0);
+      const { uploadId } = await uploadFileChunked(file, {
+        onProgress: (percent) => setUploadPercent(percent),
+      });
+      const manifest = await api<Manifest>(`/plugins/inspect${query}`, {
+        method: 'POST',
+        headers: { 'X-Upload-Id': uploadId },
+      });
+      setPreview({ file, uploadId, manifest });
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
       setBusy(undefined);
+      setUploadPercent(null);
     }
   }
 
@@ -408,7 +419,10 @@ function Publish({ id, published }: { id?: string; published: () => Promise<void
         setBusy('publish');
         setError('');
         try {
-          await api(`/plugins/import${query}`, { method: 'POST', body: preview.file });
+          await api(`/plugins/import${query}`, {
+            method: 'POST',
+            headers: { 'X-Upload-Id': preview.uploadId },
+          });
           await published();
         } catch (failure) {
           setError((failure as Error).message);
@@ -426,7 +440,15 @@ function Publish({ id, published }: { id?: string; published: () => Promise<void
           onChange={(event) => void inspect(event.currentTarget.files?.[0])}
         />
       </Form.Item>
-      {busy === 'inspect' && <Typography.Paragraph role="status">正在读取插件清单…</Typography.Paragraph>}
+      {busy === 'inspect' && (
+        <div style={{ marginBottom: 12 }}>
+          {uploadPercent !== null && uploadPercent < 100 ? (
+            <Progress percent={uploadPercent} size="small" status="active" />
+          ) : (
+            <Typography.Paragraph role="status" style={{ marginBottom: 0 }}>正在读取插件清单…</Typography.Paragraph>
+          )}
+        </div>
+      )}
       {error && (
         <Form.Item>
           <UnifiedErrorPanel error={error} />
