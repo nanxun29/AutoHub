@@ -14,7 +14,7 @@ func TestInstallSources(t *testing.T) {
 	f.Write([]byte("fixture"))
 	z.Close()
 	apk := WorkflowModel{Kind: "apk", Name: "测试.apk", Content: buf.Bytes(), Size: int64(buf.Len())}
-	g := Workflow{Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Install"}}}, Nodes: []WorkflowNode{{ID: "Install", Recognition: "DirectHit", Action: "InstallApp", Package: "com.example.demo"}}}
+	g := Workflow{Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "Main", Entry: "Install"}}}, Nodes: []WorkflowNode{{ID: "Install", Recognition: "DirectHit", Action: "InstallApp", Package: "com.example.demo"}}}
 	for _, source := range []InstallSource{{Source: "url", URL: "https://example.com/demo.apk", Headers: map[string]string{"X-Test": "1"}, Timeout: 60, Retries: 2}, {Source: "asset", Asset: apk.Name}} {
 		g.Nodes[0].Install = &source
 		var assets []WorkflowModel

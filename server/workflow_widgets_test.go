@@ -23,7 +23,7 @@ func TestXPathRoundTrip(t *testing.T) {
 func testWidgetRoundTrip(t *testing.T, selector WidgetSelector, expectedName string) {
 	t.Helper()
 	graph := Workflow{
-		Manifest: Manifest{ID: "widget-test", Name: "Android 控件", Version: "1.0.0", Tasks: []Action{{"main", "登录", "Login"}}},
+		Manifest: Manifest{ID: "widget-test", Name: "Android 控件", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "登录", Entry: "Login"}}},
 		Nodes: []WorkflowNode{{ID: "Login", Recognition: "And", Action: "Click", RecognitionOptions: RecognitionOptions{
 			Conditions: []RecognitionCondition{{Inline: &WorkflowNode{Recognition: "AndroidWidget", RecognitionOptions: RecognitionOptions{
 				WidgetSelector: &selector, ROI: []int{20, 30, 200, 300},

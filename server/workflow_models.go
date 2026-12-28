@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -160,10 +161,28 @@ func (s *server) mutateWorkflowModel(c *gin.Context, upload bool) {
 	}
 	model := WorkflowModel{PluginID: id, Kind: kind, Name: name}
 	if upload {
-		model.Content, err = io.ReadAll(httpMax(c, maxModel))
-		if err != nil {
-			fail(c, 413, "资源超过 48 MiB 或无法读取")
-			return
+		uploadID := strings.TrimSpace(c.GetHeader("X-Upload-Id"))
+		if uploadID == "" {
+			uploadID = strings.TrimSpace(c.Query("uploadId"))
+		}
+		if uploadID != "" {
+			assembledPath, _, _, clean, acqErr := acquireChunkedUpload(uploadID, true)
+			if acqErr != nil {
+				fail(c, 400, acqErr.Error())
+				return
+			}
+			defer clean()
+			model.Content, err = os.ReadFile(assembledPath)
+			if err != nil {
+				fail(c, 500, "无法读取已合并的资源文件")
+				return
+			}
+		} else {
+			model.Content, err = io.ReadAll(c.Request.Body)
+			if err != nil {
+				fail(c, 400, "资源读取失败")
+				return
+			}
 		}
 		model.Size = int64(len(model.Content))
 		if !validResource(kind, model.Content) {
@@ -181,19 +200,13 @@ func (s *server) mutateWorkflowModel(c *gin.Context, upload bool) {
 			return err
 		}
 		if upload {
-			var stats struct {
-				Size    int64
-				Matches int64
-			}
-			if err := tx.Model(&WorkflowModel{}).Where("plugin_id = ?", id).
-				Select("coalesce(sum(size), 0) as size, count(*) filter (where kind = ? and lower(name) = lower(?)) as matches", kind, name).Scan(&stats).Error; err != nil {
+			var matches int64
+			if err := tx.Model(&WorkflowModel{}).Where("plugin_id = ? AND kind = ? AND lower(name) = lower(?)", id, kind, name).
+				Count(&matches).Error; err != nil {
 				return err
 			}
-			if stats.Matches != 0 {
+			if matches != 0 {
 				return workflowConflict("该类型下已存在同名资源")
-			}
-			if stats.Size+model.Size > maxExpanded {
-				return badRequest("资源总大小超限")
 			}
 			if err := tx.Create(&model).Error; err != nil {
 				return err

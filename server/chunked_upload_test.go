@@ -166,3 +166,36 @@ func TestDecompressGzipBodyMiddleware(t *testing.T) {
 		t.Fatalf("unexpected echo: %+v", resp)
 	}
 }
+
+func TestPackageWorkflowLargeLabelsSkipsLongZipComment(t *testing.T) {
+	// 1200 nodes with ~80-byte labels -> > 96 KB comment (> 65535 ZIP comment limit)
+	nodes := make([]WorkflowNode, 0, 1200)
+	longLabel := "测试超长节点名称_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_"
+	for i := 0; i < 1200; i++ {
+		nodes = append(nodes, WorkflowNode{
+			ID:          "n_" + strconv.Itoa(i),
+			Label:       longLabel + strconv.Itoa(i),
+			Recognition: "DirectHit",
+			Action:      "DoNothing",
+		})
+	}
+	g := Workflow{
+		Manifest: Manifest{
+			ID:      "large-comment-test",
+			Name:    "Large Comment Test",
+			Version: "1.0.0",
+			Tasks:   []Action{{ID: "main", Name: "主任务", Entry: "n_0", Group: "daily"}},
+		},
+		Nodes: nodes,
+	}
+	data, err := packageWorkflow(g, nil)
+	if err != nil {
+		t.Fatalf("packageWorkflow failed on >64KB labels: %v", err)
+	}
+	if len(data) == 0 {
+		t.Fatal("expected non-empty archive")
+	}
+	if _, err := validateArchive(data); err != nil {
+		t.Fatalf("validateArchive failed: %v", err)
+	}
+}

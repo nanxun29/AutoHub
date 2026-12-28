@@ -724,8 +724,10 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	for i, id := range ordered {
 		labels[i] = strings.NewReplacer("\r", " ", "\n", " ", "\x00", " ").Replace(byID[id])
 	}
-	if err := writer.SetComment(workflowLabelsPrefix + strings.Join(labels, "\n")); err != nil {
-		return nil, err
+	if comment := workflowLabelsPrefix + strings.Join(labels, "\n"); len(comment) <= 65535 {
+		if err := writer.SetComment(comment); err != nil {
+			return nil, err
+		}
 	}
 	write := func(name string, data []byte) error {
 		file, err := writer.Create(name)
@@ -912,9 +914,6 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 	}
 	if err := writer.Close(); err != nil {
 		return nil, err
-	}
-	if archive.Len() > maxArchive {
-		return nil, badRequest("生成的插件包超过 256 MiB，请减少资源")
 	}
 	if _, err := validateArchive(archive.Bytes()); err != nil {
 		return nil, badRequest(err.Error())

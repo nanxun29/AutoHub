@@ -7,7 +7,7 @@ import (
 
 func TestCoordinateWorkflowRoundTrip(t *testing.T) {
 	graph := Workflow{
-		Manifest: Manifest{ID: "relative-test", Name: "跨设备测试", Version: "1.0.0", Tasks: []Action{{"main", "任务", "List"}}},
+		Manifest: Manifest{ID: "relative-test", Name: "跨设备测试", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "任务", Entry: "List"}}},
 		Nodes: []WorkflowNode{
 			{ID: "List", Recognition: "OCR", Action: "DoNothing", Next: "Scroll", RecognitionOptions: RecognitionOptions{Expected: []any{"列表"}}},
 			{ID: "Scroll", Recognition: "DirectHit", Action: "MultiSwipe", Swipes: []WorkflowSwipe{{}}, Next: "Find",

@@ -24,20 +24,15 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 	locations := map[string]string{}
 	rawNodes := map[string]json.RawMessage{}
 	var incompatibilities []string
-	var expanded uint64
 	for _, file := range files {
 		if file.FileInfo().IsDir() {
 			continue
-		}
-		expanded += file.UncompressedSize64
-		if file.UncompressedSize64 > uint64(archiveFileLimit(file.Name)) || expanded > maxExpanded {
-			return graph, assets, badRequest(file.Name + "：文件超出大小限制")
 		}
 		reader, err := file.Open()
 		if err != nil {
 			return graph, assets, err
 		}
-		data, err := io.ReadAll(io.LimitReader(reader, archiveFileLimit(file.Name)+1))
+		data, err := io.ReadAll(reader)
 		reader.Close()
 		if err != nil || uint64(len(data)) != file.UncompressedSize64 {
 			return graph, assets, badRequest(file.Name + "：文件读取失败")
@@ -60,7 +55,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			for i, task := range tasks {
 				values, err := workflowObject(task)
 				if err == nil {
-					err = workflowFields(values, "id", "name", "entry")
+					err = workflowFields(values, "id", "name", "entry", "group", "defaultCheck")
 				}
 				if err != nil {
 					return graph, assets, badRequest(fmt.Sprintf("plugin.json · tasks[%d]：%s", i, err))

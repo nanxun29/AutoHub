@@ -83,6 +83,7 @@ import VersionLibrary from './VersionLibrary';
 import { ColumnHeightOutlined, HistoryOutlined, LogoutOutlined, RobotOutlined } from '@ant-design/icons';
 import AIAssistModal from './AIAssistModal';
 import MfwImportDrawer from './MfwImportDrawer';
+import PluginRunDrawer from './PluginRunDrawer';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 import { filterRunEvents, formatLogClock, formatLogDuration, groupRunEvents, logDateKey, nextFollowScrollState, summarizeRunLogs } from './runLogs';
 import { ACTION_ICONS, BrandLogo, IconActionButton, NAV_ICONS, StatusTag } from './console/icons';
@@ -1199,6 +1200,7 @@ function Manager({
 
   const [globalAiOpen, setGlobalAiOpen] = useState(false);
   const [mfwImportOpen, setMfwImportOpen] = useState(false);
+  const [pluginRunDrawer, setPluginRunDrawer] = useState<{ open: boolean; pluginId?: string; deviceId?: string }>({ open: false });
   const [globalAiNotice, setGlobalAiNotice] = useState('');
   const [aiFabPos, setAiFabPos] = useState<{ x: number; y: number }>(() => {
     try {
@@ -1640,6 +1642,8 @@ function Manager({
   const finishedIDs = visibleRuns.filter((r) => ['done', 'failed', 'stopped'].includes(r.status)).map((r) => r.id);
   const deviceTasks = data.tasks.filter((task) => task.deviceId === device?.id);
   const runnable = deviceTasks.filter(({ id }) => selected.includes(id));
+  const enabledDeviceTasks = deviceTasks.filter((task) => task.enabled !== false);
+  const runTargets = runnable.length > 0 ? runnable : enabledDeviceTasks;
   const run =
     data.runs.find(({ id }) => id === runID) ??
     visibleRuns.find((row) => row.id === runID) ??
@@ -1768,17 +1772,26 @@ function Manager({
             ? '请等待当前任务结束后再调试'
             : !deviceTasks.length
               ? '请先新建任务'
-              : !runnable.length
-                ? '请勾选要执行的任务'
+              : !runTargets.length
+                ? '请勾选或启用要执行的任务'
                 : '';
+
+  const toggleTaskEnabled = async (task: Task, enabled: boolean) => {
+    try {
+      await api(`/tasks/${task.id}/enabled`, json('PATCH', { enabled }));
+      await refresh();
+    } catch (err) {
+      message.error((err as Error).message || '更新任务状态失败');
+    }
+  };
 
   const submitSelectedRuns = () =>
     runGuard.run(async () => {
-      if (!device || !runnable.length) return;
+      if (!device || !runTargets.length) return;
       await action(async () => {
         const started = await api<Run>(
           '/runs',
-          json('POST', { deviceId: device.id, debug, enqueue: inProgress && !debug, taskIds: runnable.map(({ id }) => id) }),
+          json('POST', { deviceId: device.id, debug, enqueue: inProgress && !debug, taskIds: runTargets.map(({ id }) => id) }),
         );
         setRunPreviewOpen(false);
         openDetailWithSnapshot({ kind: 'run', id: started.id });
@@ -1858,9 +1871,16 @@ function Manager({
   const taskButtons = (
     <div className="task-actions">
       {devicePicker}
-      {device && data.versions.length > 0 && <Button icon={ACTION_ICONS.add} onClick={() => openDetailWithSnapshot({ kind: 'task' })}>
-        新增任务
-      </Button>}
+      {device && data.versions.length > 0 && (
+        <Button icon={ACTION_ICONS.add} onClick={() => openDetailWithSnapshot({ kind: 'task' })}>
+          新增任务
+        </Button>
+      )}
+      {device && data.versions.length > 0 && (
+        <Button onClick={() => setPluginRunDrawer({ open: true, deviceId: device.id })}>
+          选做插件任务
+        </Button>
+      )}
       {deviceTasks.length > 0 && <>
       <Checkbox checked={debug} disabled={runGuard.busy || !deviceTasks.length} onChange={(e) => setDebug(e.target.checked)}>
         单步调试
@@ -1875,7 +1895,7 @@ function Manager({
             onClick={() => setRunPreviewOpen(true)}
           >
             {debug ? '预览并调试' : inProgress && !held ? '预览并入队' : '预览并执行'}
-            {runnable.length ? `（${runnable.length}）` : ''}
+            {runTargets.length ? `（${runTargets.length}）` : ''}
           </Button>
         </span>
       </Tooltip>
@@ -2835,6 +2855,17 @@ function Manager({
                             },
                           ];
                           return [
+                            ...(published
+                              ? [
+                                  <Button
+                                    key="run"
+                                    type="link"
+                                    onClick={() => setPluginRunDrawer({ open: true, pluginId: item.id, deviceId: device?.id })}
+                                  >
+                                    运行
+                                  </Button>,
+                                ]
+                              : []),
                             hasWorkflow ? (
                               <Button key="edit" type="link" onClick={() => history.push(editorPath(item.id))}>节点编辑</Button>
                             ) : (
@@ -2919,8 +2950,9 @@ function Manager({
                       <div className="hub-card-list">
                         {filteredDeviceTasks.map((task) => {
                           const checked = selected.includes(task.id);
+                          const isEnabled = task.enabled !== false;
                           return (
-                            <div key={task.id} className="hub-mobile-card">
+                            <div key={task.id} className="hub-mobile-card" style={{ opacity: isEnabled ? 1 : 0.6 }}>
                               <div className="hub-mobile-card-head">
                                 <Checkbox
                                   checked={checked}
@@ -2932,7 +2964,10 @@ function Manager({
                                 >
                                   <strong className="hub-long-text">{task.name}</strong>
                                 </Checkbox>
-                                <Tag>{task.configuration.count} 次</Tag>
+                                <Space size={6}>
+                                  <Switch size="small" checked={isEnabled} onChange={(v) => void toggleTaskEnabled(task, v)} />
+                                  <Tag>{task.configuration.count} 次</Tag>
+                                </Space>
                               </div>
                               <MetaText value={`插件：${task.pluginId}${task.configuration.rows?.length ? ` · ${task.configuration.rows.length} 组参数` : ''}`} />
                               <div className="hub-mobile-card-actions">
@@ -2984,13 +3019,32 @@ function Manager({
                       pagination={false}
                       tableAlertRender={false}
                       dataSource={filteredDeviceTasks}
-                      scroll={{ x: 600 }}
+                      scroll={{ x: 640 }}
                       rowSelection={{
                         selectedRowKeys: runnable.map(({ id }) => id),
                         onChange: (keys) => select(keys.map(String)),
                       }}
                       columns={[
-                        { title: '任务', dataIndex: 'name', render: (_, task) => <span className="hub-long-text">{task.name}</span> },
+                        {
+                          title: '启用',
+                          width: 68,
+                          render: (_, task) => (
+                            <Switch
+                              size="small"
+                              checked={task.enabled !== false}
+                              onChange={(v) => void toggleTaskEnabled(task, v)}
+                            />
+                          ),
+                        },
+                        {
+                          title: '任务',
+                          dataIndex: 'name',
+                          render: (_, task) => (
+                            <span className="hub-long-text" style={{ opacity: task.enabled === false ? 0.5 : 1 }}>
+                              {task.name}
+                            </span>
+                          ),
+                        },
                         { title: '插件', dataIndex: 'pluginId' },
                         {
                           title: '执行规模',
@@ -3395,7 +3449,7 @@ function Manager({
             <RunPreviewModal
               open={runPreviewOpen}
               device={device}
-              tasks={runnable}
+              tasks={runTargets}
               data={data}
               debug={debug}
               enqueue={inProgress && !debug}
@@ -3572,6 +3626,22 @@ function Manager({
             });
             const base = editorPath(res.pluginId);
             history.push(`${base}${base.includes('?') ? '&' : '?'}${qs.toString()}`);
+          }}
+        />
+        <PluginRunDrawer
+          open={pluginRunDrawer.open}
+          onClose={() => setPluginRunDrawer({ open: false })}
+          versions={latestVersions(data)}
+          devices={data.devices}
+          existingTasks={data.tasks}
+          initialPluginId={pluginRunDrawer.pluginId}
+          initialDeviceId={pluginRunDrawer.deviceId}
+          onRunStarted={(started) => {
+            void refresh();
+            openDetailWithSnapshot({ kind: 'run', id: started.id });
+          }}
+          onTasksSaved={async () => {
+            await refresh();
           }}
         />
       </div>

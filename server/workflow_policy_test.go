@@ -4,7 +4,7 @@ import "testing"
 
 func TestPolicyRoundTrip(t *testing.T) {
 	rule := WorkflowNode{ID: "Close", Policy: &RecognitionPolicy{Mode: "listener", Miss: "skip"}, Recognition: "AndroidWidget", Action: "Click", RecognitionOptions: RecognitionOptions{WidgetSelector: &WidgetSelector{ResourceID: "app:id/close"}}}
-	graph := Workflow{Manifest: Manifest{ID: "policy", Name: "policy", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Start"}}}, Nodes: []WorkflowNode{{ID: "Start", Recognition: "DirectHit", Action: "DoNothing"}, rule}}
+	graph := Workflow{Manifest: Manifest{ID: "policy", Name: "policy", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "Main", Entry: "Start"}}}, Nodes: []WorkflowNode{{ID: "Start", Recognition: "DirectHit", Action: "DoNothing"}, rule}}
 	data, err := packageWorkflow(graph, nil)
 	if err != nil || !archiveHasMarker(data, policyMarker) {
 		t.Fatalf("package: %v", err)
@@ -45,7 +45,7 @@ func TestPolicyRoundTrip(t *testing.T) {
 }
 
 func TestPolicyJSONWithMainBranch(t *testing.T) {
-	graph := Workflow{Manifest: Manifest{ID: "policy", Name: "policy", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Start"}}}, Nodes: []WorkflowNode{
+	graph := Workflow{Manifest: Manifest{ID: "policy", Name: "policy", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "Main", Entry: "Start"}}}, Nodes: []WorkflowNode{
 		{ID: "Start", Recognition: "DirectHit", Action: "DoNothing", Next: "End"},
 		{ID: "End", Recognition: "DirectHit", Action: "StopTask"},
 		{ID: "Close", Policy: &RecognitionPolicy{Mode: "listener", Miss: "skip"}, Recognition: "OCR", Action: "Click", RecognitionOptions: RecognitionOptions{Expected: []any{"关闭"}, Exact: true}},
@@ -73,7 +73,7 @@ func TestPolicyJSONWithMainBranch(t *testing.T) {
 
 func TestPolicyBranches(t *testing.T) {
 	p := &RecognitionPolicy{Mode: "condition", Attempts: 3, Interval: 200, BackoffMax: 700, Timeout: 1500, MaxHits: 5, Cooldown: 300, Miss: "branch", OnMiss: "Absent"}
-	graph := Workflow{Manifest: Manifest{ID: "test", Name: "Test", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Check"}}}, Nodes: []WorkflowNode{
+	graph := Workflow{Manifest: Manifest{ID: "test", Name: "Test", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "Main", Entry: "Check"}}}, Nodes: []WorkflowNode{
 		{ID: "Check", Policy: p, Recognition: "OCR", RecognitionOptions: RecognitionOptions{Expected: []any{"确认"}}, Action: "DoNothing", Next: "Hit", OnError: "Failed"},
 		{ID: "Hit", Recognition: "DirectHit", Action: "DoNothing"},
 		{ID: "Absent", Recognition: "DirectHit", Action: "DoNothing"},
@@ -114,7 +114,7 @@ func TestSwitchRoundTrip(t *testing.T) {
 		{Target: "A", Spec: &WorkflowNode{Recognition: "AndroidWidget", RecognitionOptions: RecognitionOptions{WidgetSelector: &WidgetSelector{ResourceID: "app:id/button", Strategy: "first"}}}},
 		{Target: "B", Spec: &WorkflowNode{Recognition: "OCR", RecognitionOptions: RecognitionOptions{Expected: []any{"确认"}}}},
 	}}
-	g := Workflow{Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Check"}}}, Nodes: []WorkflowNode{
+	g := Workflow{Manifest: Manifest{ID: "demo", Name: "Demo", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "Main", Entry: "Check"}}}, Nodes: []WorkflowNode{
 		{ID: "Check", Recognition: "DirectHit", Action: "DoNothing", Policy: p},
 		{ID: "A", Recognition: "DirectHit", Action: "DoNothing"},
 		{ID: "B", Recognition: "DirectHit", Action: "DoNothing"},

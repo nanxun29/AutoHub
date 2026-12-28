@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +15,6 @@ import (
 )
 
 const (
-	maxSelfUpdateAPKBytes = 256 << 20
 	minSelfUpdateAPKBytes = 100_000
 	selfUpdateAPKTTL      = 10 * time.Minute
 	selfUpdateFilePrefix  = "autohub-selfupdate-"
@@ -113,7 +111,6 @@ func (s *server) uploadSelfUpdateDevice(c *gin.Context) {
 		filename = name
 		fileSize = sz
 	} else {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSelfUpdateAPKBytes+4<<20)
 		fh, err := c.FormFile("file")
 		if err != nil {
 			fail(c, 400, "请上传有效的 .apk 安装包")
@@ -134,8 +131,8 @@ func (s *server) uploadSelfUpdateDevice(c *gin.Context) {
 		fail(c, 400, "仅支持上传 .apk 安装包")
 		return
 	}
-	if fileSize < minSelfUpdateAPKBytes || fileSize > maxSelfUpdateAPKBytes {
-		fail(c, 400, "APK 文件大小无效（需在 100KB 至 256MB 之间）")
+	if fileSize < minSelfUpdateAPKBytes {
+		fail(c, 400, "APK 文件大小无效（需至少 100KB）")
 		return
 	}
 
@@ -163,7 +160,7 @@ func (s *server) uploadSelfUpdateDevice(c *gin.Context) {
 		fail(c, 500, "写入临时安装包失败")
 		return
 	}
-	written, err := io.Copy(tmp, io.LimitReader(src, maxSelfUpdateAPKBytes))
+	written, err := io.Copy(tmp, src)
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}

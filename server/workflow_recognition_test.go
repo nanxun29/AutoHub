@@ -15,7 +15,7 @@ func recognitionFixture(id string) (Workflow, []WorkflowImage, []WorkflowModel) 
 		Model: "yolo.onnx", Expected: []any{float64(1), "target"}, Labels: []string{"other", "target"},
 	}}
 	graph := Workflow{
-		Manifest: Manifest{ID: id, Name: "识别测试", Version: "1.0.0", Tasks: []Action{{"main", "识别", "Group"}}},
+		Manifest: Manifest{ID: id, Name: "识别测试", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "识别", Entry: "Group"}}},
 		Nodes: []WorkflowNode{
 			{ID: "Group", Recognition: "And", Action: "Click", RecognitionOptions: RecognitionOptions{Conditions: []RecognitionCondition{
 				{Alias: "文字", Inline: &WorkflowNode{Recognition: "OCR", RecognitionOptions: RecognitionOptions{Expected: []any{"登录(1)"}, ROI: []int{0, 0, 400, 250}}}},
@@ -98,7 +98,7 @@ func testWorkflowModelAPI(t *testing.T, request func(string, string, any, string
 	t.Helper()
 	id := "model-" + randomID()[:8]
 	endpoint := "/plugins/" + id + "/workflow"
-	graph := Workflow{Manifest: Manifest{ID: id, Name: "Model API", Version: "1.0.0", Tasks: []Action{{"main", "识别", "Group"}}},
+	graph := Workflow{Manifest: Manifest{ID: id, Name: "Model API", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "识别", Entry: "Group"}}},
 		Nodes: []WorkflowNode{{ID: "Group", Recognition: "Or", Action: "DoNothing", RecognitionOptions: RecognitionOptions{
 			Conditions: []RecognitionCondition{{Inline: &WorkflowNode{Recognition: "NeuralNetworkDetect", RecognitionOptions: RecognitionOptions{Model: "device.onnx"}}}},
 		}}}}

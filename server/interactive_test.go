@@ -17,7 +17,7 @@ import (
 
 func TestInteractiveWorkflowArchiveRoundTrip(t *testing.T) {
 	graph := Workflow{
-		Manifest: Manifest{ID: "interactive", Name: "Interactive", Version: "1.0.0", Tasks: []Action{{"login", "Login", "Start"}}},
+		Manifest: Manifest{ID: "interactive", Name: "Interactive", Version: "1.0.0", Tasks: []Action{{ID: "login", Name: "Login", Entry: "Start"}}},
 		Nodes: []WorkflowNode{
 			{ID: "Start", Label: "QR", Recognition: "DirectHit", Action: "NotifyQR", Next: "Code", OnError: "Fallback", Intervention: &WorkflowIntervention{Mode: "qr", Receiver: randomID(), Seconds: 120, Wait: true, Region: []float64{.1, .2, .7, .6}}},
 			{ID: "Code", Label: "Code", Recognition: "DirectHit", Action: "WaitForOperator", Intervention: &WorkflowIntervention{Mode: "code", Seconds: 90}, OnError: "Fallback"},

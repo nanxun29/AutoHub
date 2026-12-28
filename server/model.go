@@ -40,9 +40,11 @@ type WorkflowDefaults struct {
 }
 
 type Action struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Entry string `json:"entry"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Entry        string `json:"entry"`
+	Group        string `json:"group,omitempty"`
+	DefaultCheck *bool  `json:"defaultCheck,omitempty"`
 }
 
 type DisplayConfig struct {
@@ -118,6 +120,7 @@ type Task struct {
 	Name          string `json:"name"`
 	Configuration JSON   `json:"configuration"`
 	Position      int64  `gorm:"default:(-)" json:"position"`
+	Enabled       *bool  `gorm:"default:true" json:"enabled"`
 }
 
 type Item struct {

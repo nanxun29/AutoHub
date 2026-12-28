@@ -24,7 +24,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var fixtureManifest = Manifest{ID: "fixture", Name: "Fixture", Version: "1.0.0", Tasks: []Action{{"first", "First", "One"}, {"second", "Second", "Two"}}}
+var fixtureManifest = Manifest{ID: "fixture", Name: "Fixture", Version: "1.0.0", Tasks: []Action{{ID: "first", Name: "First", Entry: "One"}, {ID: "second", Name: "Second", Entry: "Two"}}}
 
 func fixtureArchive(t *testing.T, extra string) []byte {
 	t.Helper()

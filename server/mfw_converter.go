@@ -106,6 +106,7 @@ type mfwTaskDef struct {
 	Label            string                    `json:"label,omitempty"`
 	Entry            string                    `json:"entry"`
 	Group            any                       `json:"group,omitempty"`
+	DefaultCheck     *bool                     `json:"default_check,omitempty"`
 	Option           []string                  `json:"option,omitempty"`
 	PipelineOverride map[string]map[string]any `json:"pipeline_override,omitempty"`
 }
@@ -279,7 +280,7 @@ func parseMfwArchive(zipBytes []byte) (*mfwProject, error) {
 			return nil, err
 		}
 		defer rc.Close()
-		return io.ReadAll(io.LimitReader(rc, maxModel+1))
+		return io.ReadAll(rc)
 	}
 
 	// Detect common top-level wrapper folder (GitHub codeload adds "<repo>-<ref>/").
@@ -1199,10 +1200,16 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 			graph.Nodes = append(graph.Nodes, mainNode)
 		}
 
+		taskGroup := ""
+		if groups := mfwTaskGroups(t.Group); len(groups) > 0 {
+			taskGroup = groups[0]
+		}
 		taskAction := Action{
-			ID:    slug,
-			Name:  label,
-			Entry: mainNodeID,
+			ID:           slug,
+			Name:         label,
+			Entry:        mainNodeID,
+			Group:        taskGroup,
+			DefaultCheck: t.DefaultCheck,
 		}
 		if pos, ok := existingTasks[taskAction.ID]; ok {
 			graph.Manifest.Tasks[pos] = taskAction

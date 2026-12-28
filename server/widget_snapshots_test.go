@@ -75,7 +75,7 @@ func TestWidgetSnapshotDeviceProtocol(t *testing.T) {
 	root := "/devices/" + phone.ID + "/widget-snapshots"
 	call("POST", root, "", "", true, nil, 409)
 	graph := Workflow{
-		Manifest: Manifest{ID: "widget-" + randomID(), Name: "Android 控件", Version: "1.0.0", Tasks: []Action{{"main", "定位", "Entry"}}},
+		Manifest: Manifest{ID: "widget-" + randomID(), Name: "Android 控件", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "定位", Entry: "Entry"}}},
 		Nodes: []WorkflowNode{{ID: "Entry", Recognition: "AndroidWidget", Action: "Click", RecognitionOptions: RecognitionOptions{
 			WidgetSelector: &WidgetSelector{Text: "登录"},
 		}}},

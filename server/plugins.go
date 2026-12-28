@@ -22,18 +22,8 @@ import (
 )
 
 const (
-	maxArchive  = 256 << 20
-	maxExpanded = 512 << 20
-	maxModel    = 48 << 20
-	maxImage    = 16 << 20
+	maxImage = 16 << 20
 )
-
-func archiveFileLimit(name string) int64 {
-	if _, _, model := modelArchivePath(name); model {
-		return maxModel
-	}
-	return maxImage
-}
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
 var versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
@@ -78,8 +68,8 @@ func validateManifest(m Manifest) error {
 func validateArchive(data []byte) (Manifest, error) {
 	var manifest Manifest
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil || len(data) > maxArchive || len(archive.File) == 0 {
-		return manifest, errors.New("ZIP 无效或超过大小限制")
+	if err != nil || len(archive.File) == 0 {
+		return manifest, errors.New("ZIP 无效或内容为空")
 	}
 	seen, entries := map[string]bool{}, map[string]bool{}
 	resources := map[string]bool{}
@@ -87,7 +77,6 @@ func validateArchive(data []byte) (Manifest, error) {
 	recognitionNodes := map[string]WorkflowNode{}
 	adaptiveNodes := map[string]WorkflowNode{}
 	hasCoordinateMarker := false
-	var total uint64
 	var hasInstall, usesInstall bool
 	var hasAppTests, usesAppTests, hasPolicy, usesPolicy bool
 	var hasRestore, usesRestore bool
@@ -103,10 +92,9 @@ func validateArchive(data []byte) (Manifest, error) {
 		if file.FileInfo().IsDir() {
 			continue
 		}
-		if !file.Mode().IsRegular() || file.UncompressedSize64 > uint64(archiveFileLimit(name)) || total+file.UncompressedSize64 > maxExpanded {
-			return manifest, errors.New("ZIP 内容类型不支持或解压大小超限")
+		if !file.Mode().IsRegular() {
+			return manifest, errors.New("ZIP 内容类型不支持")
 		}
-		total += file.UncompressedSize64
 		pipeline := strings.HasPrefix(name, "pipeline/") && strings.HasSuffix(name, ".json")
 		kind, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
@@ -118,7 +106,7 @@ func validateArchive(data []byte) (Manifest, error) {
 		if err != nil {
 			return manifest, errors.New("无法读取插件文件")
 		}
-		body, readErr := io.ReadAll(io.LimitReader(reader, archiveFileLimit(name)+1))
+		body, readErr := io.ReadAll(reader)
 		_ = reader.Close()
 		if readErr != nil || uint64(len(body)) != file.UncompressedSize64 {
 			return manifest, errors.New("插件文件校验失败")
@@ -441,10 +429,9 @@ func readPackage(c *gin.Context, expectedID string, consume bool) (Manifest, []b
 			return Manifest{}, nil, false
 		}
 	} else {
-		c.Request.Body = httpMax(c, maxArchive)
 		data, err = io.ReadAll(c.Request.Body)
 		if err != nil {
-			fail(c, 413, "插件包超出大小限制或无法读取")
+			fail(c, 400, "插件包无法读取")
 			return Manifest{}, nil, false
 		}
 	}

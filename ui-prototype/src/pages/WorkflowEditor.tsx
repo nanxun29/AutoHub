@@ -16,7 +16,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import {canvasKey,readMemory,saveMemory} from './canvasMemory';
 import OCRPreviewPanel from "./OCRPreviewPanel";
-import { Alert, App, Grid, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Popconfirm, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
+import { Alert, App, Grid, Button, Card, Dropdown, Empty, Modal, Flex, Form, Image, Input, InputNumber, Pagination, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Tooltip, Popover, Tag, Typography, Upload, theme } from 'antd';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import DebugControls from './DebugControls';
 import TemplateRegression from './TemplateRegression';
@@ -24,6 +24,7 @@ import DevicePreview from './DevicePreview';
 import type {RecordedGesture} from './PreviewTimeline';
 import { compactRunEvents } from './runLogs';
 import { APIError, api, online, downloadFile, gzipJson, json, type RunEvent, displayTime, statusLabel, type Action, type Device, type Manifest, type Run, type Task } from '../api';
+import { uploadFileChunked } from '../chunkedUpload';
 import { WorkflowCapture, describeCoordinates, type CaptureKind, type CoordinateSelection, type RelativePosition } from './WorkflowCapture';
 import { WorkflowJSON } from './WorkflowJSON';
 import {traceForCanvas,type TracePoint} from './flowAnalysis';
@@ -594,6 +595,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     update(assignNext(order));
   }
 
+  const imageOptions = useMemo(() => images.map(({ name }) => ({ value: name, label: name })), [images]);
   const cases = step.policy?.cases;
   const resultMode = step.policy?.mode === 'result';
   const setCases = (items: SwitchCase[]) => update({policy:{...step.policy!,cases:items}});
@@ -627,7 +629,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
         ]} onChange={(compare) => updateLoop({ compare })} /></Field>
         <RecognitionFields uploadTemplate={uploadTemplate} spec={condition} update={(change) => updateLoop({ condition: { ...condition, ...change },
           ...(change.recognition === 'AndroidWidget' ? { compare: 'match' } : {}) })}
-          nodes={references} models={models} images={images.map(({ name }) => ({ value: name, label: name }))}
+          nodes={references} models={models} images={imageOptions}
           loopCondition devices={devices} captureRegion={<Button onClick={() => setLoopCapture('recognition')}>截图框选</Button>} />
       </>}
       {loop.mode === 'screen' && <>
@@ -694,7 +696,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
           <Input aria-label="比较值" placeholder="比较值" value={c.value} onChange={e=>editCase(i,{value:e.target.value})}/>
         </Space.Compact></Field> : <RecognitionFields switchMode="conditions" controlled spec={c.spec!}
           update={patch=>editCase(i,{spec:{...c.spec!,...patch}})} devices={devices} uploadTemplate={uploadTemplate}
-          images={images.map(({name})=>({value:name,label:name}))} nodes={[]} models={models}/>}
+          images={imageOptions} nodes={[]} models={models}/>}
         <Select style={{width:'100%'}} allowClear aria-label={`Case ${i+1} 出口`} placeholder="选择出口" options={destinations} value={c.target} onChange={target=>editCase(i,{target})}/>
       </Card>)}
       <Button block disabled={cases.length>=32} icon={<PlusOutlined/>} onClick={()=>setCases([...cases,newCase(resultMode)])}>添加 Case</Button>
@@ -742,7 +744,7 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     {!cases && <>
     <details open={step.recognition !== 'DirectHit'}><summary><RightOutlined />识别配置<span className="node-summary-hint">{recognitionLabels[step.recognition]}</span></summary>
     {!step.policy && <Button size="small" onClick={() => update({policy:policyDefaults('step')})}>自定义识别策略</Button>}
-    <RecognitionFields uploadTemplate={uploadTemplate} spec={step} listener={listener(step)} controlled={!!step.policy} update={update} devices={devices} images={images.map(({ name }) => ({ value: name, label: name }))}
+    <RecognitionFields uploadTemplate={uploadTemplate} spec={step} listener={listener(step)} controlled={!!step.policy} update={update} devices={devices} images={imageOptions}
       models={models} nodes={references} captureRegion={<Button size="small" onClick={() => setCapture({ kind: 'roi' })}>截图框选</Button>}
       relativeRegion={coordinates.roi && describeCoordinates(coordinates.roi, anchors)}
       clearRelativeRegion={() => clearPosition('roi')} />
@@ -1025,8 +1027,261 @@ function clampWidth(width: number) {
   return Math.max(280, Math.min(540, width));
 }
 
+type NodeRef = { node: Step; scope: string | null };
+const RESOURCE_PAGE_SIZE = 24;
+
+function buildResourceRefMaps(nodes: Step[], subflows?: Draft['subflows']) {
+  const imageRefs = new Map<string, NodeRef[]>();
+  const modelRefs = new Map<string, NodeRef[]>();
+
+  const indexScope = (scopeNodes: Step[], scope: string | null) => {
+    const byId = new Map<string, Step>(scopeNodes.map((n) => [n.id, n]));
+    const collectSpec = (spec: RecognitionSpec, imgs: Set<string>, mods: Set<string>, visited: Set<string>) => {
+      for (const tpl of templatesFor(spec)) imgs.add(tpl);
+      const mk = modelKind(spec.recognition);
+      if (mk && spec.model) mods.add(`${mk}/${spec.model}`);
+      if (spec.recognition === 'And' || spec.recognition === 'Or') {
+        for (const cond of spec.conditions ?? []) {
+          if (cond.inline) {
+            collectSpec(cond.inline, imgs, mods, visited);
+          } else if (cond.node && !visited.has(cond.node)) {
+            visited.add(cond.node);
+            const target = byId.get(cond.node);
+            if (target) collectSpec(target, imgs, mods, visited);
+          }
+        }
+      }
+    };
+    for (const node of scopeNodes) {
+      const imgs = new Set<string>();
+      const mods = new Set<string>();
+      collectSpec(node, imgs, mods, new Set<string>());
+      for (const c of node.policy?.cases ?? []) {
+        if (c.spec) {
+          for (const tpl of templatesFor(c.spec)) imgs.add(tpl);
+        }
+      }
+      if (node.install?.asset) mods.add(`apk/${node.install.asset}`);
+      const ref: NodeRef = { node, scope };
+      for (const img of imgs) {
+        let list = imageRefs.get(img);
+        if (!list) { list = []; imageRefs.set(img, list); }
+        list.push(ref);
+      }
+      for (const mod of mods) {
+        let list = modelRefs.get(mod);
+        if (!list) { list = []; modelRefs.set(mod, list); }
+        list.push(ref);
+      }
+    }
+  };
+
+  indexScope(nodes, null);
+  for (const sf of subflows ?? []) {
+    indexScope(sf.nodes, sf.id);
+  }
+  return { imageRefs, modelRefs };
+}
+
+const WorkflowResourcesPanel = memo(function WorkflowResourcesPanel({
+  manifestId,
+  images,
+  models,
+  nodes,
+  subflows,
+  locked,
+  uploadPercent,
+  onMutateResource,
+  onFocusNode,
+}: {
+  manifestId: string;
+  images: Draft['images'];
+  models: WorkflowModel[];
+  nodes: Step[];
+  subflows?: Draft['subflows'];
+  locked: boolean;
+  uploadPercent: number | null;
+  onMutateResource: (name: string, file?: File, kind?: ModelKind) => void;
+  onFocusNode: (nodeId: string, scope: string | null) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [expandedRefs, setExpandedRefs] = useState<Set<string>>(() => new Set());
+
+  const { imageRefs, modelRefs } = useMemo(
+    () => buildResourceRefMaps(nodes, subflows),
+    [nodes, subflows],
+  );
+
+  const filteredImages = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return images;
+    return images.filter((img) => img.name.toLowerCase().includes(q));
+  }, [images, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredImages.length / RESOURCE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageImages = useMemo(
+    () => filteredImages.slice((safePage - 1) * RESOURCE_PAGE_SIZE, safePage * RESOURCE_PAGE_SIZE),
+    [filteredImages, safePage],
+  );
+
+  const renderActions = (key: string, name: string, references: NodeRef[], kind?: ModelKind) => {
+    if (references.length === 0) {
+      return (
+        <Popconfirm title={`删除 ${name}？`} onConfirm={() => onMutateResource(name, undefined, kind)}>
+          <Button size="small" danger type="link" disabled={locked}>删除</Button>
+        </Popconfirm>
+      );
+    }
+    const expanded = expandedRefs.has(key);
+    const visible = expanded ? references : references.slice(0, 3);
+    const hiddenCount = references.length - visible.length;
+    return (
+      <Typography.Paragraph type="secondary" className="workflow-resource-refs">
+        引用节点{' '}
+        {visible.map(({ node, scope }) => (
+          <Button
+            key={`${scope ?? 'main'}:${node.id}`}
+            size="small"
+            type="link"
+            onClick={() => onFocusNode(node.id, scope)}
+          >
+            {nodeName(node)}
+          </Button>
+        ))}
+        {hiddenCount > 0 && (
+          <Button
+            size="small"
+            type="link"
+            onClick={() => setExpandedRefs((prev) => new Set(prev).add(key))}
+          >
+            +{hiddenCount} 个
+          </Button>
+        )}
+      </Typography.Paragraph>
+    );
+  };
+
+  return (
+    <Flex vertical gap="small">
+      <Flex align="center" justify="space-between" gap="small">
+        <Upload
+          accept=".png,image/png"
+          showUploadList={false}
+          disabled={locked}
+          beforeUpload={(file) => {
+            onMutateResource(file.name, file);
+            return Upload.LIST_IGNORE;
+          }}
+        >
+          <Button icon={<UploadOutlined />} disabled={locked}>上传 PNG</Button>
+        </Upload>
+        {images.length > 0 && (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            共 {images.length} 张{search.trim() ? ` · 匹配 ${filteredImages.length}` : ''}
+          </Typography.Text>
+        )}
+      </Flex>
+      {images.length > 0 && (
+        <Input.Search
+          allowClear
+          size="small"
+          placeholder="搜索图片名称…"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+        />
+      )}
+      {filteredImages.length === 0 && (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={images.length === 0 ? '暂无 PNG' : '未找到匹配图片'} />
+      )}
+      {pageImages.map((image) => {
+        const references = imageRefs.get(image.name) ?? [];
+        return (
+          <Card key={image.name} size="small">
+            <Flex gap="small" align="center">
+              <Image
+                src={'/api/v1' + imagePath(manifestId, image.name)}
+                alt={image.name}
+                width={56}
+                loading="lazy"
+              />
+              <div className="workflow-resource-name">
+                <Typography.Text>{image.name}</Typography.Text>
+                <br />
+                <Typography.Text type="secondary">{image.width} × {image.height}</Typography.Text>
+              </div>
+            </Flex>
+            {renderActions(`img:${image.name}`, image.name, references)}
+          </Card>
+        );
+      })}
+      {filteredImages.length > RESOURCE_PAGE_SIZE && (
+        <Flex justify="center">
+          <Pagination
+            simple
+            size="small"
+            current={safePage}
+            pageSize={RESOURCE_PAGE_SIZE}
+            total={filteredImages.length}
+            onChange={(next) => setPage(next)}
+          />
+        </Flex>
+      )}
+      <Typography.Text strong>应用与模型</Typography.Text>
+      <Upload
+        accept=".apk"
+        showUploadList={false}
+        disabled={locked}
+        beforeUpload={(file) => {
+          onMutateResource(file.name, file, 'apk');
+          return Upload.LIST_IGNORE;
+        }}
+      >
+        <Button icon={<UploadOutlined />} disabled={locked}>上传 APK</Button>
+      </Upload>
+      {(['classify', 'detect'] as const).map((kind) => (
+        <Upload
+          key={kind}
+          accept=".onnx"
+          showUploadList={false}
+          disabled={locked}
+          beforeUpload={(file) => {
+            onMutateResource(file.name, file, kind);
+            return Upload.LIST_IGNORE;
+          }}
+        >
+          <Button icon={<UploadOutlined />} disabled={locked}>上传{kind === 'classify' ? '分类' : '检测'}模型</Button>
+        </Upload>
+      ))}
+      {uploadPercent !== null && (
+        <Progress percent={uploadPercent} size="small" status="active" />
+      )}
+      {models.map(({ name, kind, size }) => {
+        const references = modelRefs.get(`${kind}/${name}`) ?? [];
+        return (
+          <Card key={`${kind}/${name}`} size="small">
+            <Typography.Text className="workflow-resource-name">{name}</Typography.Text>
+            <br />
+            <Typography.Text type="secondary">
+              {kind === 'apk' ? 'APK' : kind === 'classify' ? '分类' : '检测'} ·{' '}
+              {size >= 1048576 ? `${(size / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(size / 1024))} KiB`}
+            </Typography.Text>
+            {renderActions(`mod:${kind}/${name}`, name, references, kind)}
+          </Card>
+        );
+      })}
+    </Flex>
+  );
+});
+
 export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, tasks: installedTasks = [] }: { workflows?:string[]; plugins?: Array<{ id: string; name: string }>; id: string; devices: Device[]; tasks?: Task[] }) {
   const [appDevice, setAppDevice] = useState<string>();
+  const [resourceUploadPercent, setResourceUploadPercent] = useState<number | null>(null);
+  const [taskSearch, setTaskSearch] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const nodeDrag = useRef<Partial<Step> | undefined>(undefined);
   const [recorderDevice,setRecorderDevice]=useState<Device>();
@@ -1631,11 +1886,11 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
   const jsonGraph = useMemo<WorkflowGraph | undefined>(() => draft && ({
     manifest: draft.manifest, nodes: draft.nodes, subflows: draft.subflows,
   }), [draft?.manifest, draft?.nodes, draft?.subflows]);
-  const jsonExportKey = useMemo(() => jsonGraph && JSON.stringify({
+  const jsonExportKey = useMemo(() => mode === 'json' && jsonGraph ? JSON.stringify({
     manifest: jsonGraph.manifest,
     nodes: jsonGraph.nodes.map(({ x, y, label, ...node }) => node),
     subflows: (jsonGraph.subflows ?? []).map((sf) => ({ ...sf, viewport: undefined, nodes: sf.nodes.map(({ x, y, label, ...n }) => n) })),
-  }), [jsonGraph]);
+  }) : undefined, [mode, jsonGraph]);
   const boxes = useMemo(() => canvasNodes.map(n => box({ ...n.data.step, ...n.position }, sizes)), [canvasNodes, sizes]);
   // Keep obstacle references stable throughout a drag. React Flow updates
   // endpoints on its own. Rebuild obstacle routes once positions commit.
@@ -2078,9 +2333,25 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     const endpoint = kind
       ? `${workflowPath(current.manifest.id)}/models?kind=${kind}&name=${encodeURIComponent(name)}`
       : imagePath(current.manifest.id, name);
-    const revised = await api<Draft>(`${endpoint}&revision=${current.revision}`, {
-      method: file ? 'POST' : 'DELETE', body: file,
-    });
+    let revised: Draft;
+    if (file && kind) {
+      setResourceUploadPercent(0);
+      try {
+        const { uploadId } = await uploadFileChunked(file, {
+          onProgress: (percent) => setResourceUploadPercent(percent),
+        });
+        revised = await api<Draft>(`${endpoint}&revision=${current.revision}`, {
+          method: 'POST',
+          headers: { 'X-Upload-Id': uploadId },
+        });
+      } finally {
+        setResourceUploadPercent(null);
+      }
+    } else {
+      revised = await api<Draft>(`${endpoint}&revision=${current.revision}`, {
+        method: file ? 'POST' : 'DELETE', body: file,
+      });
+    }
     undo.current = [];
     redo.current = [];
     setDraft(revised);
@@ -2499,80 +2770,53 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       <DefaultsFields value={draft.defaults} onChange={(defaults) => edit((cur) => ({ ...cur, defaults }))} />
     </details>
   </Form>;
-  const tasks = <Flex vertical gap="small">
-    <Field label="单次任务总时限（秒，0 不限）">
-      <InputNumber aria-label="单次任务总时限" min={0} max={86400} precision={0}
-        value={manifest.budgetSeconds??0} onChange={value=>updateManifest({budgetSeconds:value||undefined})}/>
-      <Typography.Text type="secondary">适用于所有入口，从开始执行算起，包含循环、重试和等待人工操作的时间。</Typography.Text>
-    </Field>
-    {manifest.tasks.map((task, index) => <Card size="small" key={index} title={task.name || '未命名任务'} extra={
-      <Button type="text" size="small" aria-label={`删除任务 ${index + 1}`} icon={<DeleteOutlined />} disabled={locked}
-        onClick={() => updateManifest({ tasks: manifest.tasks.filter((_, i) => i !== index) })} />
-    }><Form layout="vertical" component="div" disabled={locked}>
-      <Field label="任务标识"><Input aria-label={`任务标识 ${index + 1}`} value={task.id} onChange={(event) => updateTask(index, { id: event.target.value })} /></Field>
-      <Field label="任务名称"><Input aria-label={`任务名称 ${index + 1}`} value={task.name} onChange={(event) => updateTask(index, { name: event.target.value })} /></Field>
-      <Field label="入口节点"><Select aria-label={`入口节点 ${index + 1}`} allowClear placeholder="选择入口节点" options={nodeOptions} value={task.entry || undefined} onChange={(entry) => updateTask(index, { entry: entry ?? '' })} /></Field>
-      {task.id && <details style={{ marginTop: 6 }}>
-        <summary style={{ cursor: 'pointer', fontSize: 12, marginBottom: 6 }}>任务级默认配置（覆盖插件默认）</summary>
-        <DefaultsFields
-          value={draft.taskDefaults?.[task.id]}
-          inherited={draft.defaults}
-          onChange={(next) => edit((cur) => {
-            const copy = { ...(cur.taskDefaults ?? {}) };
-            if (next) copy[task.id] = next; else delete copy[task.id];
-            return { ...cur, taskDefaults: Object.keys(copy).length ? copy : undefined };
-          })}
+  const renderTasks = () => {
+    const q = taskSearch.trim().toLowerCase();
+    const visibleTasks = manifest.tasks
+      .map((task, index) => ({ task, index }))
+      .filter(({ task }) => !q || task.name.toLowerCase().includes(q) || task.id.toLowerCase().includes(q) || (task.group ?? '').toLowerCase().includes(q));
+    return <Flex vertical gap="small">
+      <Form layout="vertical" component="div" disabled={locked}>
+        <Field label="单次任务总时限（秒，0 不限）">
+          <InputNumber style={{ width: '100%' }} aria-label="单次任务总时限" min={0} max={86400} precision={0}
+            value={manifest.budgetSeconds??0} onChange={value=>updateManifest({budgetSeconds:value||undefined})}/>
+          <Typography.Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+            适用于所有入口，从开始执行算起，包含循环、重试和等待人工操作的时间。
+          </Typography.Text>
+        </Field>
+      </Form>
+      {manifest.tasks.length > 6 && (
+        <Input.Search
+          allowClear
+          size="small"
+          placeholder={`搜索任务（共 ${manifest.tasks.length} 项）…`}
+          value={taskSearch}
+          onChange={(e) => setTaskSearch(e.target.value)}
         />
-      </details>}
-    </Form></Card>)}
-    <Button icon={<PlusOutlined />} disabled={locked} onClick={() => updateManifest({ tasks: [...manifest.tasks, { id: '', name: '', entry: '' }] })}>添加任务</Button>
-  </Flex>;
-  const allScopedNodes: { node: Step; scope: string | null; lookup: (id: string) => Step | undefined }[] = [
-    ...draft.nodes.map((node) => ({ node, scope: null as string | null, lookup: (id: string) => draft.nodes.find((n) => n.id === id) })),
-    ...(draft.subflows ?? []).flatMap((sf) =>
-      sf.nodes.map((node) => ({ node, scope: sf.id as string | null, lookup: (id: string) => sf.nodes.find((n) => n.id === id) })),
-    ),
-  ];
-  const resourceActions = (name: string, references: { node: Step; scope: string | null }[], kind?: ModelKind) => references.length > 0
-    ? <Typography.Paragraph type="secondary" className="workflow-resource-refs">
-      引用节点 {references.map(({ node, scope }) => <Button key={`${scope ?? 'main'}:${node.id}`} size="small" type="link" onClick={() => { focusNode(node.id, scope); }}>{nodeName(node)}</Button>)}
-    </Typography.Paragraph> : <Popconfirm title={`删除 ${name}？`} onConfirm={() => mutateResource(name, undefined, kind)}>
-      <Button size="small" danger type="link" disabled={locked}>删除</Button>
-    </Popconfirm>;
-  const resources = <Flex vertical gap="small">
-    <Upload accept=".png,image/png" showUploadList={false} disabled={locked} beforeUpload={(file) => {
-      void mutateResource(file.name, file);
-      return Upload.LIST_IGNORE;
-    }}><Button icon={<UploadOutlined />} disabled={locked}>上传 PNG</Button></Upload>
-    {images.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 PNG" />}
-    {images.map((image) => {
-      const references = allScopedNodes.filter(({ node, lookup }) => node.policy?.cases?.some(c=>c.spec && templatesFor(c.spec).includes(image.name)) || usesRecognition(node, (value) => templatesFor(value).includes(image.name), lookup));
-      return <Card key={image.name} size="small">
-        <Flex gap="small" align="center"><Image src={'/api/v1'+imagePath(manifest.id, image.name)} alt={image.name} width={56} />
-          <div className="workflow-resource-name"><Typography.Text>{image.name}</Typography.Text><br />
-            <Typography.Text type="secondary">{image.width} × {image.height}</Typography.Text></div></Flex>
-        {resourceActions(image.name, references)}
-      </Card>;
-    })}
-    <Typography.Text strong>应用与模型</Typography.Text>
-    <Upload accept=".apk" showUploadList={false} disabled={locked}
-      beforeUpload={file=>{void mutateResource(file.name,file,'apk');return Upload.LIST_IGNORE}}>
-      <Button icon={<UploadOutlined/>} disabled={locked}>上传 APK（≤48 MiB）</Button>
-    </Upload>
-    {(['classify', 'detect'] as const).map((kind) => <Upload key={kind} accept=".onnx" showUploadList={false} disabled={locked}
-      beforeUpload={(file) => { void mutateResource(file.name, file, kind); return Upload.LIST_IGNORE; }}>
-      <Button icon={<UploadOutlined />} disabled={locked}>上传{kind === 'classify' ? '分类' : '检测'}模型</Button>
-    </Upload>)}
-    {models.map(({ name, kind, size }) => {
-      const references = allScopedNodes.filter(({ node, lookup }) => kind === 'apk' ? node.install?.asset===name : usesRecognition(node, (value) => modelKind(value.recognition) === kind && value.model === name, lookup));
-      return <Card key={`${kind}/${name}`} size="small">
-        <Typography.Text className="workflow-resource-name">{name}</Typography.Text><br />
-        <Typography.Text type="secondary">{kind === 'apk' ? 'APK' : kind === 'classify' ? '分类' : '检测'} · {size >= 1048576 ? `${(size / 1048576).toFixed(1)} MiB` : `${Math.max(1, Math.round(size / 1024))} KiB`}</Typography.Text>
-        {resourceActions(name, references, kind)}
-      </Card>;
-    })}
-  </Flex>;
-
+      )}
+      {visibleTasks.map(({ task, index }) => <Card size="small" key={index} title={task.name || '未命名任务'} extra={
+        <Button type="text" size="small" aria-label={`删除任务 ${index + 1}`} icon={<DeleteOutlined />} disabled={locked}
+          onClick={() => updateManifest({ tasks: manifest.tasks.filter((_, i) => i !== index) })} />
+      }><Form layout="vertical" component="div" disabled={locked}>
+        <Field label="任务标识"><Input aria-label={`任务标识 ${index + 1}`} value={task.id} onChange={(event) => updateTask(index, { id: event.target.value })} /></Field>
+        <Field label="任务名称"><Input aria-label={`任务名称 ${index + 1}`} value={task.name} onChange={(event) => updateTask(index, { name: event.target.value })} /></Field>
+        <Field label="入口节点"><Select aria-label={`入口节点 ${index + 1}`} allowClear placeholder="选择入口节点" options={nodeOptions} value={task.entry || undefined} onChange={(entry) => updateTask(index, { entry: entry ?? '' })} /></Field>
+        {task.id && <details style={{ marginTop: 6 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 12, marginBottom: 6 }}>任务级默认配置（覆盖插件默认）</summary>
+          <DefaultsFields
+            value={draft.taskDefaults?.[task.id]}
+            inherited={draft.defaults}
+            onChange={(next) => edit((cur) => {
+              const copy = { ...(cur.taskDefaults ?? {}) };
+              if (next) copy[task.id] = next; else delete copy[task.id];
+              return { ...cur, taskDefaults: Object.keys(copy).length ? copy : undefined };
+            })}
+          />
+        </details>}
+      </Form></Card>)}
+      <Button icon={<PlusOutlined />} disabled={locked} onClick={() => updateManifest({ tasks: [...manifest.tasks, { id: '', name: '', entry: '' }] })}>添加任务</Button>
+    </Flex>;
+  };
   const showNode = mode === 'canvas' && !focus && !!step;
   const moving = boxes.find(b => dragPositions.has(b.id));
   const fixed = boxes.filter(b => !dragPositions.has(b.id));
@@ -2845,7 +3089,21 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
         title={sideTools.find(tool => tool.key === tab)?.name}
         extra={<Button size="small" type="text" icon={<CloseOutlined />} aria-label="收起插件信息" onClick={() => setTab(undefined)} />}>
         <PanelHandle side="left" width={toolWidth} change={setToolWidth}/>
-        {({ settings, tasks, resources })[tab]}
+        {tab === 'settings' && settings}
+        {tab === 'tasks' && renderTasks()}
+        {tab === 'resources' && (
+          <WorkflowResourcesPanel
+            manifestId={manifest.id}
+            images={images}
+            models={models}
+            nodes={draft.nodes}
+            subflows={draft.subflows}
+            locked={locked}
+            uploadPercent={resourceUploadPercent}
+            onMutateResource={(name, file, kind) => { void mutateResource(name, file, kind); }}
+            onFocusNode={focusNode}
+          />
+        )}
       </Card>}
       {showTools && group.length===0 && step?.group && activeNodes.some(node=>node.id!==step.id&&node.group===step.group) && <Button className="workflow-floating workflow-edge-actions" onClick={()=>{
         setGroup(activeNodes.filter(node=>node.group===step.group).map(node=>node.id));

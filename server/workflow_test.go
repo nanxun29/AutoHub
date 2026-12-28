@@ -29,7 +29,7 @@ func workflowPNG(t *testing.T) []byte {
 
 func sampleWorkflow(id string) Workflow {
 	return Workflow{
-		Manifest: Manifest{ID: id, Name: "在线插件", Version: "1.0.0", Tasks: []Action{{"scan", "扫描", "Start"}, {"recover", "恢复", "Recover"}}},
+		Manifest: Manifest{ID: id, Name: "在线插件", Version: "1.0.0", Tasks: []Action{{ID: "scan", Name: "扫描", Entry: "Start"}, {ID: "recover", Name: "恢复", Entry: "Recover"}}},
 		Viewport: &WorkflowViewport{X: 76, Y: -27, Zoom: 0.8},
 		Nodes: []WorkflowNode{
 			{ID: "Start", Label: "开始", X: 12.5, Y: 37, Recognition: "DirectHit", Action: "DoNothing", Next: "Match", OnError: "Recover"},
@@ -81,7 +81,7 @@ func TestWorkflowActionRoundTrip(t *testing.T) {
 		{ID: "Done", Recognition: "DirectHit", Action: "StopTask"},
 	}
 	graph := Workflow{
-		Manifest: Manifest{ID: "actions", Name: "Actions", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Launch"}}},
+		Manifest: Manifest{ID: "actions", Name: "Actions", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "Main", Entry: "Launch"}}},
 		Nodes:    nodes,
 	}
 	data, err := packageWorkflow(graph, nil)
@@ -156,7 +156,7 @@ func workflowArchive(t *testing.T, manifest Manifest, pipeline []byte) []byte {
 }
 
 func TestWorkflowImportIncompatible(t *testing.T) {
-	manifest := Manifest{ID: "incompatible", Name: "Incompatible", Version: "1.0.0", Tasks: []Action{{"main", "主任务", "Start"}}}
+	manifest := Manifest{ID: "incompatible", Name: "Incompatible", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主任务", Entry: "Start"}}}
 	for _, test := range []struct{ pipeline, diagnostic string }{
 		{`{"Start":{"action":"Screencap"}}`, "pipeline/custom.json · Start：action"},
 		{`{"Start":{"pre_delay":500}}`, "pre_delay"},
@@ -353,7 +353,7 @@ func testWorkflowAPI(t *testing.T, request func(string, string, any, string, int
 	}
 
 	invalidID := "unsupported-" + randomID()[:8]
-	invalidManifest := Manifest{ID: invalidID, Name: "Unsupported", Version: "1.0.0", Tasks: []Action{{"main", "主任务", "Start"}}}
+	invalidManifest := Manifest{ID: invalidID, Name: "Unsupported", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主任务", Entry: "Start"}}}
 	request("POST", "/plugins/import", workflowArchive(t, invalidManifest, []byte(`{"Start":{"pre_delay":100}}`)), "", 201)
 	endpoint = "/plugins/" + invalidID + "/workflow"
 	problem := request("POST", endpoint+"/convert", map[string]string{"version": "1.0.0"}, "", 400)

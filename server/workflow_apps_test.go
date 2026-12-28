@@ -4,7 +4,7 @@ import "testing"
 
 func TestAppTestActions(t *testing.T) {
 	for _, op := range []string{"InstallApp", "UninstallApp", "ClearAppData", "CheckAppInstalled"} {
-		graph := Workflow{Manifest: Manifest{ID: "apptest", Name: "App", Version: "1.0.0", Tasks: []Action{{"main", "Main", "Test"}}}, Nodes: []WorkflowNode{{ID: "Test", Recognition: "DirectHit", Action: op, Package: "com.example.demo"}}}
+		graph := Workflow{Manifest: Manifest{ID: "apptest", Name: "App", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "Main", Entry: "Test"}}}, Nodes: []WorkflowNode{{ID: "Test", Recognition: "DirectHit", Action: op, Package: "com.example.demo"}}}
 		data, err := packageWorkflow(graph, nil)
 		if err != nil || !archiveHasMarker(data, appTestMarker) {
 			t.Fatalf("%s package: %v", op, err)

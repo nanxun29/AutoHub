@@ -407,10 +407,118 @@ func (s *server) deleteTask(c *gin.Context) {
 	c.Status(204)
 }
 
+func (s *server) saveTasksBatch(c *gin.Context) {
+	var input struct {
+		DeviceID string `json:"deviceId"`
+		Items    []struct {
+			PluginID      string        `json:"pluginId"`
+			ActionID      string        `json:"actionId"`
+			Name          string        `json:"name"`
+			Configuration Configuration `json:"configuration"`
+			Enabled       *bool         `json:"enabled"`
+		} `json:"items"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	if strings.TrimSpace(input.DeviceID) == "" || len(input.Items) == 0 {
+		fail(c, 400, "请选择设备和至少一项任务")
+		return
+	}
+	var created []Task
+	skipped := 0
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var device Device
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&device, "id = ? AND revoked = false", input.DeviceID).Error; err != nil {
+			return err
+		}
+		var existing []Task
+		if err := tx.Where("device_id = ?", input.DeviceID).Find(&existing).Error; err != nil {
+			return err
+		}
+		exists := make(map[[2]string]bool, len(existing))
+		for _, t := range existing {
+			exists[[2]string{t.PluginID, t.ActionID}] = true
+		}
+		for _, item := range input.Items {
+			key := [2]string{item.PluginID, item.ActionID}
+			if exists[key] {
+				skipped++
+				continue
+			}
+			cfg := item.Configuration
+			if cfg.Count < 1 {
+				cfg.Count = 1
+			}
+			if cfg.Count > 5 {
+				cfg.Count = 5
+			}
+			name := strings.TrimSpace(item.Name)
+			if name == "" {
+				name = item.ActionID
+			}
+			if len(name) > 240 {
+				name = name[:240]
+			}
+			enabled := true
+			if item.Enabled != nil {
+				enabled = *item.Enabled
+			}
+			task := Task{
+				ID:            randomID(),
+				DeviceID:      input.DeviceID,
+				PluginID:      item.PluginID,
+				ActionID:      item.ActionID,
+				Name:          name,
+				Configuration: encoded(cfg),
+				Enabled:       &enabled,
+			}
+			if _, err := deviceItem(tx, device, task); err != nil {
+				return err
+			}
+			if err := tx.Create(&task).Error; err != nil {
+				return err
+			}
+			exists[key] = true
+			created = append(created, task)
+		}
+		return nil
+	})
+	if !report(c, err) {
+		c.JSON(200, gin.H{"created": created, "createdCount": len(created), "skipped": skipped})
+	}
+}
+
+func (s *server) toggleTaskEnabled(c *gin.Context) {
+	var input struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !bind(c, &input) {
+		return
+	}
+	id := strings.TrimSpace(c.Param("id"))
+	result := s.db.Model(&Task{}).Where("id = ?", id).Update("enabled", input.Enabled)
+	if report(c, result.Error) {
+		return
+	}
+	if result.RowsAffected == 0 {
+		fail(c, 404, "任务不存在")
+		return
+	}
+	c.JSON(200, gin.H{"id": id, "enabled": input.Enabled})
+}
+
 func (s *server) startRun(c *gin.Context) {
+	type directRunItem struct {
+		PluginID      string        `json:"pluginId"`
+		ActionID      string        `json:"actionId"`
+		Name          string        `json:"name"`
+		Configuration Configuration `json:"configuration"`
+	}
 	var request struct {
 		DeviceID    string              `json:"deviceId"`
 		TaskIDs     []string            `json:"taskIds"`
+		DirectItems []directRunItem     `json:"directItems"`
 		Enqueue     bool                `json:"enqueue"`
 		Debug       bool                `json:"debug"`
 		Node        string              `json:"node"`
@@ -419,11 +527,12 @@ func (s *server) startRun(c *gin.Context) {
 	if !bind(c, &request) {
 		return
 	}
-	if len(request.TaskIDs) == 0 || len(request.TaskIDs) > 50 {
-		fail(c, 400, "请选择 1 至 50 项任务")
+	useDirect := len(request.DirectItems) > 0
+	if !useDirect && len(request.TaskIDs) == 0 {
+		fail(c, 400, "请至少选择 1 项任务")
 		return
 	}
-	if request.Node != "" && (!request.Debug || len(request.TaskIDs) != 1 || !debugNodeID(request.Node)) {
+	if request.Node != "" && (!request.Debug || useDirect || len(request.TaskIDs) != 1 || !debugNodeID(request.Node)) {
 		fail(c, 400, "单节点调试需要选择一个任务和有效节点")
 		return
 	}
@@ -457,11 +566,35 @@ func (s *server) startRun(c *gin.Context) {
 			return badRequest("设备离线")
 		}
 		var tasks []Task
-		if err := tx.Where("device_id = ? AND id IN ?", request.DeviceID, request.TaskIDs).Order("position").Find(&tasks).Error; err != nil {
-			return err
-		}
-		if len(tasks) != len(request.TaskIDs) {
-			return badRequest("选中的任务已变更，请刷新任务列表")
+		if useDirect {
+			tasks = make([]Task, 0, len(request.DirectItems))
+			for _, di := range request.DirectItems {
+				cfg := di.Configuration
+				if cfg.Count < 1 {
+					cfg.Count = 1
+				}
+				if cfg.Count > 5 {
+					cfg.Count = 5
+				}
+				name := strings.TrimSpace(di.Name)
+				if name == "" {
+					name = di.ActionID
+				}
+				tasks = append(tasks, Task{
+					DeviceID:      request.DeviceID,
+					PluginID:      di.PluginID,
+					ActionID:      di.ActionID,
+					Name:          name,
+					Configuration: encoded(cfg),
+				})
+			}
+		} else {
+			if err := tx.Where("device_id = ? AND id IN ?", request.DeviceID, request.TaskIDs).Order("position").Find(&tasks).Error; err != nil {
+				return err
+			}
+			if len(tasks) != len(request.TaskIDs) {
+				return badRequest("选中的任务已变更，请刷新任务列表")
+			}
 		}
 		items := make([]Item, 0, len(tasks))
 		checkWidgets := !s.widgets.advanced(device.ID)
@@ -486,16 +619,13 @@ func (s *server) startRun(c *gin.Context) {
 			if err != nil {
 				return err
 			}
-			if len(items) > 50 {
-				return badRequest("展开数据后一次最多运行 50 个任务")
-			}
 		}
 		if request.Node != "" {
 			items[0].Configuration.Count = 1
 		}
 		run.Items = encoded(items)
-		if len(run.Items) > 1024*1024 {
-			return badRequest("运行参数展开后超过 1 MiB，请分批执行")
+		if len(run.Items) > 4*1024*1024 {
+			return badRequest("运行参数展开后超过 4 MiB，请分批执行")
 		}
 		if err := enqueueRun(tx, &run, request.Enqueue && !request.Debug); err != nil {
 			return err
