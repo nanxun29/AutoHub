@@ -150,6 +150,7 @@ internal fun executeRemoteAction(payloadJson: String): String {
                 val screen = currentDisplay()
                 check(x in 0 until screen.width && y in 0 until screen.height) { "点击坐标超出当前画面 $screen" }
                 runShellCommand("/system/bin/input", "tap", x.toString(), y.toString(), tracker = tracker)
+                return JSONObject().put("status", "dispatched").put("x", x).put("y", y).toString()
             }
             "swipe" -> {
                 val x = obj.optInt("x", -1)
@@ -161,6 +162,7 @@ internal fun executeRemoteAction(payloadJson: String): String {
                 check(x in 0 until screen.width && y in 0 until screen.height &&
                     endX in 0 until screen.width && endY in 0 until screen.height) { "滑动坐标超出当前画面 $screen" }
                 runShellCommand("/system/bin/input", "swipe", x.toString(), y.toString(), endX.toString(), endY.toString(), durationMs.toString(), tracker = tracker)
+                return JSONObject().put("status", "dispatched").put("x", x).put("y", y).put("endX", endX).put("endY", endY).toString()
             }
             "input" -> {
                 val text = obj.optString("text").trim()
@@ -303,6 +305,11 @@ internal fun executeRemoteAction(payloadJson: String): String {
                     focusedPackage(runShellCommand("/system/bin/dumpsys","window","windows",tracker=tracker))
                 }.getOrNull().orEmpty())
             }.toString()
+            "clear_dirty_display" -> {
+                runShellCommand("/system/bin/wm", "size", "reset", tracker = tracker)
+                runCatching { runShellCommand("/system/bin/wm", "density", "reset", tracker = tracker) }
+                return displayState(tracker).toString()
+            }
             "set_display", "reset_display" -> {
                 val reset = action == "reset_display"
                 val previous = displayState(tracker)
@@ -319,7 +326,8 @@ internal fun executeRemoteAction(payloadJson: String): String {
                     else -> null
                 }
                 val density = when {
-                    reset && obj.optBoolean("restoreDensity") -> obj.getString("originalDensity")
+                    reset && (obj.optBoolean("restoreDensity") || obj.has("originalDensity")) ->
+                        obj.optString("originalDensity").takeIf { it.isNotEmpty() }
                     !reset && obj.optInt("density") != 0 -> obj.getInt("density").also { require(it in 120..640) }.toString()
                     else -> null
                 }

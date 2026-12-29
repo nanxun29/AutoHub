@@ -3666,7 +3666,7 @@ export default function AIAssistModal({
                       </div>
                     ) : hasParts ? (
                       <TurnContent msg={msg} streaming={isStreaming} />
-                    ) : isStreaming && !msg.reasoning ? (
+                    ) : isStreaming && !msg.reasoning && !streamingStage ? (
                       <Space size={8}>
                         <Spin size="small" />
                         <Typography.Text type="secondary">AI 正在思考…</Typography.Text>

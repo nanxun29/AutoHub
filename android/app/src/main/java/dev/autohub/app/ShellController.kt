@@ -220,7 +220,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
             check(SystemClock.elapsedRealtime() < deadline) { "verification_failed · 验证超时" }
             SystemClock.sleep(250)
         }
-        report(if (baseline != null) "verified · 已验证画面变化" else "verified · 已验证前台应用 $pkg")
+        report(if (baseline != null) "effective · 已验证画面变化" else "effective · 已验证前台应用 $pkg")
     }.toInt() == 1
 
     private fun sampleFrame(png: ByteArray): IntArray {

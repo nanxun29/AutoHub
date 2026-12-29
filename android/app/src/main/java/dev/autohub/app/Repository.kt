@@ -852,7 +852,16 @@ class Repository(private val context: Context) {
         }.coerceAtLeast(1)
         var completedReps = 0
         var displayEvidence: File? = null
+        var activeDisplaySpec: DisplayOverrideSpec? = null
+        var failedWithRetainedScene = false
         try {
+            // P0-4 / P1-1: Recover any leftover or previously retained-on-failure display state
+            // before starting a new batch so the true baseline is restored first.
+            if (DisplayAdapter.hasPendingRecovery(context)) {
+                record(id, "running", 0, 0, "检测到上次未恢复的显示状态，正在还原至会话基准")
+                DisplayAdapter.recoverIfNeeded(context, maa)
+                record(id, "running", 0, 0, "已还原上次显示基准")
+            }
             if (preHook != null) {
                 executeHook(id, preHook, "启动前钩子", 0, 0)
             }
@@ -874,13 +883,22 @@ class Repository(private val context: Context) {
                 require(count in 1..5) { "执行次数无效" }
                 val totalNodes = countPipelineNodes(archive)
                 try {
-                    DisplayAdapter.recoverIfNeeded(context, maa)
-                    val displaySpec = DisplayAdapter.readPluginDisplaySpec(archive)
-                    if (displaySpec != null && displaySpec.mode == "force_16_9") {
-                        val direction = if (displaySpec.orientation == "landscape") "横屏" else "竖屏"
-                        val strategy = if (displaySpec.preserveNative) "优先保留原生尺寸" else "固定短边 ${displaySpec.width}"
-                        record(id, "running", current, progress, "正在适配 16:9 $direction（$strategy）")
-                        record(id, "running", current, progress, DisplayAdapter.apply(context, maa, displaySpec))
+                    // P0-1: Plugin-level single adaptation — keep display state intact across consecutive tasks
+                    // that share the same DisplayOverrideSpec; only restore/re-apply when switching specs.
+                    val displaySpec = DisplayAdapter.readPluginDisplaySpec(archive)?.takeIf { it.mode == "force_16_9" }
+                    if (displaySpec != activeDisplaySpec) {
+                        if (activeDisplaySpec != null || DisplayAdapter.hasPendingRecovery(context)) {
+                            DisplayAdapter.recoverIfNeeded(context, maa)
+                            activeDisplaySpec = null
+                            record(id, "running", current, progress, "切换插件规格，已恢复原始显示设置")
+                        }
+                        if (displaySpec != null) {
+                            val direction = if (displaySpec.orientation == "landscape") "横屏" else "竖屏"
+                            val strategy = if (displaySpec.preserveNative) "优先保留原生尺寸" else "固定短边 ${displaySpec.width}"
+                            record(id, "running", current, progress, "正在适配 16:9 $direction（$strategy）")
+                            record(id, "running", current, progress, DisplayAdapter.apply(context, maa, displaySpec))
+                            activeDisplaySpec = displaySpec
+                        }
                     }
                     repeat(count) { repetition ->
                         check(!stopRequested.get()) { "用户停止执行" }
@@ -918,38 +936,18 @@ class Repository(private val context: Context) {
                         completedReps += 1
                         progress = maxOf(liveProgress, (completedReps * 100 / totalReps).coerceAtMost(99))
                     }
-                } catch (failure: Exception) {
-                    if (DisplayAdapter.hasPendingRecovery(context) && !stopRequested.get()) {
-                        val state = runCatching { maa.remoteAction("""{"action":"display_state"}""") }
-                            .getOrElse { "无法读取显示状态：${it.message}" }
-                        var screenshot = "未采集"
-                        if (connected.value) runCatching {
-                            val file = File.createTempFile("display-failure-", ".jpg", context.cacheDir)
-                            displayEvidence = file
-                            screenshot = captureDisplayFailure(file)
-                        }.onFailure { screenshot = "采集失败：${it.message}" }
-                        runCatching { record(id, "running", current, progress,
-                            "恢复前分辨率诊断 · 截图 $screenshot · $state") }
-                        if (debug && connected.value && !stopRequested.get()) {
-                            try {
-                                debugBar.start(id, true, null)
-                                val deadline = SystemClock.elapsedRealtime() + 60_000
-                                while (connected.value && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline &&
-                                    debugBar.hold("显示现场 · 继续恢复原设置，最多保留 60 秒")) delay(200)
-                            } finally { debugBar.finish() }
-                        }
-                    }
-                    throw failure
                 } finally {
                     tempArchive?.delete()
-                    if (DisplayAdapter.hasPendingRecovery(context)) {
-                        DisplayAdapter.recoverIfNeeded(context, maa)
-                        record(id, "running", current, progress, "原始显示设置已恢复")
-                    }
                 }
                 check(!stopRequested.get()) { "用户停止执行" }
                 progress = maxOf(progress, (current * 100 / items.size).coerceAtMost(if (current == items.size) 100 else 99))
                 record(id, "running", current, progress, "$name 已完成")
+            }
+            // Normal completion: restore display to session-start baseline before postHook & done.
+            if (DisplayAdapter.hasPendingRecovery(context)) {
+                DisplayAdapter.recoverIfNeeded(context, maa)
+                activeDisplaySpec = null
+                record(id, "running", current, progress, "原始显示设置已恢复")
             }
             if (postHook != null) {
                 runCatching { executeHook(id, postHook, "结束后钩子", current, 100) }
@@ -957,10 +955,36 @@ class Repository(private val context: Context) {
             check(!DisplayAdapter.hasPendingRecovery(context)) { "运行结束后显示设置未恢复" }
             record(id, "done", current, 100, "全部任务已完成")
         } catch (failure: Exception) {
+            val stopped = stopRequested.get()
+            if (DisplayAdapter.hasPendingRecovery(context)) {
+                if (stopped) {
+                    // User-initiated stop: restore display cleanly.
+                    runCatching {
+                        DisplayAdapter.recoverIfNeeded(context, maa)
+                        record(id, "running", current, progress, "已停止并恢复原始显示设置")
+                    }
+                } else {
+                    // P1-3: Retain display scene on failure for inspection; keep recovery marker on disk
+                    // so the next run restores the original session-start baseline first.
+                    failedWithRetainedScene = true
+                    val state = runCatching { maa.remoteAction("""{"action":"display_state"}""") }
+                        .getOrElse { "无法读取显示状态：${it.message}" }
+                    var screenshot = "未采集"
+                    if (connected.value) runCatching {
+                        val file = File.createTempFile("display-failure-", ".jpg", context.cacheDir)
+                        displayEvidence = file
+                        screenshot = captureDisplayFailure(file)
+                    }.onFailure { screenshot = "采集失败：${it.message}" }
+                    DisplayAdapter.markRetainedOnFailure(context)
+                    runCatching {
+                        record(id, "running", current, progress,
+                            "已保留失败显示现场（下次运行前自动恢复）· 截图 $screenshot · $state")
+                    }
+                }
+            }
             if (postHook != null) {
                 runCatching { executeHook(id, postHook, "结束后钩子", current, progress) }
             }
-            val stopped = stopRequested.get()
             val reason = failure.message ?: "执行失败"
             val last = runCatching {
                 JSONObject(checkNotNull(store.get("run:$id"))).getJSONArray("events").objects().lastOrNull()?.optString("message")
@@ -978,6 +1002,9 @@ class Repository(private val context: Context) {
             }
             record(id, if (stopped) "stopped" else "failed", current, progress, message, evidence)
         } finally {
+            if (!failedWithRetainedScene && DisplayAdapter.hasPendingRecovery(context)) {
+                runCatching { DisplayAdapter.recoverIfNeeded(context, maa) }
+            }
             displayEvidence?.delete()
             runLock.withLock { if (activeRun == id) activeRun = null }
         }

@@ -56,6 +56,7 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
     private var branch = false
     private var hasAction = false
     private var last = ""
+    private var lastDispatchedNode = ""
 
     fun inspect(root: File, comment: String): Boolean {
         var needsOCR = false
@@ -158,6 +159,12 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
                 hasAction = true
                 if (id in loopStages || isInternal(id) || id in loopHeads) return
                 if (id !in started) started[id] = System.nanoTime()
+                val recoType = type(nodes[id], "recognition")
+                if (lastDispatchedNode.isNotEmpty() && lastDispatchedNode != name &&
+                    recoType.isNotEmpty() && !recoType.equals("DirectHit", true)) {
+                    stage("节点「$lastDispatchedNode」· 操作已确认生效 · effective（后续命中「$name」）")
+                    lastDispatchedNode = ""
+                }
                 if (id in listenerIds) {
                     if (isDoNothing(id)) stage("全局监听命中「$name」")
                     else stage("全局监听命中「$name」· 正在${action(id)}")
@@ -179,9 +186,13 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
                     } else stage("循环「${display(head)}」· $status（$count 轮）")
                 } else if (!isInternal(id) && id !in loopHeads && !isDoNothing(id)) {
                     val prefix = if (id in listenerIds) "全局监听" else "节点"
-                    val status = when (type(nodes[id],"action").lowercase(Locale.ROOT)) {
-                        "click","longpress","swipe","multiswipe","startapp" -> "已下发，效果未验证 · dispatched"
-                        else -> "成功"
+                    val isInteractive = type(nodes[id], "action").lowercase(Locale.ROOT) in
+                        setOf("click", "longpress", "swipe", "multiswipe", "startapp")
+                    val status = if (isInteractive) {
+                        lastDispatchedNode = name
+                        "已下发，效果未验证 · dispatched"
+                    } else {
+                        "成功"
                     }
                     stage("$prefix「$name」· ${action(id)}$status")
                 }
@@ -189,12 +200,14 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
             "Node.Action.Failed" -> {
                 finishTiming(id, "失败")
                 branch = true
+                lastDispatchedNode = ""
                 val detail = controllerError()?.let { " · $it" }.orEmpty()
                 val prefix = if (id in listenerIds) "全局监听" else "节点"
                 stage("$prefix「$name」· ${action(id)}失败$detail")
             }
             "Node.PipelineNode.Failed" -> {
                 if (!hit) {
+                    lastDispatchedNode = ""
                     if (!isInternal(id) && id !in loopHeads) {
                         val spent = if (wait.isEmpty()) name else wait
                         val hint = if (type(nodes[id],"recognition") == "DirectHit") " · 直接命中不校验页面，请检查后继条件和截图尺寸" else ""

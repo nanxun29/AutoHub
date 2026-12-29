@@ -50,4 +50,46 @@ class DisplayAdapterTest {
         check(adaptive.resolve(1080, 2280) == spec)
         check(spec.resolve(1080, 1920) == spec)
     }
+
+    @Test fun dirtyOverrideDetectionDistinguishesTargetFromCloudSessionOverride() {
+        // Leftover 720x1280 override matches target -> dirty state to clear.
+        check(DisplayAdapter.isDirtyOverrideMatchingTarget("720x1280", spec))
+        check(DisplayAdapter.isDirtyOverrideMatchingTarget("1280x720", spec))
+        // Cloud phone streaming override (e.g. 1080x2280) != target -> keep as session baseline.
+        check(!DisplayAdapter.isDirtyOverrideMatchingTarget("1080x2280", spec))
+        check(!DisplayAdapter.isDirtyOverrideMatchingTarget("reset", spec))
+    }
+
+    @Test fun restoreSettlementChecksSizeDensityRotationAndWmGeometry() {
+        val saved = DisplaySnapshot(
+            physical = "1080x1920",
+            originalSize = "1080x2280",
+            originalDensity = "420",
+            restoreDensity = true,
+            accel = "1",
+            rotation = "0",
+        )
+        val settled = saved.copy(width = 1080, height = 2280)
+        check(DisplayAdapter.isRestoreSettled(saved, settled))
+        // Density mismatch must fail settlement check.
+        check(!DisplayAdapter.isRestoreSettled(saved, settled.copy(originalDensity = "320")))
+        // Rotation mismatch must fail settlement check.
+        check(!DisplayAdapter.isRestoreSettled(saved, settled.copy(rotation = "1")))
+        // WM currentDisplay still stuck at 720x1280 must fail settlement check.
+        check(!DisplayAdapter.isRestoreSettled(saved, settled.copy(width = 720, height = 1280)))
+    }
+
+    @Test fun frameConsistencyChecksScreenshotAndWmAndRotation() {
+        val landscapeState = DisplaySnapshot(
+            physical = "1080x1920",
+            width = 1280,
+            height = 720,
+            displayRotation = 1,
+        )
+        check(DisplayAdapter.frameMatchesDisplayState(1280, 720, landscapeState, spec))
+        // Screenshot says 1280x720 but WM still reports 720x1280 -> reject.
+        check(!DisplayAdapter.frameMatchesDisplayState(1280, 720, landscapeState.copy(width = 720, height = 1280), spec))
+        // Screenshot says 1280x720 but displayRotation is 0 (portrait on portrait-natural device) -> reject.
+        check(!DisplayAdapter.frameMatchesDisplayState(1280, 720, landscapeState.copy(displayRotation = 0), spec))
+    }
 }
