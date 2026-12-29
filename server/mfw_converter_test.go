@@ -275,7 +275,7 @@ func TestMfwChineseTasksRectsDirTemplatesAndColorMatch(t *testing.T) {
 			},
 			"N3": {
 				"recognition": "TemplateMatch",
-				"template":    "home/决斗场/", // missing directory -> gracefully degrades to DirectHit
+				"template":    "home/决斗场/", // missing directory must block publishing, never unconditional matching
 				"action":      "DoNothing",
 			},
 			"N4": {
@@ -310,8 +310,106 @@ func TestMfwChineseTasksRectsDirTemplatesAndColorMatch(t *testing.T) {
 	if n2.Recognition != "ColorMatch" || len(n2.Lower) != 3 || n2.Lower[0] != 224 || len(n2.Upper) != 3 || n2.Upper[2] != 175 {
 		t.Fatalf("expected ColorMatch RGB preserved, got %+v", n2)
 	}
-	allImgs := append(res1.WorkflowImages, res2.WorkflowImages...)
+	if res2.ImportedImages != len(proj.Images) || graph.Subflows[2].Nodes[0].Recognition != "TemplateMatch" {
+		t.Fatal("missing template must retain images and the conditional recognizer")
+	}
+	if _, err := compileWorkflow(graph, res1.WorkflowImages); err == nil {
+		t.Fatal("missing template compiled successfully")
+	}
+	graph.Subflows[2].Nodes[0].Template = "battle/通灵/a.png"
+	allImgs := res1.WorkflowImages
 	if _, err := compileWorkflow(graph, allImgs); err != nil {
 		t.Fatalf("compileWorkflow failed on Chinese MFW tasks: %v", err)
+	}
+}
+
+func TestMfwCompositeJumpBackRoundTrip(t *testing.T) {
+	tiny := makeTinyPNG(t)
+	images := map[string][]byte{"unrelated.png": tiny}
+	var children []any
+	for i, alias := range []string{"big_x", "announcement_x", "right_top_x", "masked_x", "advanture_x"} {
+		tpl := "SharedNode/" + []string{"big_x", "green_masked_x", "x_right_top", "mask_x", "advanture_x"}[i] + ".png"
+		images[tpl] = tiny
+		threshold := 0.6
+		if i >= 3 {
+			threshold = 0.68
+		}
+		children = append(children, map[string]any{"sub_name": alias, "recognition": "TemplateMatch", "template": tpl, "threshold": threshold, "green_mask": true, "roi": []any{610, 0, 670, 229}})
+	}
+	proj := &mfwProject{Images: images, Tasks: []mfwTaskDef{{Name: "Startup", Entry: "scan"}},
+		PipelineNodes: map[string]map[string]any{
+			"scan":                 {"next": []any{"[JumpBack]start_up_check_has_x", "login"}},
+			"start_up_check_has_x": {"recognition": "Or", "any_of": children, "action": "Click", "post_delay": float64(500)},
+			"login":                {"recognition": "And", "box_index": float64(1), "all_of": []any{"notice", map[string]any{"recognition": "Or", "any_of": []any{children[0]}}}, "action": "Click", "post_delay": float64(0)},
+			"notice":               {"recognition": "OCR", "expected": "同意"},
+		}}
+	graph := Workflow{Manifest: Manifest{ID: "startup", Name: "启动", Version: "1.0.0"}}
+	res := importMfwTasksIntoWorkflow(proj, &graph, mfwImportDraftRequest{})
+	if res.ImportedImages != 5 || res.ImportedNodes != 4 {
+		t.Fatal(res.ImportedImages, res.ImportedNodes)
+	}
+	sf := graph.Subflows[0]
+	closeNode := sf.Nodes[1]
+	if closeNode.Recognition != "Or" || len(closeNode.Conditions) != 5 || len(sf.Nodes[0].JumpBack) != 1 {
+		t.Fatal(sf)
+	}
+	graph.Nodes[0].Next = "after"
+	graph.Nodes = append(graph.Nodes, WorkflowNode{ID: "after", Recognition: "DirectHit", Action: "DoNothing"})
+	archive, err := packageWorkflow(graph, res.WorkflowImages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = validateArchive(archive); err != nil {
+		t.Fatal(err)
+	}
+	back, assets, err := importWorkflow(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeline, err := compileWorkflow(back, assets.Images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := subflowCallPrefix("/" + graph.Nodes[0].ID + ":" + sf.ID)
+	scan := pipeline[prefix+sf.Entry]
+	if scan == nil {
+		t.Fatal("missing expanded entry", pipeline)
+	}
+	next := scan["next"].([]string)
+	if len(next) != 2 || next[0] != "[JumpBack]"+prefix+closeNode.ID || next[1] != prefix+sf.Nodes[2].ID {
+		t.Fatal(next)
+	}
+	closeFields := pipeline[prefix+closeNode.ID]
+	if closeFields["next"] != nil || closeFields["post_delay"] != 500 || closeFields["action"] != "Click" || closeFields["recognition"] != "Or" || closeFields["target"] != nil {
+		t.Fatal(closeFields)
+	}
+	if !bytes.Equal(encoded(closeFields["any_of"]), encoded(children)) {
+		t.Fatalf("conditions changed: %s", encoded(closeFields))
+	}
+	and := pipeline[next[1]]
+	if and["box_index"] != 1 || and["post_delay"] != 0 || and["all_of"].([]any)[0] != prefix+sf.Nodes[3].ID || and["next"].([]string)[0] != "after" {
+		t.Fatal(and)
+	}
+	for _, fields := range []map[string]any{scan, closeFields, and} {
+		parsed, err := importNode("roundtrip", encoded(fields))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := buildNodePipeline(parsed, nil, nil, true)
+		if err != nil || !bytes.Equal(encoded(out), encoded(fields)) {
+			t.Fatal(err, string(encoded(out)), string(encoded(fields)))
+		}
+	}
+}
+
+func TestMfwMalformedCompositeDoesNotClick(t *testing.T) {
+	for _, bad := range []any{nil, []any{}, []any{map[string]any{}}, []any{map[string]any{"recognition": "Unknown"}}, []any{"missing"}} {
+		proj := &mfwProject{Images: map[string][]byte{"keep.png": makeTinyPNG(t)}, Tasks: []mfwTaskDef{{Name: "Start", Entry: "X"}},
+			PipelineNodes: map[string]map[string]any{"X": {"recognition": "Or", "any_of": bad, "action": "Click"}}}
+		graph := Workflow{Manifest: Manifest{ID: "invalid", Name: "invalid", Version: "1.0.0"}}
+		res := importMfwTasksIntoWorkflow(proj, &graph, mfwImportDraftRequest{})
+		if _, err := compileWorkflow(graph, res.WorkflowImages); err == nil || res.ImportedImages != 1 {
+			t.Fatalf("bad condition %v: %v, %d", bad, err, res.ImportedImages)
+		}
 	}
 }

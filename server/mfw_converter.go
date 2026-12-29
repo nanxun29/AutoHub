@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -611,26 +612,44 @@ func (p *mfwProject) analyzeTask(task mfwTaskDef, optChoices map[string]string) 
 		if body == nil {
 			continue
 		}
-		// Collect custom recognizer / action
-		if rec, _ := body["recognition"].(string); rec == "Custom" {
-			if cname, _ := body["custom_recognition"].(string); cname != "" {
-				customSet["reco:"+cname] = true
+		// Follow recognition-only nodes too, including references inside nested combinations.
+		var scan func(map[string]any, int)
+		scan = func(raw map[string]any, depth int) {
+			if depth > 16 {
+				return
+			}
+			part := mfwFlatNode(raw)
+			if part["recognition"] == "Custom" {
+				if name, _ := part["custom_recognition"].(string); name != "" {
+					customSet["reco:"+name] = true
+				}
+			}
+			for _, tpl := range mfwExpandTemplates(mfwStringSlice(part["template"]), p.Images) {
+				images[tpl] = true
+			}
+			for _, key := range []string{"any_of", "all_of"} {
+				children, _ := part[key].([]any)
+				for _, child := range children {
+					switch c := child.(type) {
+					case string:
+						queue = append(queue, c)
+					case map[string]any:
+						scan(c, depth+1)
+					}
+				}
 			}
 		}
-		if act, _ := body["action"].(string); act == "Custom" {
-			if cname, _ := body["custom_action"].(string); cname != "" {
-				customSet["action:"+cname] = true
+		scan(body, 0)
+		body = mfwFlatNode(body)
+		if body["action"] == "Custom" {
+			if name, _ := body["custom_action"].(string); name != "" {
+				customSet["action:"+name] = true
 			}
-		}
-		// Collect template images (expanding directory-style template paths like "battle/通灵")
-		for _, tpl := range mfwExpandTemplates(mfwStringSlice(body["template"]), p.Images) {
-			images[tpl] = true
 		}
 		// Enqueue next / on_error / interrupt
 		for _, field := range []string{"next", "on_error", "interrupt"} {
 			for _, ref := range mfwStringSlice(body[field]) {
-				ref = strings.TrimPrefix(ref, "[JumpBack]")
-				ref = strings.TrimPrefix(ref, "[Anchor]")
+				ref, _ = mfwLink(ref)
 				if ref != "" && !seen[ref] {
 					queue = append(queue, ref)
 				}
@@ -753,37 +772,139 @@ func mfwToRGB(raw any) []int {
 	return nil
 }
 
-func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]string, availImages map[string][]byte, widescreenROI bool) WorkflowNode {
-	node := WorkflowNode{
-		ID:          idMap[id],
-		Label:       id,
-		X:           float64((idx % 4) * 300),
-		Y:           float64((idx / 4) * 190),
-		Recognition: "DirectHit",
-		Action:      "DoNothing",
-	}
-	if rec, ok := body["recognition"].(string); ok && rec != "" {
-		switch rec {
-		case "DirectHit", "TemplateMatch", "FeatureMatch", "ColorMatch", "OCR", "Custom":
-			node.Recognition = rec
-		default:
-			node.Recognition = "DirectHit"
-		}
-	}
-	if node.Recognition == "TemplateMatch" || node.Recognition == "FeatureMatch" {
-		rawTpls := mfwStringSlice(body["template"])
-		tpls := mfwExpandTemplates(rawTpls, availImages)
-		if len(tpls) == 1 {
-			node.Template = tpls[0]
-		} else if len(tpls) > 1 {
-			node.Templates = tpls
-		} else {
-			node.Recognition = "DirectHit"
-			if len(rawTpls) > 0 {
-				node.Note = "原模板缺失，已降级为 DirectHit：" + strings.Join(rawTpls, ", ")
+// Accept both flat Pipeline fields and the v2 {type,param} syntax.
+func mfwFlatNode(body map[string]any) map[string]any {
+	out := body
+	for _, key := range []string{"recognition", "action"} {
+		if obj, ok := body[key].(map[string]any); ok {
+			out = maps.Clone(out)
+			out[key] = obj["type"]
+			if params, ok := obj["param"].(map[string]any); ok {
+				maps.Copy(out, params)
 			}
 		}
 	}
+	return out
+}
+
+func mfwInteger(value any) int {
+	switch v := value.(type) {
+	case float64:
+		if float64(int(v)) == v {
+			return int(v)
+		}
+	case int:
+		return v
+	}
+	return -1
+}
+
+func mfwLink(ref string) (string, bool) {
+	jump := false
+	for {
+		ref = strings.TrimSpace(ref)
+		switch {
+		case strings.HasPrefix(ref, jumpBackPrefix):
+			jump = true
+			ref = strings.TrimPrefix(ref, jumpBackPrefix)
+		case strings.HasPrefix(ref, "[Anchor]"):
+			ref = strings.TrimPrefix(ref, "[Anchor]")
+		default:
+			return ref, jump
+		}
+	}
+}
+
+func mfwConvertRecognition(node *WorkflowNode, body map[string]any, idMap map[string]string, availImages map[string][]byte, widescreenROI bool, depth int) {
+	if depth > 16 {
+		node.Recognition = "Or"
+		node.Note = "组合识别嵌套超过 16 层"
+		return
+	}
+	body = mfwFlatNode(body)
+	rec, _ := body["recognition"].(string)
+	_, declared := body["recognition"]
+	if rec == "" && body["any_of"] != nil {
+		rec = "Or"
+	} else if rec == "" && body["all_of"] != nil {
+		rec = "And"
+	}
+	if rec == "" {
+		if depth > 0 || declared || body == nil {
+			// An empty condition group remains editable, but cannot be published.
+			node.Recognition = "Or"
+			node.Note = "缺少有效的识别类型"
+			if body == nil {
+				node.Note = "源项目缺少引用的节点：" + node.Label
+			}
+			return
+		}
+		rec = "DirectHit"
+	}
+	node.Recognition = rec
+	switch rec {
+	case "And", "Or":
+		key := "any_of"
+		if rec == "And" {
+			key = "all_of"
+			if v, exists := body["box_index"]; exists {
+				idx := mfwInteger(v)
+				node.BoxIndex = &idx
+			}
+		}
+		children, _ := body[key].([]any)
+		if len(children) == 0 {
+			node.Note = "组合识别缺少条件：" + key
+		}
+		for _, raw := range children {
+			var condition RecognitionCondition
+			switch child := raw.(type) {
+			case string:
+				condition.Node = idMap[child]
+				if condition.Node == "" {
+					node.Note = "无法解析组合识别引用：" + child
+				}
+			case map[string]any:
+				condition.Alias, _ = child["sub_name"].(string)
+				condition.Inline = &WorkflowNode{}
+				mfwConvertRecognition(condition.Inline, child, idMap, availImages, widescreenROI, depth+1)
+				if condition.Inline.Note != "" {
+					node.Note = condition.Inline.Note
+				}
+			default:
+				node.Note = "无效的组合识别条件"
+			}
+			node.Conditions = append(node.Conditions, condition)
+		}
+	case "DirectHit", "TemplateMatch", "FeatureMatch", "ColorMatch", "OCR", "Custom":
+	default:
+		node.Note = "不支持的识别方式：" + rec
+	}
+	if node.Recognition == "TemplateMatch" || node.Recognition == "FeatureMatch" {
+		rawTpls := mfwStringSlice(body["template"])
+		node.GreenMask, _ = body["green_mask"].(bool)
+		tpls := mfwExpandTemplates(rawTpls, availImages)
+		if len(rawTpls) == 0 {
+			node.Note = "缺少模板"
+		}
+		if len(rawTpls) == 1 && len(tpls) == 0 {
+			node.Note = "原模板缺失：" + rawTpls[0]
+			tpls = rawTpls
+		} else if len(rawTpls) > 1 {
+			for _, raw := range rawTpls {
+				if len(mfwExpandTemplates([]string{raw}, availImages)) == 0 {
+					node.Note = "原模板缺失：" + raw
+					tpls = append(tpls, raw)
+				}
+			}
+		}
+		if len(tpls) == 1 {
+			node.Template = tpls[0]
+		} else {
+			node.Templates = tpls
+		}
+	}
+
 	if node.Recognition == "ColorMatch" {
 		lower := mfwToRGB(body["lower"])
 		upper := mfwToRGB(body["upper"])
@@ -807,8 +928,7 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 				node.Connected = &conn
 			}
 		} else {
-			node.Recognition = "DirectHit"
-			node.Note = "原 ColorMatch 缺少有效 RGB 参数，已降级为 DirectHit"
+			node.Note = "原 ColorMatch 缺少有效 RGB 参数"
 		}
 	}
 	if node.Recognition == "OCR" {
@@ -830,7 +950,7 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 			node.CustomRecognitionParam = cp
 		}
 		if strings.TrimSpace(node.CustomRecognition) == "" {
-			node.Recognition = "DirectHit"
+			node.Note = "缺少自定义识别名称"
 		}
 	}
 	if !widescreenROI {
@@ -838,13 +958,28 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 			node.ROI = roi
 		}
 	}
-	if th, ok := body["threshold"].(float64); ok && th > 0 && th <= 1 {
+	if th, ok := body["threshold"].(float64); ok && th >= 0 && th <= 1 {
 		node.Threshold = &th
 	}
 	if inv, ok := body["inverse"].(bool); ok && inv {
 		node.Inverse = true
 	}
+}
 
+func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]string, availImages map[string][]byte, widescreenROI bool) WorkflowNode {
+	node := WorkflowNode{
+		ID:     idMap[id],
+		Label:  id,
+		X:      float64((idx % 4) * 300),
+		Y:      float64((idx / 4) * 190),
+		Action: "DoNothing",
+	}
+	body = mfwFlatNode(body)
+	mfwConvertRecognition(&node, body, idMap, availImages, widescreenROI, 0)
+	if delay, exists := body["post_delay"]; exists {
+		ms := mfwInteger(delay)
+		node.PostDelay = &ms
+	}
 	if act, ok := body["action"].(string); ok && act != "" {
 		switch act {
 		case "DoNothing", "Click", "LongPress", "Swipe", "MultiSwipe", "ClickKey", "InputText", "StartApp", "StopApp", "StopTask", "Custom":
@@ -914,26 +1049,16 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 
 	// Map next & on_error edges using local subflow node IDs (deduplicated; StopTask is terminal).
 	if node.Action != "StopTask" {
-		stripPrefix := func(ref string) string {
-			for {
-				trimmed := strings.TrimSpace(ref)
-				switch {
-				case strings.HasPrefix(trimmed, "[JumpBack]"):
-					ref = strings.TrimPrefix(trimmed, "[JumpBack]")
-				case strings.HasPrefix(trimmed, "[Anchor]"):
-					ref = strings.TrimPrefix(trimmed, "[Anchor]")
-				default:
-					return trimmed
-				}
-			}
-		}
 		nextRaw := mfwStringSlice(body["next"])
 		var mappedNext []string
 		seenNext := map[string]bool{}
 		for _, ref := range nextRaw {
-			clean := stripPrefix(ref)
+			clean, jump := mfwLink(ref)
 			if targetID, ok := idMap[clean]; ok && targetID != "" && targetID != node.ID && !seenNext[targetID] {
 				seenNext[targetID] = true
+				if jump {
+					node.JumpBack = append(node.JumpBack, targetID)
+				}
 				mappedNext = append(mappedNext, targetID)
 			}
 		}
@@ -941,9 +1066,10 @@ func mfwConvertNode(id string, body map[string]any, idx int, idMap map[string]st
 			node.setNext(mappedNext)
 		}
 		for _, ref := range mfwStringSlice(body["on_error"]) {
-			clean := stripPrefix(ref)
+			clean, jump := mfwLink(ref)
 			if targetID, ok := idMap[clean]; ok && targetID != "" && targetID != node.ID {
 				node.OnError = targetID
+				node.ErrorJumpBack = jump
 				break
 			}
 		}
@@ -1012,13 +1138,13 @@ type mfwImportDraftRequest struct {
 }
 
 type mfwImportDraftResult struct {
-	ImportedTasks   []string
-	ImportedNodes   int
-	ImportedImages  int
-	AgentFileCount  int
-	DisplayMode     string
-	SkippedTasks    []string
-	WorkflowImages  []WorkflowImage
+	ImportedTasks  []string
+	ImportedNodes  int
+	ImportedImages int
+	AgentFileCount int
+	DisplayMode    string
+	SkippedTasks   []string
+	WorkflowImages []WorkflowImage
 }
 
 func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImportDraftRequest) mfwImportDraftResult {
@@ -1154,10 +1280,14 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 		sfNodes := make([]WorkflowNode, 0, len(reach))
 		for i, origName := range reach {
 			body := merged[origName]
-			if body == nil {
-				body = map[string]any{}
-			}
 			wn := mfwConvertNode(origName, body, i, idMap, proj.Images, widescreenROI)
+			if pruneImages {
+				// Do not prune evidence needed to repair an incomplete import.
+				_, invalid := recognitionFields(wn, imgs, nil, 0, false)
+				if invalid != nil || wn.Note != "" || (wn.PostDelay != nil && (*wn.PostDelay < 0 || *wn.PostDelay > 300000)) {
+					pruneImages = false
+				}
+			}
 			sfNodes = append(sfNodes, wn)
 		}
 		sfNodes = mfwBreakSubflowCycles(sfNodes, idMap[t.Entry])

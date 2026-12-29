@@ -1,3 +1,4 @@
+import { CloudDownloadOutlined as UpstreamIcon } from '@ant-design/icons';
 import { RightOutlined, EllipsisOutlined, BugOutlined, SaveOutlined, HistoryOutlined, PlayCircleOutlined, RollbackOutlined, AppstoreOutlined, ApartmentOutlined, ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EyeOutlined, ArrowLeftOutlined, ArrowRightOutlined, CloseOutlined, SettingOutlined, UnorderedListOutlined, PictureOutlined, UndoOutlined, RedoOutlined, FullscreenOutlined, FullscreenExitOutlined, QuestionCircleOutlined, MinusOutlined, AimOutlined, PlusOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined, UploadOutlined } from '@ant-design/icons';
 import {
   ApiOutlined, BulbOutlined, DownloadOutlined, ClearOutlined, SafetyCertificateOutlined, AndroidOutlined, BlockOutlined, BranchesOutlined, CheckCircleOutlined,
@@ -83,6 +84,9 @@ type Step = RecognitionSpec & {
   action: ActionType;
   next?: string;
   nextBranches?: string[];
+  jumpBack?: string[];
+  errorJumpBack?: boolean;
+  postDelay?: number;
   onError?: string;
   returnTo?: string;
   breakLoop?: boolean;
@@ -125,7 +129,7 @@ type SubflowDef = {
 };
 
 type Resource = { name: string; width: number; height: number };
-type Draft = { manifest: Manifest; nodes: Step[]; subflows?: SubflowDef[]; agentFiles?: Record<string, string>; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport; defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults> };
+export type Draft = { manifest: Manifest; nodes: Step[]; subflows?: SubflowDef[]; agentFiles?: Record<string, string>; revision: number; images: Resource[]; models: WorkflowModel[]; viewport?: Viewport; defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults> };
 type WorkflowGraph = Pick<Draft, 'manifest' | 'nodes' | 'subflows' | 'defaults' | 'taskDefaults'>;
 type HistoryEntry = WorkflowGraph & { viewport?: Viewport };
 type CanvasNode = Node<{ step: Step; entry: boolean; elapsed?:number; breaks: string[]; current: boolean; subflowInfo?: { name: string; count: number }; subflowExit?: boolean }, 'workflowStep'>;
@@ -768,7 +772,7 @@ function NodeForm({ verify, step, nodes, images, models, devices, appDevice, rem
     <Form.Item><Select aria-label="动作" options={optionsFor(actionLabels)} value={step.action}
       onChange={(action) => update({ ...actionDefaults(action),
         ...(appTestHints[action] ? { package: undefined } : {}), coordinates: coordinates.roi ? { roi: coordinates.roi } : undefined,
-        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined } : {}) })} /></Form.Item>
+        ...(action === 'StopTask' ? { next: undefined, nextBranches: undefined, jumpBack: undefined, errorJumpBack: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined } : {}) })} /></Form.Item>
     {step.action === 'Sleep' && <>
       <Field label="等待时长（毫秒）">
         <InputNumber aria-label="等待时长" min={100} max={300000} step={500} precision={0} style={{ width: '100%' }}
@@ -917,6 +921,11 @@ function NodeForm({ verify, step, nodes, images, models, devices, appDevice, rem
             <Select<string> aria-label={`下一步 ${index + 1}`} value={id} options={destinations.map((option) =>
               ({ ...option, disabled: option.disabled || option.value !== id && order.includes(option.value) }))}
               onChange={(value) => update(assignNext(order.map((current, i) => i === index ? value : current)))} />
+            <Tooltip title="执行后返回当前分支列表（JumpBack）">
+              <Button aria-label={`分支 ${index+1} 执行后返回`} aria-pressed={!!step.jumpBack?.includes(id)}
+                type={step.jumpBack?.includes(id) ? 'primary' : 'default'} icon={<RollbackOutlined />}
+                onClick={() => update({jumpBack: step.jumpBack?.includes(id) ? step.jumpBack.filter(v=>v!==id) : [...step.jumpBack??[],id]})}/>
+            </Tooltip>
             <Button aria-label="上移分支" icon={<ArrowUpOutlined />} disabled={index === 0} onClick={() => moveBranch(index, -1)} />
             <Button aria-label="下移分支" icon={<ArrowDownOutlined />} disabled={index === order.length - 1} onClick={() => moveBranch(index, 1)} />
             <Button aria-label="删除分支" icon={<DeleteOutlined />} onClick={() => update(assignNext(order.filter((target) => target !== id)))} />
@@ -936,6 +945,7 @@ function NodeForm({ verify, step, nodes, images, models, devices, appDevice, rem
           onChange={value => update({breakLoop: value === 'break' || undefined})} />}
       </Field>}
       <Field label="异常"><Select aria-label="异常" placeholder="选择节点" allowClear options={destinations} value={step.onError} onChange={(onError) => update({ onError })} /></Field>
+      {step.onError && <Flex align="center" justify="space-between">异常分支执行后返回<Switch size="small" checked={!!step.errorJumpBack} onChange={errorJumpBack=>update({errorJumpBack})}/></Flex>}
     </>}
     </details>
 
@@ -950,7 +960,8 @@ function NodeForm({ verify, step, nodes, images, models, devices, appDevice, rem
         <Field label="成功后记录执行检查点"><Switch checked={!!step.hooks?.checkpoint} onChange={checkpoint=>update({hooks:{...step.hooks,checkpoint}})}/></Field>
       </details>}
       {!cases && !terminal && !listener(step) && <details>
-        <summary><RightOutlined />等待与超时{step.stableMs != null || step.timeout != null ? ' · 已自定义' : ''}</summary>
+        <summary><RightOutlined />等待与超时{step.postDelay != null || step.stableMs != null || step.timeout != null ? ' · 已自定义' : ''}</summary>
+        {step.action !== 'Sleep' && <Field label="动作后延迟（毫秒）"><InputNumber min={0} max={300000} precision={0} placeholder="沿用框架默认值" value={step.postDelay ?? null} onChange={v=>update({postDelay:v??undefined})}/></Field>}
         <Field label="动作后等待画面稳定（毫秒）"><InputNumber min={100} max={5000} precision={0} placeholder="留空关闭" value={step.stableMs??null} onChange={v=>update({stableMs:v??undefined})}/></Field>
         <Field label="后继识别超时（毫秒）">
           <Flex vertical gap={4}>
@@ -1313,7 +1324,7 @@ const WorkflowResourcesPanel = memo(function WorkflowResourcesPanel({
   );
 });
 
-export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, tasks: installedTasks = [] }: { workflows?:string[]; plugins?: Array<{ id: string; name: string }>; id: string; devices: Device[]; tasks?: Task[] }) {
+export default function WorkflowEditor({ onUpstream, updateAvailable, workflows=[], plugins=[], id, devices, tasks: installedTasks = [] }: { onUpstream?:()=>void; updateAvailable?:boolean; workflows?:string[]; plugins?: Array<{ id: string; name: string }>; id: string; devices: Device[]; tasks?: Task[] }) {
   const [appDevice, setAppDevice] = useState<string>();
   const [resourceUploadPercent, setResourceUploadPercent] = useState<number | null>(null);
   const [taskSearch, setTaskSearch] = useState('');
@@ -1867,7 +1878,13 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     if ("returnTo" in delta && !delta.returnTo) delta = { ...delta, breakLoop: undefined };
     if (!draft || locked) return false;
     const linksChanged = ['next','nextBranches','onError','policy','loop','returnTo','action'].some(key => key in delta);
-    const change = (nodes: Step[]) => nodes.map(n => n.id === stepId ? { ...n, ...delta } : n);
+    const change = (nodes: Step[]) => nodes.map(n => {
+      if (n.id !== stepId) return n;
+      const updated = {...n, ...delta};
+      if (linksChanged && updated.jumpBack) updated.jumpBack = updated.jumpBack.filter(id => nextNodes(updated).includes(id));
+      if (!updated.onError) updated.errorJumpBack = undefined;
+      return updated;
+    });
     if (linksChanged) {
       const nodes = detachReturns(activeNodes, change(activeNodes));
       const conflict = loopConflict(nodes);
@@ -2096,15 +2113,15 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     const belowCanvas = !at && position.y * viewport.zoom + viewport.y + height * viewport.zoom > (canvas.current?.clientHeight ?? 440);
     const nextViewport = belowCanvas ? { ...viewport, y: 72 - position.y * viewport.zoom } : (activeSubflow?.viewport ?? draft.viewport);
     const created: Step = copy ? { ...structuredClone(copy), id: stepId, label, ...position,
-      next: undefined, nextBranches: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined,
+      next: undefined, nextBranches: undefined, jumpBack: undefined, errorJumpBack: undefined, onError: undefined, returnTo: undefined, breakLoop: undefined,
       policy: copy.policy && {...copy.policy, onMiss: undefined,cases:copy.policy.cases?.map(c=>({...structuredClone(c),target:undefined}))},
       loop: copy.loop && { ...copy.loop, body: undefined, swipe: undefined } } :
     { id: stepId, recognition: 'DirectHit', action: 'DoNothing', ...preset, label,
       ...(loop ? { loop: { mode: 'count' as const, limit: 3 } } : {}), ...position };
     let linkedNodes: Step[] | undefined;
     if (after) {
-      Object.assign(created,assignNext(nextNodes(after)));
-      linkedNodes = activeNodes.map(n=>n.id===after.id ? {...n,...assignNext([created.id])} : n).concat(created);
+      Object.assign(created,assignNext(nextNodes(after)),{jumpBack:after.jumpBack});
+      linkedNodes = activeNodes.map(n=>n.id===after.id ? {...n,...assignNext([created.id]),jumpBack:undefined} : n).concat(created);
       const conflict = loopConflict(linkedNodes);
       if (conflict) { void message.warning(conflict); return; }
     }
@@ -2184,6 +2201,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     const placed=nodes.map((n):Step=>({...n,...recognitionRefs(n),id:ids.get(n.id)!,x:40+n.x-left,y:base+n.y-top,
       coordinates:n.coordinates&&Object.fromEntries(Object.entries(n.coordinates).map(([key,p])=>[key,anchor(p)])),
       ...assignNext(nextNodes(n).flatMap(k=>ids.has(k)?[ids.get(k)!]:[])),
+      jumpBack:n.jumpBack?.flatMap(k=>ids.has(k)?[ids.get(k)!]:[]),
       onError:ref(n.onError),returnTo:ref(n.returnTo),breakLoop:ref(n.returnTo)?n.breakLoop:undefined,
       policy:n.policy&&{...n.policy,onMiss:ref(n.policy.onMiss),cases:n.policy.cases?.map(c=>({...c,target:ref(c.target),spec:c.spec&&recognitionRefs(c.spec)}))},
       loop:n.loop&&{...n.loop,body:required(n.loop.body),swipe:required(n.loop.swipe),condition:n.loop.condition&&recognitionRefs(n.loop.condition),region:n.loop.region&&anchor(n.loop.region)}
@@ -2919,7 +2937,10 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       <button className="workflow-name" title="编辑插件信息" onClick={() => {
         openPanel('settings');
       }}>{manifest.name || '未命名插件'}</button>
-      <Typography.Text type="secondary" className="workflow-version">{manifest.version}</Typography.Text>
+      {onUpstream ? <Button type={updateAvailable?'link':'text'} size="small" className="workflow-version"
+        title={unsaved?'保存后可检查上游更新':'上游同步'} disabled={locked||unsaved} onClick={onUpstream}>
+        {manifest.version}{updateAvailable&&<UpstreamIcon/>}
+      </Button> : <Typography.Text type="secondary" className="workflow-version">{manifest.version}</Typography.Text>}
       {unsaved && <span className="workflow-unsaved" role="img" aria-label="未保存" title="未保存" />}
       <span style={{ flex: 1 }} />
       {mode === 'canvas' && <>
@@ -3520,6 +3541,16 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
       plugins={plugins}
       saved={draft.revision > 0}
       revision={draft.revision}
+      onSynced={unsaved || locked ? undefined : (view) => {
+        if (view.manifest.id !== manifest.id || view.revision <= latestRevisionRef.current) return;
+        latestRevisionRef.current = view.revision;
+        undo.current = [];
+        redo.current = [];
+        setActiveSubflowId(null);
+        setSelectedEdge(undefined);
+        setSelected(view.nodes[0]?.id);
+        setDraft(view);
+      }}
       onResources={(revision, images) => {
         latestRevisionRef.current = Math.max(latestRevisionRef.current, revision);
         setDraft(current =>

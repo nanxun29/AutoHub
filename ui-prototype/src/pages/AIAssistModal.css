@@ -499,6 +499,10 @@
 }
 
 .ai-chat-tool-summary {
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--ai-chat-muted);
   font-size: 11.5px;
 }
@@ -752,8 +756,6 @@
 .ai-tool-toggle > .anticon:first-child { font-size: 10px; }
 .ai-tool-time { margin-left: auto; white-space: nowrap; color: var(--ai-chat-muted); }
 .ai-tool-group .ai-chat-tools { margin: 6px 0 0 18px; }
-.ai-chat-tool-summary summary { cursor: pointer; }
-.ai-chat-tool-summary pre { max-height: 200px; overflow: auto; white-space: pre-wrap; margin: 6px 0; }
 
 /* Z09 & Z10: Fullscreen narrow-screen AI assistant drawer and virtual keyboard visibility */
 .ai-drawer-fullscreen .ant-drawer-content-wrapper {

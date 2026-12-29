@@ -97,19 +97,27 @@ func (s *server) workflowHistory(c *gin.Context) {
 }
 
 func (s *server) restoreDraft(c *gin.Context) {
-	var input struct{ Revision, Target int64 }
+	var input struct {
+		Revision, Target int64
+		Upstream         bool
+	}
 	if !bind(c, &input) {
 		return
 	}
-	id := c.Param("id")
+	view, err := restoreWorkflowDraft(s.db.WithContext(c.Request.Context()), c.Param("id"), input.Revision, input.Target, input.Upstream)
+	if !report(c, err) {
+		c.JSON(200, view)
+	}
+}
+func restoreWorkflowDraft(db *gorm.DB, id string, revision, target int64, upstream bool) (workflowView, error) {
 	var view workflowView
-	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-		current, err := lockWorkflow(tx, id, input.Revision)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		current, err := lockWorkflow(tx, id, revision)
 		if err != nil {
 			return err
 		}
 		var old WorkflowDraft
-		if err := tx.Table("workflow_history").Where("plugin_id=? AND revision=?", id, input.Target).Take(&old).Error; err != nil {
+		if err := tx.Table("workflow_history").Where("plugin_id=? AND revision=?", id, target).Take(&old).Error; err != nil {
 			return err
 		}
 		var graph Workflow
@@ -130,13 +138,18 @@ func (s *server) restoreDraft(c *gin.Context) {
 		}
 		if err := tx.Exec(`INSERT INTO workflow_images(plugin_id,name,content,width,height)
    SELECT plugin_id,name,b.content,width,height FROM workflow_history_assets a JOIN workflow_blobs b USING(digest)
-   WHERE plugin_id=? AND revision=? AND kind='png'`, id, input.Target).Error; err != nil {
+   WHERE plugin_id=? AND revision=? AND kind='png'`, id, target).Error; err != nil {
 			return err
 		}
 		if err := tx.Exec(`INSERT INTO workflow_models(plugin_id,kind,name,content,size)
    SELECT plugin_id,kind,name,b.content,octet_length(b.content) FROM workflow_history_assets a JOIN workflow_blobs b USING(digest)
-   WHERE plugin_id=? AND revision=? AND kind<>'png'`, id, input.Target).Error; err != nil {
+   WHERE plugin_id=? AND revision=? AND kind<>'png'`, id, target).Error; err != nil {
 			return err
+		}
+		if upstream {
+			if err := undoUpstream(tx, current, target); err != nil {
+				return err
+			}
 		}
 		if err := persistWorkflow(tx, &current, graph); err != nil {
 			return err
@@ -144,7 +157,5 @@ func (s *server) restoreDraft(c *gin.Context) {
 		view, err = viewWorkflow(tx, current)
 		return err
 	})
-	if !report(c, err) {
-		c.JSON(200, view)
-	}
+	return view, err
 }

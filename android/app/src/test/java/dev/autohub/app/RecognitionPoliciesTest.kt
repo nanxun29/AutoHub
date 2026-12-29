@@ -4,6 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RecognitionPoliciesTest {
+    @Test fun jumpBackIsRetainedWhenTargetHasARecognitionPolicy() {
+        val gates = mapOf("close" to "gate")
+        assertEquals("[JumpBack]gate", policyTarget("[JumpBack]close", gates))
+        assertEquals("gate", policyTarget("close", gates))
+        assertEquals("[JumpBack]other", policyTarget("[JumpBack]other", gates))
+    }
+
     @Test fun backoffRespectsCapTimeoutAndReentry() {
         val w = ProbeWindow(false, 0, 100, 600, 0, 0, 250)
         check(w.begin(0))

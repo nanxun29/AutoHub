@@ -723,6 +723,7 @@ func (s *server) startAISessionRun(c *gin.Context) {
 		PluginIDs          []string              `json:"pluginIds"`
 		GlobalSearch       bool                  `json:"globalSearch"`
 		AttachmentID       string                `json:"attachmentID"`
+		AllowUpstreamWrite bool                  `json:"allowUpstreamWrite"`
 		Revision           int64                 `json:"revision"`
 		OriginalPNG        string                `json:"originalPNG"`
 		TaskID             string                `json:"taskId"`
@@ -827,7 +828,7 @@ func (s *server) startAISessionRun(c *gin.Context) {
 	}
 
 	sandboxCfg := resolveAISandboxConfig(c.Request.Context(), s.db)
-	ws := &assistWorkspace{
+	ws := &assistWorkspace{allowUpstreamWrite: input.AllowUpstreamWrite && !input.ReadOnly && input.Revision > 0 && len(input.EditTargets) == 0,
 		srv:              s,
 		db:               s.db,
 		plugin:           scopeID,

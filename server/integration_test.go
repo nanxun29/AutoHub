@@ -80,6 +80,8 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &server{db: db, key: key, admin: randomID()}
+	fixtureZip := makeMfwTestZip(t, 0)
+	app.upstreamDownload = func(context.Context, string, string, string) ([]byte, string, error) { return fixtureZip, "main", nil }
 	go app.publishLoop(t.Context())
 	host := httptest.NewServer(app.routes(""))
 	t.Cleanup(host.Close)
@@ -161,7 +163,7 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 			t.Fatalf("unexpected retained runs %v %v", statuses, err)
 		}
 	})
-	testWorkflowAPI(t, request, host.URL, auth.Token, pub)
+	testWorkflowAPI(t, request, host.URL, auth.Token, pub, app)
 	t.Run("collect orphan history without deleting shared assets", func(t *testing.T) {
 		tx := db.Begin()
 		defer tx.Rollback()

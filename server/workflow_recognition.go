@@ -10,6 +10,7 @@ import (
 const androidRecognition = "CheckIsAndroid"
 
 type RecognitionOptions struct {
+	GreenMask         bool                   `json:"greenMask,omitempty"`
 	ROI               []int                  `json:"roi,omitempty"`
 	ROIReference      string                 `json:"roiReference,omitempty"`
 	Inverse           bool                   `json:"inverse,omitempty"`
@@ -112,6 +113,9 @@ func recognitionFields(n WorkflowNode, images, models map[string]bool, depth int
 			fields["template"] = templates[0]
 		} else if len(templates) > 1 {
 			fields["template"] = templates
+		}
+		if n.GreenMask {
+			fields["green_mask"] = true
 		}
 		if n.Recognition == "TemplateMatch" {
 			if !validConfidence(n.Threshold) {

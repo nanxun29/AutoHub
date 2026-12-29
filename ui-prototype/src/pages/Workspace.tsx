@@ -84,6 +84,8 @@ import { ColumnHeightOutlined, HistoryOutlined, LogoutOutlined, RobotOutlined } 
 import AIAssistModal from './AIAssistModal';
 import MfwImportDrawer from './MfwImportDrawer';
 import PluginRunDrawer from './PluginRunDrawer';
+import PluginDetails from './PluginDetails';
+import { CloudDownloadOutlined as UpstreamIcon } from '@ant-design/icons';
 import WorkflowEditor, { editorPath, workflowPath } from './WorkflowEditor';
 import { filterRunEvents, formatLogClock, formatLogDuration, groupRunEvents, logDateKey, nextFollowScrollState, summarizeRunLogs } from './runLogs';
 import { ACTION_ICONS, BrandLogo, IconActionButton, NAV_ICONS, StatusTag } from './console/icons';
@@ -1200,6 +1202,7 @@ function Manager({
 
   const [globalAiOpen, setGlobalAiOpen] = useState(false);
   const [mfwImportOpen, setMfwImportOpen] = useState(false);
+  const [details, setDetails] = useState<{id: string; sync: boolean}>();
   const [pluginRunDrawer, setPluginRunDrawer] = useState<{ open: boolean; pluginId?: string; deviceId?: string }>({ open: false });
   const [globalAiNotice, setGlobalAiNotice] = useState('');
   const [aiFabPos, setAiFabPos] = useState<{ x: number; y: number }>(() => {
@@ -2366,13 +2369,19 @@ function Manager({
 
   const pluginOptions = data.plugins.map((p) => ({ id: p.id, name: p.draft?.name || p.id }));
 
+  const pluginDetails = details && <PluginDetails key={`details-${details.id}`} data={data} {...details} editor={!!editingWorkflow}
+    close={() => setDetails(undefined)} refresh={refresh}
+    upload={() => { setDetails(undefined); openDetailWithSnapshot({kind:'publish', id:details.id}); }} />;
+
   if (editingWorkflow) {
     return (
       <>
         {signIn}
         {commandDialog}
         <GlossaryModal open={glossaryOpen} onClose={() => setGlossaryOpen(false)} />
-        <WorkflowEditor workflows={data.workflowIds} plugins={pluginOptions} key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />
+        {pluginDetails}
+        <WorkflowEditor onUpstream={data.workflowIds.includes(workflowId) ? () => setDetails({id:workflowId,sync:true}) : undefined}
+          updateAvailable={data.upstreamUpdates?.includes(workflowId)} workflows={data.workflowIds} plugins={pluginOptions} key={workflowId} id={workflowId} devices={data.devices} tasks={data.tasks} />
       </>
     );
   }
@@ -2775,7 +2784,10 @@ function Manager({
                     }}
                     scroll={{ x: 660 }}
                     columns={[
-                      { title: '插件', dataIndex: ['draft', 'name'], render: (_, item) => <span className="hub-long-text">{item.draft.name}</span> },
+                      { title: '插件', dataIndex: ['draft', 'name'], render: (_, item) => <Flex align="center" gap={4}>
+                        <Typography.Link className="hub-long-text" onClick={() => setDetails({id:item.id,sync:false})}>{item.draft.name}</Typography.Link>
+                        {data.upstreamUpdates?.includes(item.id) && <Button size="small" type="text" title="有上游更新" icon={<UpstreamIcon />} onClick={() => setDetails({id:item.id,sync:true})}/>}
+                      </Flex> },
                       { title: '草稿版本', dataIndex: ['draft', 'version'] },
                       {
                         title: '已发布版本',
@@ -2814,11 +2826,6 @@ function Manager({
                               notifySuccess(`已导出「${item.draft.name}」草稿 ZIP`);
                             });
                           const moreItems = [
-                            {
-                              key: 'publish',
-                              label: published ? '上传新版本' : '上传插件包',
-                              onClick: () => openDetailWithSnapshot({ kind: 'publish', id: item.id }),
-                            },
                             ...(published && !hasWorkflow
                               ? [
                                   {
@@ -3631,6 +3638,7 @@ function Manager({
             history.push(`${base}${base.includes('?') ? '&' : '?'}${qs.toString()}`);
           }}
         />
+        {pluginDetails}
         <PluginRunDrawer
           open={pluginRunDrawer.open}
           onClose={() => setPluginRunDrawer({ open: false })}

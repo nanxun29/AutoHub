@@ -265,6 +265,7 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 	}
 	params := map[string]any{"timeout": &node.Timeout, "post_wait_freezes": &node.StableMs}
 	allowed := append(recoFields, "action", "next", "on_error")
+	params["post_delay"] = &node.PostDelay
 	if raw, exists := fields["attach"]; exists {
 		attach, parseErr := workflowObject(raw)
 		if parseErr != nil {
@@ -345,8 +346,11 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 			if json.Unmarshal(rawDelay, &ms) != nil || ms < 0 {
 				return node, fmt.Errorf("post_delay 无效")
 			}
-			node.Action = "Sleep"
-			node.Duration = &ms
+			if ms >= 100 {
+				node.Action = "Sleep"
+				node.Duration = &ms
+				delete(params, "post_delay")
+			}
 			allowed = append(allowed, "post_delay")
 		}
 	case "Click":
@@ -574,7 +578,15 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		} else if json.Unmarshal(value, &targets) != nil || key == "on_error" && len(targets) > 1 {
 			return node, fmt.Errorf("%s：后继节点格式不支持", key)
 		}
-		for _, target := range targets {
+		for i, target := range targets {
+			if clean, jump := strings.CutPrefix(target, jumpBackPrefix); jump {
+				targets[i], target = clean, clean
+				if key == "next" {
+					node.JumpBack = append(node.JumpBack, clean)
+				} else {
+					node.ErrorJumpBack = true
+				}
+			}
 			if target == "" || strings.ContainsAny(target, "[]") {
 				return node, fmt.Errorf("%s：不支持空名称或流程指令 %q", key, target)
 			}

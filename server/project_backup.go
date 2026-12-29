@@ -33,6 +33,8 @@ var projectParts = []archivePart{
 	{"plugins", "workflow_images", "plugin_id,name,content,width,height", ""},
 	{"plugins", "workflow_models", "plugin_id,kind,name,content,size", ""},
 	{"plugins", "workflow_history", "plugin_id,revision,assets_changed,graph,archived_at", ""},
+	{"plugins", "plugin_upstreams", "plugin_id,state,pending", ""},
+	{"plugins", "upstream_records", "plugin_id,revision,state,label", ""},
 	{"plugins", "workflow_blobs", "digest,content", "WHERE EXISTS(SELECT 1 FROM workflow_history_assets a WHERE a.digest=workflow_blobs.digest)"},
 	{"plugins", "workflow_history_assets", "plugin_id,revision,kind,name,width,height,digest", ""},
 	{"memory", "project_memories", "id,plugin_id,content,source,revision,updated_at,expires_at", ""},
@@ -237,6 +239,13 @@ var previewRollback = errors.New("rollback backup preview")
 func stageBackupRows(tx *gorm.DB, part archivePart, file *zip.File) error {
 	if err := tx.Exec("CREATE TEMP TABLE import_" + part.table + " ON COMMIT DROP AS SELECT " + part.fields + " FROM " + part.table + " WITH NO DATA").Error; err != nil {
 		return err
+	}
+	// Older project archives predate source tracking.
+	if file == nil {
+		if part.table == "plugin_upstreams" || part.table == "upstream_records" {
+			return nil
+		}
+		return badRequest("备份缺少 " + part.table)
 	}
 	r, err := file.Open()
 	if err != nil {

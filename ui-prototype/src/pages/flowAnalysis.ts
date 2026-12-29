@@ -2,7 +2,7 @@
 // by the operator. It never evaluates JavaScript or calls network/device tools.
 export type AnalysisNode = {
  id:string; label?:string; action:string; disabled?:boolean; recognition?:string;
- next?:string; nextBranches?:string[]; onError?:string; returnTo?:string; breakLoop?:boolean;
+ next?:string; nextBranches?:string[]; jumpBack?:string[]; errorJumpBack?:boolean; onError?:string; returnTo?:string; breakLoop?:boolean;
  loop?:{mode:string;limit?:number;body?:string};
  policy?:{mode:string;onMiss?:string;miss?:string;cases?:{target?:string}[]};
  saveAs?:string; variable?:{name:string;value?:string;op?:string};
@@ -103,6 +103,7 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
  const maps = new Map(subflows.map(f=>[f.id,index(f.nodes)]));
  let byId=index(nodes);
  let scope=root;
+ const returns:{depth:number;owner:string}[]=[];
  const stack:{scope:string;byId:typeof byId;next:string;error?:string;rounds:Map<string,number>}[]=[];
  budget=Math.min(5000,Math.max(1,Math.floor(budget)||500));
  const visits=new Map<string,number>();
@@ -128,8 +129,13 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
    }
    return '';
  };
- while(id || stack.length){
-  if(!id){id=resume();continue;}
+ while(id || stack.length || returns.length){
+  const returning=!id && returns.at(-1)?.depth===stack.length;
+  if(returning)id=returns.pop()!.owner;
+  if(!id){
+    if(!stack.length)break;
+    id=resume();continue;
+  }
   if(trace.length>=budget)return stop('达到 '+budget+' 步安全上限');
   const node=byId.get(id);
   if(!node)return stop('找不到节点 '+id);
@@ -147,6 +153,7 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
   if(node.disabled){mark('已跳过');id=node.next??finishRound();continue;}
   if(choice==='error'){
     mark('模拟异常');
+    if(node.onError && node.errorJumpBack) returns.push({depth:stack.length,owner:id});
     id=node.onError||loopHandler()||resume(true);
     if(!id)return stop('异常未处理');
     continue;
@@ -170,7 +177,8 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
   const branches=node.policy?.cases?.length?node.policy.cases.map(x=>x.target):[node.next,...node.nextBranches??[]];
   const index=choice==='hit'?0:Number(choice)-1;
   if(!Number.isInteger(index)||index<0||index>=branches.length)return stop('无效分支编号 · '+node.id);
-  if(node.action==='CallSubflow'){
+  if(branches[index] && node.jumpBack?.includes(branches[index]!)) returns.push({depth:stack.length,owner:id});
+  if(!returning && node.action==='CallSubflow'){
     const child=flows.get(node.subflow?.subflowId??'');
     if(!child?.entry)return stop('子流程不存在或未设置入口 · '+node.id);
     if(scope===child.id||stack.some(f=>f.scope===child.id))return stop('子流程循环调用 · '+child.name);
@@ -180,7 +188,7 @@ export function simulateFlow(nodes:AnalysisNode[], entry:string, decisions:Recor
     rounds=new Map();scope=child.id;byId=maps.get(scope)!;id=child.entry;
     continue;
   }
-  mark(node.policy?.cases?.length||branches.length>1?'分支 '+(index+1):'模拟成功');
+  mark(returning?'返回分支列表':node.policy?.cases?.length||branches.length>1?'分支 '+(index+1):'模拟成功');
   id=branches[index]??finishRound();
  }
  return id?stop('达到 '+budget+' 步安全上限'):stop('路径结束',true);

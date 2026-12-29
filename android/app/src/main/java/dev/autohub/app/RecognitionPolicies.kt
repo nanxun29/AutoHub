@@ -49,6 +49,12 @@ internal class ProbeWindow(
     }
 }
 
+internal fun policyTarget(link: String, gates: Map<String, String>): String {
+    val target = link.removePrefix("[JumpBack]")
+    val gate = gates[target] ?: return link
+    return if (target == link) gate else "[JumpBack]$gate"
+}
+
 private fun JSONObject.links(key: String): List<String> = when (val v = opt(key)) {
     is JSONArray -> List(v.length()) { v.getString(it) }
     is String -> listOf(v)
@@ -181,7 +187,7 @@ internal class RecognitionPolicies(
             val id = pending.removeFirst()
             if (!handlers.add(id)) continue
             val step = graph.optJSONObject(id) ?: continue
-            pending.addAll(step.links("next") + step.links("on_error"))
+            pending.addAll((step.links("next") + step.links("on_error")).map { it.removePrefix("[JumpBack]") })
             policies[id]?.optJSONArray("cases")?.let { cases ->
                 repeat(cases.length()) { pending.add(cases.getJSONObject(it).getString("target")) }
             }
@@ -207,7 +213,7 @@ internal class RecognitionPolicies(
             val probe = graph.getJSONObject(id)
             val outer = custom(JSONObject())
             for (key in listOf("action", "custom_action", "custom_action_param", "target", "begin", "end",
-                    "swipes", "duration", "package", "key", "input_text", "next", "on_error", "timeout")) {
+                    "swipes", "duration", "package", "key", "input_text", "next", "on_error", "timeout", "post_delay")) {
                 if (probe.has(key)) outer.put(key, probe.remove(key))
             }
             val coords = probe.getJSONObject("attach").optJSONObject("autohubCoordinates")
@@ -258,7 +264,7 @@ internal class RecognitionPolicies(
             for (key in listOf("next", "on_error")) {
                 var links = step.links(key)
                 if (links.isEmpty()) continue
-                if (id !in gateIds) links = links.map { gates[it] ?: it }
+                if (id !in gateIds) links = links.map { policyTarget(it, gates) }
                 // A leading gate scans the listeners itself before probing.
                 if (key == "next" && links.first() !in gateIds && links.first() !in routes && (owners[id] ?: id) !in handlers) {
                     links = prefix + links

@@ -88,3 +88,15 @@ test('deep imported graph reports a back edge without recursive traversal',()=>{
  assert.equal(issues.length,1);
  assert.equal(issues[0].id,'11999');
 });
+
+test('JumpBack handler returns to the ordered candidates, then login can match',()=>{
+ const nodes=[
+  {id:'scan',action:'DoNothing',next:'close',nextBranches:['login'],jumpBack:['close']},
+  {id:'close',action:'Click',recognition:'Or'},
+  {id:'login',action:'Click',recognition:'And'}
+ ];
+ const result=simulateFlow(nodes,'scan',{scan:'1,2'});
+ assert.equal(result.complete,true);
+ assert.deepEqual(result.trace.map(t=>t.id),['scan','close','scan','login']);
+ assert.equal(simulateFlow(nodes,'scan',{},6).complete,false);
+});

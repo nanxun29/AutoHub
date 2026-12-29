@@ -112,6 +112,10 @@ func (snap *assistSnapshot) update(event string, payload any, rev int64) {
 		p.OK = step.OK
 		p.Elapsed = time.Since(p.Started).Milliseconds()
 		p.Summary = shortText(step.Summary, 400)
+	case "upstream_synced":
+		view := payload.(workflowView)
+		snap.Workflow = &view.Workflow
+		snap.Valid = true
 	case "workflow_update":
 		data := payload.(gin.H)
 		wf := data["workflow"].(Workflow)

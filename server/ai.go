@@ -1177,6 +1177,12 @@ func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) 
 }
 
 type aiToolCall struct {
+	PreviewToken       string                 `json:"previewToken,omitempty"`
+	SourceChoices      map[string]string      `json:"choices,omitempty"`
+	SourceFormat       string                 `json:"format,omitempty"`
+	SourceAuto         bool                   `json:"auto,omitempty"`
+	SnapshotRevision   int64                  `json:"snapshotRevision,omitempty"`
+	SourceOffset       int                    `json:"offset,omitempty"`
 	RunID              string                 `json:"runId,omitempty"`
 	Completed          []int                  `json:"completed,omitempty"`
 	Query              string                 `json:"query,omitempty"`
@@ -1333,10 +1339,19 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 								"type":        "object",
 								"description": "AutoHub WorkflowNode 对象，必须包含唯一 id、label、recognition、action 及对应参数。",
 								"properties": map[string]any{
-									"id":          map[string]any{"type": "string"},
-									"label":       map[string]any{"type": "string"},
-									"recognition": map[string]any{"type": "string"},
-									"action":      map[string]any{"type": "string"},
+									"id":            map[string]any{"type": "string"},
+									"label":         map[string]any{"type": "string"},
+									"recognition":   map[string]any{"type": "string"},
+									"conditions":    gin.H{"type": "array", "items": gin.H{"type": "object", "properties": gin.H{"node": gin.H{"type": "string"}, "alias": gin.H{"type": "string"}, "inline": gin.H{"type": "object"}}}},
+									"boxIndex":      gin.H{"type": "integer", "minimum": 0},
+									"greenMask":     gin.H{"type": "boolean"},
+									"postDelay":     gin.H{"type": "integer", "minimum": 0, "maximum": 300000},
+									"next":          gin.H{"type": "string"},
+									"nextBranches":  gin.H{"type": "array", "items": gin.H{"type": "string"}},
+									"jumpBack":      gin.H{"type": "array", "items": gin.H{"type": "string"}},
+									"onError":       gin.H{"type": "string"},
+									"errorJumpBack": gin.H{"type": "boolean"},
+									"action":        map[string]any{"type": "string"},
 								},
 								"required": []string{"id"},
 							},
@@ -1888,6 +1903,11 @@ func describeToolCall(call aiToolCall) string {
 			return "恢复真机默认分辨率"
 		}
 		return "切换真机为 16:9 横屏模式"
+	case "plugin_upstream":
+		if name := map[string]string{"status": "查看上游来源和快照", "check": "检查上游变更", "apply": "同步上游到草稿", "rollback": "恢复同步快照", "bind": "绑定上游仓库", "unbind": "解除上游绑定", "schedule": "设置上游检查"}[call.Op]; name != "" {
+			return name
+		}
+		return "插件上游同步"
 	case "inspect_mfw_project":
 		if u := strings.TrimSpace(call.GithubURL); u != "" {
 			return "解析 MFW 项目：" + u
@@ -3626,6 +3646,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		AttachmentID       string                `json:"attachmentID"`
 		GlobalSearch       bool                  `json:"globalSearch"`
 		PluginIDs          []string              `json:"pluginIds"`
+		AllowUpstreamWrite bool                  `json:"allowUpstreamWrite"`
 		Revision           int64                 `json:"revision"`
 		OriginalPNG        string                `json:"originalPNG"`
 		TaskID             string                `json:"taskId"`
@@ -3762,7 +3783,7 @@ func (s *server) assistWorkflowWithAI(c *gin.Context) {
 		}
 	}
 	sandboxCfg := resolveAISandboxConfig(c.Request.Context(), s.db)
-	ws := &assistWorkspace{srv: s, db: s.db, plugin: pluginID, plugins: selectedPlugins, global: input.GlobalSearch, allowSandbox: input.AllowSandbox && !input.ReadOnly, sandboxCfg: sandboxCfg, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
+	ws := &assistWorkspace{allowUpstreamWrite: input.AllowUpstreamWrite && !input.ReadOnly && input.Revision > 0 && len(input.EditTargets) == 0, srv: s, db: s.db, plugin: pluginID, plugins: selectedPlugins, global: input.GlobalSearch, allowSandbox: input.AllowSandbox && !input.ReadOnly, sandboxCfg: sandboxCfg, revision: input.Revision, cfg: cfg, memoryReferences: memoryReferences, emit: func(string, any) {}}
 	if isUnsaved {
 		ws.revision = 0
 	} else if ws.revision == 0 && input.TaskID == "" {

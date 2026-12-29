@@ -536,9 +536,7 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
     <>
       {step.summary && (
         <div className={indented ? 'ai-chat-tool-summary ai-chat-tool-summary-indented' : 'ai-chat-tool-summary'}>
-          {step.summary.length > 160 || /[\r\n]|^\s*[[{]/.test(step.summary)
-            ? <details><summary>查看输出</summary><pre>{step.summary.length > 6000 ? step.summary.slice(0, 6000) + '…' : step.summary}</pre></details>
-            : step.summary}
+          {step.summary}
         </div>
       )}
       {step.imageBase64 && (
@@ -826,7 +824,7 @@ function loadAllowSandbox(): boolean {
 }
 
 export default function AIAssistModal({
-  revision, onResources,
+  revision, onResources, onSynced,
   open, docked, onDock, onBackground,
   pluginId,
   plugins = [],
@@ -849,6 +847,7 @@ export default function AIAssistModal({
   plugins?: Array<{ id: string; name: string }>;
   saved?: boolean;
   revision: number;
+  onSynced?: (view: import('./WorkflowEditor').Draft) => void;
   onResources: (revision: number, images: { name: string; width: number; height: number }[]) => void;
   graph: WorkflowPayload;
   selectedRefs?:Array<{id:string;label:string;scope:string|null}>;
@@ -923,6 +922,8 @@ export default function AIAssistModal({
   const [liveSync, setLiveSync] = useState(true);
   const liveSyncRef = useRef(liveSync);
   liveSyncRef.current = liveSync;
+  const onSyncedRef = useRef(onSynced);
+  onSyncedRef.current = onSynced;
   const onApplyRef = useRef(onApply);
   onApplyRef.current = onApply;
   const switchGenRef = useRef(0);
@@ -2058,6 +2059,7 @@ export default function AIAssistModal({
         if (isActive()) { setTasks(stream.tasks); setCompleted(stream.completed); }
         return;
       }
+      if (eventName === 'upstream_synced') { onSyncedRef.current?.(parsed); return; }
       if (eventName === 'resources') { onResources(parsed.revision, parsed.images); return; }
       if (eventName === 'reasoning') reasoningStart ??= performance.now();
       else if (eventName !== 'status') finishReasoning();
@@ -2384,6 +2386,7 @@ export default function AIAssistModal({
             deviceIds,
             allowDeviceControl: Boolean(hasDevice && allowControl && !effectiveReadOnly),
             allowShell: Boolean(hasDevice && allowShell && !effectiveReadOnly),
+            allowUpstreamWrite: Boolean(onSynced && liveSyncRef.current && !effectiveReadOnly && !editTargets.length),
             allowSandbox: Boolean(allowSandbox && !effectiveReadOnly),
             action: action ?? '',
           }),
@@ -2601,6 +2604,7 @@ export default function AIAssistModal({
           deviceIds,
           allowDeviceControl: Boolean(hasDevice && allowControl && !effectiveReadOnly),
           allowShell: Boolean(hasDevice && allowShell && !effectiveReadOnly),
+          allowUpstreamWrite: Boolean(onSynced && liveSyncRef.current && !effectiveReadOnly && !editTargets.length),
           allowSandbox: Boolean(allowSandbox && !effectiveReadOnly),
           action: action ?? '',
         }),
@@ -2656,6 +2660,7 @@ export default function AIAssistModal({
           if (isActive()) { setTasks(stream.tasks); setCompleted(stream.completed); }
           return;
         }
+        if (eventName === 'upstream_synced') { onSyncedRef.current?.(parsed); return; }
         if (eventName === 'resources') { onResources(parsed.revision, parsed.images); return; }
         if (eventName === 'reasoning') reasoningStart ??= performance.now();
         else if (eventName !== 'status') finishReasoning();

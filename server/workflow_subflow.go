@@ -151,6 +151,9 @@ func rewriteNodeIDs(n WorkflowNode, remap func(string) string) WorkflowNode {
 	if n.Next != "" {
 		n.Next = remap(n.Next)
 	}
+	for i := range n.JumpBack {
+		n.JumpBack[i] = remap(n.JumpBack[i])
+	}
 	for i := range n.NextBranches {
 		if n.NextBranches[i] != "" {
 			n.NextBranches[i] = remap(n.NextBranches[i])
@@ -403,11 +406,13 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 			params := raw.Subflow.params(callPath)
 			var outputs []WorkflowNode
 			if raw.ReturnTo != "" || len(raw.Subflow.Outputs) > 0 {
-				continuation = &WorkflowNode{ID: prefix + "__exit", Recognition: "DirectHit", Action: "DoNothing", Next: raw.Next, NextBranches: slices.Clone(raw.NextBranches), ReturnTo: raw.ReturnTo, BreakLoop: raw.BreakLoop}
+				continuation = &WorkflowNode{ID: prefix + "__exit", Recognition: "DirectHit", Action: "DoNothing", Next: raw.Next, NextBranches: slices.Clone(raw.NextBranches), JumpBack: slices.Clone(raw.JumpBack), ReturnTo: raw.ReturnTo, BreakLoop: raw.BreakLoop}
 			}
 			if continuation != nil {
 				outputs = raw.Subflow.exportNodes(prefix, params, continuation.ID, raw.OnError)
 			}
+			// JumpBack handlers must terminate without the caller continuation so Maa can pop its return stack.
+			handlers := jumpBackHandlers(innerExpanded)
 			remapped := make([]WorkflowNode, 0, len(innerExpanded))
 			for _, in := range innerExpanded {
 				rn := rewriteNodeIDs(in, remap)
@@ -419,20 +424,23 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 					rn.Label = callLabel + " / " + rn.Label
 				}
 				// Wire natural exits inside the subflow to callNode's next targets.
-				if len(rn.nextNodes()) == 0 && rn.ReturnTo == "" && rn.Action != "StopTask" && !rn.listener() {
+				if !handlers[in.ID] && len(rn.nextNodes()) == 0 && rn.ReturnTo == "" && rn.Action != "StopTask" && !rn.listener() {
 					rn.Next = raw.Next
 					rn.NextBranches = slices.Clone(raw.NextBranches)
+					rn.JumpBack = slices.Clone(raw.JumpBack)
 					if continuation != nil {
 						rn.Next = continuation.ID
 						if len(outputs) > 0 {
 							rn.Next = outputs[0].ID
 						}
 						rn.NextBranches = nil
+						rn.JumpBack = nil
 					}
 				}
 				// Inherit callNode's OnError as subflow-level fallback when inner node has no custom OnError.
 				if raw.OnError != "" && rn.OnError == "" && rn.Action != "StopTask" && !rn.listener() {
 					rn.OnError = raw.OnError
+					rn.ErrorJumpBack = raw.ErrorJumpBack
 				}
 				remapped = append(remapped, rn)
 			}
@@ -481,6 +489,7 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 				remapped = append(remapped, *continuation)
 			}
 			bridge.NextBranches = nil
+			bridge.JumpBack = nil
 
 			out = append(out, bridge)
 			out = append(out, inputNodes...)
@@ -497,4 +506,31 @@ func expandSubflows(graph Workflow, incomplete bool) (Workflow, error) {
 	expanded.Nodes = expandedNodes
 	expanded.Subflows = nil
 	return expanded, nil
+}
+
+func jumpBackHandlers(nodes []WorkflowNode) map[string]bool {
+	index := make(map[string]WorkflowNode, len(nodes))
+	var queue []string
+	for _, n := range nodes {
+		index[n.ID] = n
+		for _, target := range n.nextNodes() {
+			if slices.Contains(n.JumpBack, target) {
+				queue = append(queue, target)
+			}
+		}
+		if n.ErrorJumpBack {
+			queue = append(queue, n.OnError)
+		}
+	}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		queue = append(queue, index[id].outgoing()...)
+	}
+	return seen
 }

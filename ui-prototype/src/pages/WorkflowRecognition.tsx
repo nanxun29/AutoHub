@@ -24,6 +24,7 @@ export type RecognitionSpec = {
   template?: string;
   templates?: string[];
   threshold?: number;
+  greenMask?: boolean;
   roi?: number[];
   roiReference?: string;
   inverse?: boolean;
@@ -249,6 +250,9 @@ export function RecognitionFields({ spec, update, images, models, nodes, depth =
           setCropping(false);
         }} />}
     </>}
+    {(type === 'TemplateMatch' || type === 'FeatureMatch') && <Flex align="center" justify="space-between">
+      绿色遮罩<Switch aria-label="绿色遮罩" size="small" checked={!!spec.greenMask} onChange={greenMask => update({greenMask})} />
+    </Flex>}
     {type === 'TemplateMatch' && confidence('匹配阈值', '默认 0.7', spec.threshold, (threshold) => update({ threshold }))}
     {type === 'FeatureMatch' && <>
       <Field label="特征检测器"><Select aria-label="特征检测器" placeholder="默认 SIFT" allowClear value={spec.detector}

@@ -11,6 +11,7 @@ export type Task = { id: string; deviceId: string; pluginId: string; actionId: s
 export type Run = { id: string; deviceId: string; source: 'web' | 'android' | 'schedule' | 'webhook' | 'ai' | string; status: string; currentItem: number; progress: number; hasFailureImage?: boolean; createdAt: string; items: { name: string; pluginId: string; version: string }[] };
 export type RunEvent = { runId: string; sequence: number; status: string; progress: number; currentItem: number; message: string; createdAt: string };
 export type Workspace = {
+  upstreamUpdates?: string[];
   devices: Device[]; tasks: Task[]; runs: Run[];
   workflowIds: string[];
   plugins: { id: string; draft: Manifest }[];

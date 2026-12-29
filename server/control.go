@@ -101,7 +101,11 @@ func (s *server) workspace(c *gin.Context) {
 	if report(c, s.db.Model(&WorkflowDraft{}).Pluck("plugin_id", &onlineDrafts).Error) {
 		return
 	}
-	c.JSON(200, gin.H{"devices": devices, "plugins": plugins, "versions": versions, "tasks": tasks, "runs": runs, "workflowIds": onlineDrafts})
+	var updated []string
+	if report(c, s.db.Table("plugin_upstreams").Where("pending").Pluck("plugin_id", &updated).Error) {
+		return
+	}
+	c.JSON(200, gin.H{"upstreamUpdates": updated, "devices": devices, "plugins": plugins, "versions": versions, "tasks": tasks, "runs": runs, "workflowIds": onlineDrafts})
 }
 
 var pairingCodePattern = regexp.MustCompile(`^[0-9]{6}$`)

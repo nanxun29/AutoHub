@@ -171,7 +171,7 @@ func TestWorkflowImportIncompatible(t *testing.T) {
 	}
 }
 
-func testWorkflowAPI(t *testing.T, request func(string, string, any, string, int) []byte, hostURL, deviceToken string, pub ed25519.PublicKey) {
+func testWorkflowAPI(t *testing.T, request func(string, string, any, string, int) []byte, hostURL, deviceToken string, pub ed25519.PublicKey, app *server) {
 	t.Helper()
 	graph := sampleWorkflow("workflow-" + randomID()[:8])
 	endpoint := "/plugins/" + graph.Manifest.ID + "/workflow"
@@ -351,6 +351,48 @@ func testWorkflowAPI(t *testing.T, request func(string, string, any, string, int
 	if !reflect.DeepEqual(unchanged, draft) {
 		t.Fatal("import overwrote existing online draft")
 	}
+
+	upstream := "/plugins/" + fixtureManifest.ID + "/upstream"
+	request("POST", upstream, map[string]any{"op": "bind", "revision": draft.Revision, "url": "owner/repo", "format": "mfw"}, "", 200)
+	request("POST", upstream, map[string]any{"op": "version", "revision": draft.Revision, "version": fixtureManifest.Version}, "", 200)
+	request("POST", upstream, map[string]any{"op": "version", "revision": draft.Revision, "version": fixtureManifest.Version}, "", 409)
+	if state := request("GET", upstream, nil, "", 200); !bytes.Contains(state, []byte("owner/repo")) || !bytes.Contains(state, []byte("恢复 v")) {
+		t.Fatal(string(state))
+	}
+	request("POST", upstream, map[string]any{"op": "unbind", "revision": draft.Revision + 1}, "", 200)
+	restored := read(request("POST", endpoint+"/restore", map[string]any{"revision": draft.Revision + 1, "target": draft.Revision, "upstream": true}, "", 200))
+	if !reflect.DeepEqual(restored.Workflow, draft.Workflow) || !bytes.Contains(request("GET", upstream, nil, "", 200), []byte("owner/repo")) {
+		t.Fatal("upstream rollback failed")
+	}
+
+	var preview struct {
+		Token   string
+		Changes []sourceChange
+	}
+	rev := restored.Revision
+	if err := json.Unmarshal(request("POST", upstream, map[string]any{"op": "check", "revision": rev}, "", 200), &preview); err != nil || len(preview.Changes) == 0 {
+		t.Fatal(err, preview)
+	}
+	choices := map[string]string{}
+	for _, c := range preview.Changes {
+		choices[c.Key] = "remote"
+	}
+	apply := map[string]any{"op": "apply", "revision": rev, "token": "stale", "choices": choices}
+	request("POST", upstream, apply, "", 409)
+	apply["token"] = preview.Token
+	request("POST", upstream, apply, "", 200)
+	synced := read(request("GET", endpoint, nil, "", 200))
+	if len(synced.Subflows) == 0 || len(synced.Images) == 0 {
+		t.Fatal("missing synced assets")
+	}
+	if err := json.Unmarshal(request("POST", upstream, map[string]any{"op": "check", "revision": synced.Revision}, "", 200), &preview); err != nil || len(preview.Changes) != 0 {
+		t.Fatal(err, preview)
+	}
+	undo := read(request("POST", endpoint+"/restore", map[string]any{"revision": synced.Revision, "target": rev, "upstream": true}, "", 200))
+	if len(undo.Images) != len(restored.Images) || !reflect.DeepEqual(undo.Workflow, restored.Workflow) {
+		t.Fatal("failed to undo upstream import")
+	}
+	testUpstreamAI(t, app, undo, choices)
 
 	invalidID := "unsupported-" + randomID()[:8]
 	invalidManifest := Manifest{ID: invalidID, Name: "Unsupported", Version: "1.0.0", Tasks: []Action{{ID: "main", Name: "主任务", Entry: "Start"}}}

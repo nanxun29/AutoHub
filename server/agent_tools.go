@@ -40,6 +40,9 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 		case "device_display", "get_runtime_environment", "get_execution_state", "recover_device", "get_display_state", "get_foreground_app", "inspect_coordinates", "diagnose_run":
 			p.resources = []string{"device/" + device}
 			p.timeout = 15 * time.Second
+		case "plugin_upstream":
+			p.resources = []string{"plugin/" + plugin}
+			p.timeout = 150 * time.Second
 		case "inspect_mfw_project":
 			p.parallel = true
 			p.timeout = 60 * time.Second
@@ -121,6 +124,7 @@ func acquireResources(ctx context.Context, keys []string) (func(), error) {
 }
 
 type agentExecutor struct {
+	upstreamSynced              bool
 	cb                          aiAssistCallbacks
 	deviceCtx                   *aiAssistDeviceContext
 	action                      string
@@ -205,6 +209,9 @@ func (e *agentExecutor) reads(ctx context.Context, wire []aiWireToolCall, limit 
 func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToolOutput {
 	cb, readOnlyMode, action, deviceCtx := e.cb, e.readOnlyMode, e.action, e.deviceCtx
 	var toolOut aiToolOutput
+	if call.Tool == "plugin_upstream" {
+		return e.upstreamTool(toolCtx, call)
+	}
 	if call.Tool == "import_mfw_to_draft" {
 		if readOnlyMode {
 			msg := fmt.Sprintf("当前处于 /%s 只读模式，不允许导入修改画布。", action)
@@ -252,6 +259,9 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 					e.graph = candidate
 					e.mutated = true
 					sum := fmt.Sprintf("导入 %d 个任务（%d 节点，%d 张模板图）", len(res.ImportedTasks), res.ImportedNodes, res.ImportedImages)
+					if err := cb.Workspace.trackImport(toolCtx, cached, req); err != nil {
+						sum += "；上游绑定失败：" + err.Error()
+					}
 					e.summary = sum
 					valid := true
 					valErr := ""

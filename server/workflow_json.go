@@ -186,6 +186,7 @@ func applyWorkflowJSON(previous Workflow, locked bool, docs workflowJSONDocument
 				newJSON, _ := json.Marshal(newFields)
 				if sameWorkflowJSON(oldJSON, newJSON) {
 					old.Next, old.NextBranches, old.OnError = node.Next, node.NextBranches, node.OnError
+					old.JumpBack, old.ErrorJumpBack = node.JumpBack, node.ErrorJumpBack
 					node = old
 				}
 			}

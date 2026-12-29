@@ -37,6 +37,24 @@ func loopHelper(id, role string) string {
 	return fmt.Sprintf("__autohub_loop_%x_%s", hash[:12], role)
 }
 
+const jumpBackPrefix = "[JumpBack]"
+
+func jumpTarget(id string, jump bool) string {
+	if jump {
+		return jumpBackPrefix + id
+	}
+	return id
+}
+
+// Canvas links use plain IDs. Restore the edge directive only at the Pipeline boundary.
+func (n WorkflowNode) pipelineNext() []string {
+	links := n.nextNodes()
+	for i, id := range links {
+		links[i] = jumpTarget(id, slices.Contains(n.JumpBack, id))
+	}
+	return links
+}
+
 func (n WorkflowNode) nextNodes() []string {
 	if n.Next == "" && len(n.NextBranches) == 0 {
 		return nil
@@ -225,7 +243,7 @@ func buildWorkflowPipeline(graph Workflow, images, models map[string]bool, incom
 			if node.BreakLoop {
 				role = "complete"
 			}
-			fields["next"] = append(node.nextNodes(), loopHelper(node.ReturnTo, role))
+			fields["next"] = append(node.pipelineNext(), loopHelper(node.ReturnTo, role))
 		}
 		pipeline[node.ID] = fields
 	}

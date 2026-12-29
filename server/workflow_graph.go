@@ -42,10 +42,13 @@ type LaunchOptions struct {
 }
 
 type WorkflowNode struct {
-	VerifyMs int                `json:"verifyMs,omitempty"`
-	Launch   *LaunchOptions     `json:"launch,omitempty"`
-	Hooks    *ExecutionHooks    `json:"hooks,omitempty"`
-	Policy   *RecognitionPolicy `json:"policy,omitempty"`
+	PostDelay     *int               `json:"postDelay,omitempty"`
+	JumpBack      []string           `json:"jumpBack,omitempty"`
+	ErrorJumpBack bool               `json:"errorJumpBack,omitempty"`
+	VerifyMs      int                `json:"verifyMs,omitempty"`
+	Launch        *LaunchOptions     `json:"launch,omitempty"`
+	Hooks         *ExecutionHooks    `json:"hooks,omitempty"`
+	Policy        *RecognitionPolicy `json:"policy,omitempty"`
 	RecognitionOptions
 	ID                     string                      `json:"id"`
 	Label                  string                      `json:"label"`
@@ -234,11 +237,11 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			"action":      "DoNothing",
 			"attach":      map[string]any{"autohubDisabled": true},
 		}
-		if next := n.nextNodes(); len(next) != 0 {
+		if next := n.pipelineNext(); len(next) != 0 {
 			fields["next"] = next
 		}
 		if n.OnError != "" {
-			fields["on_error"] = []string{n.OnError}
+			fields["on_error"] = []string{jumpTarget(n.OnError, n.ErrorJumpBack)}
 		}
 		return fields, nil
 	}
@@ -620,17 +623,23 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		}
 		fields["post_wait_freezes"] = *n.StableMs
 	}
+	if n.PostDelay != nil && n.Action != "Sleep" {
+		if *n.PostDelay < 0 || *n.PostDelay > 300000 {
+			return invalid("动作后延迟须在 0 至 300000 毫秒")
+		}
+		fields["post_delay"] = *n.PostDelay
+	}
 	if n.Timeout != nil {
 		if *n.Timeout < 0 || *n.Timeout > 120000 {
 			return invalid("后继识别超时须在 0 至 120000 毫秒")
 		}
 		fields["timeout"] = *n.Timeout
 	}
-	if next := n.nextNodes(); len(next) != 0 {
+	if next := n.pipelineNext(); len(next) != 0 {
 		fields["next"] = next
 	}
 	if n.OnError != "" {
-		fields["on_error"] = []string{n.OnError}
+		fields["on_error"] = []string{jumpTarget(n.OnError, n.ErrorJumpBack)}
 	}
 	return fields, nil
 }

@@ -34,6 +34,7 @@ func importRecognition(fields map[string]json.RawMessage, node *WorkflowNode, de
 		params["count"], params["connected"] = &node.Count, &node.Connected
 	case "TemplateMatch", "FeatureMatch":
 		allowed = append(allowed, "template")
+		params["green_mask"] = &node.GreenMask
 		if node.Recognition == "TemplateMatch" {
 			params["threshold"] = &node.Threshold
 		} else {
