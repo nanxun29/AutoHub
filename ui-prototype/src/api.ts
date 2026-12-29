@@ -1,5 +1,5 @@
 export type Action = { id: string; name: string; entry: string; group?: string; defaultCheck?: boolean };
-export type DisplayConfig = { mode: 'force_16_9' | 'widescreen_roi' | 'none'; width?: number; height?: number; orientation?: 'landscape' | 'portrait' | 'keep' };
+export type DisplayConfig = { ignoreAppOrientation?: boolean; preserveNative?: boolean; density?: number; mode: 'force_16_9' | 'widescreen_roi' | 'none'; width?: number; height?: number; orientation?: 'landscape' | 'portrait' | 'keep' };
 export type AgentConfig = { entry?: string };
 export type Manifest = { budgetSeconds?: number; id: string; name: string; version: string; description: string; tasks: Action[]; display?: DisplayConfig; agent?: AgentConfig };
 export type Device = {

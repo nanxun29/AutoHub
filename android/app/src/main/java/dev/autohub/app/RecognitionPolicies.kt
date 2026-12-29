@@ -87,6 +87,8 @@ internal class RecognitionPolicies(
     private val report: (String) -> Unit,
     private val variables: WorkflowVariables = WorkflowVariables(),
 ) {
+    private val listenerIds = mutableSetOf<String>()
+    var pendingLaunch: () -> Boolean = { false }
     @Volatile var verificationFailure: String? = null
         private set
     private val checks = mutableMapOf<String, String>()
@@ -107,6 +109,7 @@ internal class RecognitionPolicies(
             maa.MaaStringBufferSet(detail, "{}")
             return@CustomRecognition maa.MaaRectSet(box, 0, 0, 1, 1)
         }
+        if (name in listenerIds && pendingLaunch()) return@CustomRecognition 0
         val id = misses[name] ?: name
         val now = android.os.SystemClock.elapsedRealtime()
         val window = windows.getValue(id)
@@ -170,6 +173,7 @@ internal class RecognitionPolicies(
             graph.getJSONObject(id).optJSONObject("attach")?.optJSONObject("autohubPolicy")?.let { id to it }
         }.toMap()
         val listeners = policies.filterValues { it.getString("mode") == "listener" }.keys.sorted()
+        listenerIds.addAll(listeners)
         check(policies.isNotEmpty() && entry !in listeners)
         val handlers = mutableSetOf<String>()
         val pending = ArrayDeque(listeners)

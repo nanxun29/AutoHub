@@ -15,6 +15,35 @@ internal fun filterDiagnosticCandidates(
     loopHeads: Set<String>,
 ): List<String> = candidates.filter { !isInternalNode(it) && it !in listenerIds && it !in loopHeads }
 
+internal data class LaunchStep(
+    val recognition: String, val action: String, val custom: String = "", val next: List<String> = emptyList(),
+    val hasErrorBranch: Boolean = false, val enabled: Boolean = true,
+)
+
+// Maa takes a screenshot even for DirectHit. Only deterministic non-visual
+// steps leading to a launch may consume a frame in the desktop orientation.
+internal fun hasLaunchPrefix(entry: String, lookup: (String) -> LaunchStep?): Boolean {
+    val seen = mutableSetOf<String>()
+    var id = entry
+    while (seen.add(id)) {
+        val step = lookup(id) ?: return false
+        if (!step.enabled || step.recognition !in listOf("", "DirectHit")) return false
+        when (step.action) {
+            "StartApp" -> return true
+            "Custom" -> when (step.custom) {
+                "AutoHubRestoreAppV1" -> return true
+                "AutoHubSleep", "AutoHubWakeUp", SET_VAR_ACTION -> Unit
+                else -> return false
+            }
+            "", "DoNothing", "StopApp" -> Unit
+            else -> return false
+        }
+        if (step.hasErrorBranch) return false
+        id = step.next.singleOrNull() ?: return false
+    }
+    return false
+}
+
 internal class PipelineDiagnostics(private val report: (String) -> Unit) {
     private val nodes = mutableMapOf<String, JSONObject>()
     private val labels = mutableMapOf<String, String>()
@@ -65,6 +94,15 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
             }
         }
         return needsOCR
+    }
+
+    fun startsWithLaunch(entry: String) = hasLaunchPrefix(entry) { id ->
+        val node = nodes[id] ?: return@hasLaunchPrefix null
+        val custom = node.optJSONObject("action")?.optJSONObject("param")?.optString("custom_action")
+            ?: node.optString("custom_action")
+        LaunchStep(type(node, "recognition"), type(node, "action"), custom,
+            references(node.opt("next")), references(node.opt("on_error")).isNotEmpty(),
+            node.optBoolean("enabled", true) && node.optJSONObject("attach")?.has("autohubPolicy") != true)
     }
 
     private fun compareNodeIds(left: String, right: String): Int {

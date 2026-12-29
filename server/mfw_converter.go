@@ -1051,7 +1051,7 @@ func importMfwTasksIntoWorkflow(proj *mfwProject, graph *Workflow, req mfwImport
 	widescreenROI := displayMode == "widescreen_roi"
 
 	if displayMode == "force_16_9" {
-		graph.Manifest.Display = &DisplayConfig{Mode: "force_16_9", Width: 720, Height: 1280, Orientation: "landscape"}
+		graph.Manifest.Display = &DisplayConfig{Mode: "force_16_9", Width: 720, Height: 1280, Orientation: "landscape", PreserveNative: true}
 	} else if displayMode == "widescreen_roi" {
 		graph.Manifest.Display = &DisplayConfig{Mode: "widescreen_roi", Orientation: "landscape"}
 	}
@@ -1387,7 +1387,7 @@ func (s *server) prepareMfwImport(c *gin.Context) {
 				Version:     proj.Version,
 				Description: proj.Description,
 				Tasks:       []Action{},
-				Display:     &DisplayConfig{Mode: "force_16_9", Width: 720, Height: 1280, Orientation: "landscape"},
+				Display:     &DisplayConfig{Mode: "force_16_9", Width: 720, Height: 1280, Orientation: "landscape", PreserveNative: true},
 			},
 			Nodes: []WorkflowNode{},
 		}

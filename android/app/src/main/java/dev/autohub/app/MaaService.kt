@@ -154,7 +154,10 @@ class MaaService : IMaaService.Stub() {
             diagnostics.stage("正在加载 Pipeline 和插件资源")
             val resource = checkNotNull(maa.MaaResourceCreate()) { "无法初始化 Maa 资源" }
             val usesWidgets = File(root, WIDGET_MARKER).isFile
-            val local = ShellController(maa, root, diagnostics::stage, usesWidgets)
+            val local = ShellController(maa, root, diagnostics::stage, usesWidgets,
+                diagnostics.startsWithLaunch(intervention.isolatedNode().orEmpty().ifEmpty { entry })) {
+                synchronized(handles) { stopped }
+            }
             val widget = if (usesWidgets) WidgetRecognition(maa, local, { synchronized(handles) { stopped } }, diagnostics::stage) else null
             local.textSetter = widget?.let { w -> { text -> w.setFocusedText(text) } }
             val variables = WorkflowVariables()
@@ -169,7 +172,7 @@ class MaaService : IMaaService.Stub() {
             }
             local.textResolver = { raw -> variables.resolve(raw) { missing -> diagnostics.stage("变量「$missing」未设置，按空值处理") } }
             val adaptive = AdaptiveCoordinates(maa, local, diagnostics::stage)
-            val policies = RecognitionPolicies(maa, diagnostics::stage, variables)
+            val policies = RecognitionPolicies(maa, diagnostics::stage, variables).apply { pendingLaunch = local::pendingLaunch }
             val loopScreen = LoopScreen(maa, root, adaptive, { synchronized(handles) { stopped } }, diagnostics::stage)
             val appTests = AppTestAction(root, intervention, { synchronized(handles) { stopped } }, diagnostics::stage)
             val interactive = InteractivePipeline(local, root, intervention, variables, { synchronized(handles) { stopped } }, diagnostics::stage)

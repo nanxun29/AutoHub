@@ -2787,18 +2787,46 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
           if (mode === 'none') {
             updateManifest({ display: undefined });
           } else if (mode === 'force_16_9') {
-            updateManifest({ display: { mode: 'force_16_9', width: 720, height: 1280, orientation: 'landscape' } });
+            updateManifest({ display: { mode: 'force_16_9', width: 720, height: 1280, orientation: 'landscape', preserveNative: true } });
           } else {
             updateManifest({ display: { mode: 'widescreen_roi', orientation: 'landscape' } });
           }
         }}
         options={[
           { value: 'none', label: '不调整（默认）' },
-          { value: 'force_16_9', label: '16:9 横屏（720×1280，运行结束自动恢复）' },
+          { value: 'force_16_9', label: '16:9 适配' },
           { value: 'widescreen_roi', label: '宽屏放宽 ROI（不改分辨率）' },
         ]}
       />
     </Field>
+    {manifest.display?.mode === 'force_16_9' && <>
+      <Field label="应用方向">
+        <Select value={manifest.display.orientation === 'portrait' ? 'portrait' : 'landscape'} options={[
+          { value: 'landscape', label: '横屏' }, { value: 'portrait', label: '竖屏' },
+        ]} onChange={(orientation: 'landscape' | 'portrait') =>
+          updateManifest({ display: { ...manifest.display!, orientation } })} />
+      </Field>
+      <Field label="分辨率策略">
+        <Select value={manifest.display.preserveNative ? 'native' : 'fixed'}
+          options={[
+            { value: 'native', label: '已是 16:9 时保留原尺寸' },
+            { value: 'fixed', label: `固定 ${manifest.display.width ?? 720} × ${manifest.display.height ?? 1280}` },
+          ]} onChange={v => updateManifest({ display: { ...manifest.display!, preserveNative: v === 'native' } })} />
+      </Field>
+      <details>
+        <summary><RightOutlined/>高级显示设置</summary>
+        <Field label="屏幕密度（DPI）">
+          <InputNumber aria-label="屏幕密度" min={120} max={640} precision={0} style={{width:'100%'}}
+            placeholder="沿用设备 DPI" value={manifest.display.density}
+            onChange={v => updateManifest({ display: { ...manifest.display!, density: v ?? undefined } })} />
+        </Field>
+        <Flex justify="space-between" align="center">
+          <Tooltip title="仅在设备支持且应用锁定方向时开启，任务结束后恢复">忽略应用方向请求</Tooltip>
+          <Switch size="small" aria-label="忽略应用方向请求" checked={!!manifest.display.ignoreAppOrientation}
+            onChange={v => updateManifest({ display: { ...manifest.display!, ignoreAppOrientation: v } })} />
+        </Flex>
+      </details>
+    </>}
     {draft.agentFiles && Object.keys(draft.agentFiles).length > 0 && (
       <Field label="Python Agent">
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>

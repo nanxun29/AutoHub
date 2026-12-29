@@ -127,7 +127,7 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 			props["groups"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "description": "可选：只导入指定分组名的任务（建议按分组分批调用以实时展示画布变化）"}
 			props["tasks"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "description": "可选：只导入指定任务名称列表（与 groups 均留空则导入全部任务）"}
 			props["optionValues"] = gin.H{"type": "object", "description": "可选：覆盖 interface.json 中的 option 取值（key 为 option 名，value 为 case 名）"}
-			props["displayMode"] = gin.H{"type": "string", "enum": []string{"force_16_9", "widescreen_roi", "none"}, "description": "分辨率适配模式：默认 force_16_9（运行前切 720x1280 横屏并自动恢复），或 widescreen_roi / none"}
+			props["displayMode"] = gin.H{"type": "string", "enum": []string{"force_16_9", "widescreen_roi", "none"}, "description": "分辨率适配模式：默认 force_16_9（原生 16:9 保留尺寸，否则切到 720x1280，启动后校验横屏并自动恢复），或 widescreen_roi / none"}
 			props["includeAgent"] = gin.H{"type": "boolean", "description": "是否打包项目中的 agent/ Python 自定义脚本（默认 true）"}
 			props["pruneUnusedImages"] = gin.H{"type": "boolean", "description": "是否仅导入已引用到的 PNG 模板图以减小体积（默认 true）"}
 		case "convert_mfw_project":

@@ -53,10 +53,13 @@ type Action struct {
 }
 
 type DisplayConfig struct {
-	Mode        string `json:"mode,omitempty"`        // "", "none", "force_16_9", "widescreen_roi"
-	Width       int    `json:"width,omitempty"`       // short side e.g. 720
-	Height      int    `json:"height,omitempty"`      // long side e.g. 1280
-	Orientation string `json:"orientation,omitempty"` // "landscape" | "portrait"
+	IgnoreAppOrientation bool   `json:"ignoreAppOrientation,omitempty"`
+	PreserveNative       bool   `json:"preserveNative,omitempty"`
+	Density              int    `json:"density,omitempty"`
+	Mode                 string `json:"mode,omitempty"`        // "", "none", "force_16_9", "widescreen_roi"
+	Width                int    `json:"width,omitempty"`       // short side e.g. 720
+	Height               int    `json:"height,omitempty"`      // long side e.g. 1280
+	Orientation          string `json:"orientation,omitempty"` // "landscape" | "portrait"
 }
 
 type AgentConfig struct {

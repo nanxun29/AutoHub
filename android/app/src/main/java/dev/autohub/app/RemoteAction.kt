@@ -298,6 +298,7 @@ internal fun executeRemoteAction(payloadJson: String): String {
             }
             "verify_idle" -> return "idle"
             "display_state" -> return displayState(tracker).apply {
+                if (obj.optBoolean("readOrientationPolicy")) put("originalIgnoreOrientation", readOrientationPolicy(tracker))
                 put("foreground", runCatching {
                     focusedPackage(runShellCommand("/system/bin/dumpsys","window","windows",tracker=tracker))
                 }.getOrNull().orEmpty())
@@ -312,15 +313,47 @@ internal fun executeRemoteAction(payloadJson: String): String {
                 val accel = if (keep) previous.getString("accel") else if (reset) obj.optString("accel","1") else "0"
                 val rot = if (keep) "" else if (reset) obj.optString("rotation") else if (obj.optString("orientation","landscape")=="landscape") "1" else "0"
                 require(accel in listOf("0","1","null") && rot in listOf("","0","1","2","3","null"))
-                runShellCommand("/system/bin/wm","size",size,tracker=tracker)
+                val ignoreOrientation = when {
+                    reset && obj.has("originalIgnoreOrientation") -> obj.getBoolean("originalIgnoreOrientation")
+                    !reset && obj.optBoolean("ignoreAppOrientation") -> true
+                    else -> null
+                }
+                val density = when {
+                    reset && obj.optBoolean("restoreDensity") -> obj.getString("originalDensity")
+                    !reset && obj.optInt("density") != 0 -> obj.getInt("density").also { require(it in 120..640) }.toString()
+                    else -> null
+                }
+                require(density == null || density == "reset" || density.toIntOrNull() in 72..10000)
+                fun effective(state: JSONObject, key: String, physical: String) =
+                    state.getString(key).takeUnless { it == "reset" } ?: state.getString(physical)
+                val currentSize = if (reset) previous.getString("originalSize") else effective(previous, "originalSize", "physical")
+                if (currentSize != size) {
+                    runShellCommand("/system/bin/wm", "size", size, tracker = tracker)
+                }
+                if (density != null && previous.optString("originalDensity") != density) {
+                    runShellCommand("/system/bin/wm", "density", density, tracker = tracker)
+                }
                 fun setting(key:String, value:String) {
                     if (value=="null") runShellCommand("/system/bin/settings","delete","system",key,tracker=tracker)
                     else runShellCommand("/system/bin/settings","put","system",key,value,tracker=tracker)
                 }
-                setting("accelerometer_rotation",accel)
-                if (rot.isNotEmpty()) setting("user_rotation",rot)
+                // WindowManager can reject user-rotation on older vendor builds.
+                if (!keep) runCatching {
+                    if (accel == "0" && rot in listOf("0","1","2","3"))
+                        runShellCommand("/system/bin/wm", "user-rotation", "lock", rot, tracker = tracker)
+                    else runShellCommand("/system/bin/wm", "user-rotation", "free", tracker = tracker)
+                }
+                if (rot.isNotEmpty()) setting("user_rotation", rot)
+                setting("accelerometer_rotation", accel)
+                if (ignoreOrientation != null && readOrientationPolicy(tracker) != ignoreOrientation) {
+                    runShellCommand("/system/bin/wm", "set-ignore-orientation-request", ignoreOrientation.toString(), tracker = tracker)
+                    check(readOrientationPolicy(tracker) == ignoreOrientation) { "无法设置应用方向策略" }
+                }
                 val actual = displayState(tracker)
-                check(actual.getString("originalSize")==size && actual.getString("accel")==accel &&
+                val sizeOK = if (reset) actual.getString("originalSize") == size else effective(actual, "originalSize", "physical") == size
+                val densityOK = density == null || actual.optString("originalDensity") == density ||
+                    (!reset && actual.optString("originalDensity") == "reset" && actual.optString("physicalDensity") == density)
+                check(sizeOK && densityOK && actual.getString("accel")==accel &&
                     (rot.isEmpty() || actual.getString("rotation")==rot)) { "显示配置写入后校验失败：$actual" }
                 return previous.put("size",size).put("reset",reset).toString()
             }
@@ -342,5 +375,19 @@ private fun displayState(tracker: ActiveRemoteAction): JSONObject {
     fun setting(key:String) = runShellCommand("/system/bin/settings","get","system",key,tracker=tracker).trim()
     return JSONObject().put("physical",physical).put("originalSize",override ?: "reset")
         .put("accel",setting("accelerometer_rotation")).put("rotation",setting("user_rotation"))
-        .put("width",g.width).put("height",g.height).put("displayRotation",g.rotation)
+        .put("width",g.width).put("height",g.height).put("displayRotation",g.rotation).apply {
+            val densities = runCatching { runShellCommand("/system/bin/wm", "density", tracker = tracker) }.getOrNull().orEmpty()
+            val base = Regex("Physical density: *([0-9]+)").find(densities)?.groupValues?.get(1)
+            val overrideDpi = Regex("Override density: *([0-9]+)").find(densities)?.groupValues?.get(1)
+            if (base != null && (overrideDpi != null || !densities.contains("Override"))) {
+                put("physicalDensity", base).put("originalDensity", overrideDpi ?: "reset")
+            }
+        }
 }
+
+internal fun parseOrientationPolicy(output: String): Boolean? =
+    Regex("""(?i)ignoreOrientationRequest\s*[:=]?\s*(true|false)\b""").find(output)?.groupValues?.get(1)?.toBoolean()
+
+private fun readOrientationPolicy(tracker: ActiveRemoteAction): Boolean? = runCatching {
+    parseOrientationPolicy(runShellCommand("/system/bin/wm", "get-ignore-orientation-request", tracker = tracker))
+}.getOrNull()

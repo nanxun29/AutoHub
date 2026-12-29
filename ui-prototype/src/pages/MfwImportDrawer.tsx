@@ -212,7 +212,7 @@ export default function MfwImportDrawer({
               value={displayMode}
               onChange={(v) => setDisplayMode(v)}
               options={[
-                { value: 'force_16_9', label: '16:9 横屏虚拟分辨率（720×1280，运行结束自动恢复）' },
+                { value: 'force_16_9', label: '16:9 横屏（优先保留原生尺寸）' },
                 { value: 'widescreen_roi', label: '宽屏放宽 ROI（不改分辨率，自动移除硬编码 ROI）' },
                 { value: 'none', label: '不调整分辨率（保持原样）' },
               ]}

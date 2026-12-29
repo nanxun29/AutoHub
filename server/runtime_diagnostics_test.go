@@ -63,7 +63,7 @@ func TestVerifyChangeRoundTrip(t *testing.T) {
 
 func TestDisplayRoundTrip(t *testing.T) {
 	g := exampleLoop("count")
-	g.Manifest.Display = &DisplayConfig{Mode: "force_16_9", Width: 720, Height: 1280, Orientation: "landscape"}
+	g.Manifest.Display = &DisplayConfig{Mode: "force_16_9", Width: 720, Height: 1280, Orientation: "landscape", PreserveNative: true, Density: 240, IgnoreAppOrientation: true}
 	archive, err := packageWorkflow(g, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +75,11 @@ func TestDisplayRoundTrip(t *testing.T) {
 	if imported.Manifest.Display == nil || *imported.Manifest.Display != *g.Manifest.Display {
 		t.Fatal("lost display configuration")
 	}
+	g.Manifest.Display.Density = 655
+	if _, err := packageWorkflow(g, nil); err == nil {
+		t.Fatal("accepted invalid density")
+	}
+	g.Manifest.Display.Density = 0
 	g.Manifest.Display.Height = 1520
 	if _, err := packageWorkflow(g, nil); err == nil {
 		t.Fatal("accepted 9:19 as forced 16:9")

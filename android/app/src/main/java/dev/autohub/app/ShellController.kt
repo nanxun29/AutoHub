@@ -54,7 +54,10 @@ class ShellControllerCallbacks : Structure() {
 }
 
 internal class ShellController(private val maa: Maa, private val work: File, private val report: (String) -> Unit,
-    private val trackWidgetGeometry: Boolean = false) {
+    private val trackWidgetGeometry: Boolean,
+    @Volatile private var launching: Boolean,
+    private val cancelled: () -> Boolean,
+) {
     private data class Contact(val x: Int, val y: Int, val pressure: Int)
     private val contacts = linkedMapOf<Int, Contact>()
     private val keys = mutableMapOf<Int, Long>()
@@ -81,8 +84,55 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     private val forcedDisplay = File(work, DISPLAY_MARKER).let { marker ->
         val obj = if (marker.isFile) JSONObject(marker.readText()) else
             File(work,"plugin.json").takeIf { it.isFile }?.let { JSONObject(it.readText()).optJSONObject("display") } ?: return@let null
-        if (obj.optString("mode") == "force_16_9") DisplayOverrideSpec("force_16_9",obj.optInt("width",720),
-            obj.optInt("height",1280),obj.optString("orientation","landscape")) else null
+        DisplayOverrideSpec.parse(obj)
+    }
+    @Volatile private var targetDisplay: DisplayOverrideSpec? = null
+
+    fun pendingLaunch() = forcedDisplay != null && launching
+
+    private fun requireTouchFrame() {
+        if (forcedDisplay == null) return
+        val g = currentDisplay()
+        check(!launching && g == widgetGeometry && targetDisplay?.matches(g.width, g.height) == true) {
+            "触摸前显示方向或尺寸已变化，拒绝使用旧坐标：$g"
+        }
+    }
+
+    private fun validatedScreen(): ByteArray {
+        val spec = forcedDisplay
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        var waiting = false
+        while (true) {
+            check(!cancelled()) { "任务已停止" }
+            val before = if (trackWidgetGeometry || spec != null) runCatching { currentDisplay() }.getOrNull() else null
+            val png = captureScreen(work)
+            val dimensions = java.nio.ByteBuffer.wrap(png, 16, 8)
+            val w = dimensions.int
+            val h = dimensions.int
+            val after = before?.let { runCatching { currentDisplay() }.getOrNull() }
+            val target = targetDisplay ?: spec?.resolve(w, h)
+            if (target == null || target.acceptsFrame(w, h, before, after, launching)) {
+                targetDisplay = target
+                widgetGeometry = before?.takeIf { it == after && it.width == w && it.height == h }
+                if (waiting) report("显示已就绪，截图 ${w}x$h")
+                return png
+            }
+            val detail = "截图 ${w}x$h，显示 $after，目标 $target"
+            check(SystemClock.elapsedRealtime() < deadline) { "等待显示方向超时：$detail" }
+            if (!waiting) report("等待显示方向稳定：$detail")
+            waiting = true
+            SystemClock.sleep(200)
+        }
+    }
+
+    private fun finishLaunch() {
+        if (forcedDisplay == null) return
+        launching = false
+        lastPng = null
+        frame = null
+        widgetGeometry = null
+        // Even a terminal launch must verify the actual orientation before reporting success.
+        validatedScreen()
     }
 
     val callbacks = ShellControllerCallbacks().apply {
@@ -94,14 +144,17 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         features = ShellControllerCallbacks.Features { 3L } // Use touch and key down/up through Maa's gesture scheduler.
         uuid = ShellControllerCallbacks.Write { _, buffer -> maa.MaaStringBufferSet(buffer, "autohub-android") }
         startApp = ShellControllerCallbacks.Text { name, _ -> perform("打开应用") {
+            launching = false
             startApp(name)
+            finishLaunch()
         } }
         stopApp = ShellControllerCallbacks.Text { name, _ -> perform("关闭应用") {
             check(packageName.matches(name)) { "无效的 Android 包名" }
             command(null, "/system/bin/am", "force-stop", name)
         } }
         screencap = ShellControllerCallbacks.Write { _, buffer -> perform("获取手机截图") {
-            val cached = if (reuseNextScreen) lastPng else null
+            val cached = if (reuseNextScreen && (forcedDisplay == null ||
+                (!launching && lastWidgetGeometry == currentDisplay()))) lastPng else null
             if (cached != null) {
                 frame = lastFrame
                 widgetGeometry = lastWidgetGeometry
@@ -109,22 +162,9 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
                 return@perform
             }
             widgetGeometry = null
-            val geometry = if (trackWidgetGeometry || forcedDisplay != null) runCatching { currentDisplay() }.getOrNull() else null
-            val png = captureScreen(work)
+            val png = validatedScreen()
             val currentFrame = CoordinateFrame.fromPng(png)
-            forcedDisplay?.let { spec ->
-                val dimensions = java.nio.ByteBuffer.wrap(png,16,8)
-                val w = dimensions.int
-                val h = dimensions.int
-                check(spec.matches(w,h) && geometry != null && geometry == currentDisplay() && geometry.width == w && geometry.height == h) {
-                    "坐标校验失败：截图 ${w}x$h，显示 $geometry，目标 $spec"
-                }
-            }
             frame = currentFrame
-            if (geometry != null && geometry == runCatching { currentDisplay() }.getOrNull()) {
-                val dimensions = java.nio.ByteBuffer.wrap(png, 16, 8)
-                if (dimensions.int == geometry.width && dimensions.int == geometry.height) widgetGeometry = geometry
-            }
             lastPng = png
             lastFrame = currentFrame
             lastWidgetGeometry = widgetGeometry
@@ -132,6 +172,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         } }
         click = ShellControllerCallbacks.Point { x, y, _ -> perform("点击") { down(0, x, y, 1); up(0) } }
         swipe = ShellControllerCallbacks.Swipe { x1, y1, x2, y2, duration, _ -> perform("滑动") {
+            requireTouchFrame()
             beforeTouch = if (verifyScreen) captureScreen(work) else null
             command(null, "/system/bin/input", "swipe", "$x1", "$y1", "$x2", "$y2", "$duration", timeoutSeconds = 70)
         } }
@@ -191,6 +232,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     }
 
     fun restoreApp(name: String, options: JSONObject, stopped: () -> Boolean): Boolean = perform("恢复应用") {
+        launching = false
         check(packageName.matches(name)) { "无效的 Android 包名" }
         if (options.has("foregroundMs")) {
             awaitForeground(name, options.getInt("foregroundMs").coerceIn(300,60000),
@@ -202,6 +244,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         } else recoverForeground(name, {
             focusedPackage(textCommand("/system/bin/dumpsys", "window", "windows", timeoutSeconds = 2))
         }, { startApp(name) }, stopped, { SystemClock.sleep(300) })
+        finishLaunch()
     }.toInt() == 1
 
     fun wakeUp(pin: String = ""): Boolean = perform("点亮并解锁屏幕") {
@@ -309,6 +352,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     private fun down(id: Int, x: Int, y: Int, pressure: Int) {
         check(id in 0..31 && id !in contacts) { "触点无效或已经按下" }
         if (contacts.isEmpty()) {
+            requireTouchFrame()
             beforeTouch = if (verifyScreen) captureScreen(work) else null
             touchStart = SystemClock.uptimeMillis()
         }

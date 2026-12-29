@@ -851,6 +851,7 @@ class Repository(private val context: Context) {
             it.optJSONObject("configuration")?.optInt("count", 1)?.coerceIn(1, 5) ?: 1
         }.coerceAtLeast(1)
         var completedReps = 0
+        var displayEvidence: File? = null
         try {
             if (preHook != null) {
                 executeHook(id, preHook, "启动前钩子", 0, 0)
@@ -876,7 +877,9 @@ class Repository(private val context: Context) {
                     DisplayAdapter.recoverIfNeeded(context, maa)
                     val displaySpec = DisplayAdapter.readPluginDisplaySpec(archive)
                     if (displaySpec != null && displaySpec.mode == "force_16_9") {
-                        record(id, "running", current, progress, "正在切换 16:9 适配分辨率（${displaySpec.width}x${displaySpec.height}）")
+                        val direction = if (displaySpec.orientation == "landscape") "横屏" else "竖屏"
+                        val strategy = if (displaySpec.preserveNative) "优先保留原生尺寸" else "固定短边 ${displaySpec.width}"
+                        record(id, "running", current, progress, "正在适配 16:9 $direction（$strategy）")
                         record(id, "running", current, progress, DisplayAdapter.apply(context, maa, displaySpec))
                     }
                     repeat(count) { repetition ->
@@ -915,11 +918,33 @@ class Repository(private val context: Context) {
                         completedReps += 1
                         progress = maxOf(liveProgress, (completedReps * 100 / totalReps).coerceAtMost(99))
                     }
+                } catch (failure: Exception) {
+                    if (DisplayAdapter.hasPendingRecovery(context) && !stopRequested.get()) {
+                        val state = runCatching { maa.remoteAction("""{"action":"display_state"}""") }
+                            .getOrElse { "无法读取显示状态：${it.message}" }
+                        var screenshot = "未采集"
+                        if (connected.value) runCatching {
+                            val file = File.createTempFile("display-failure-", ".jpg", context.cacheDir)
+                            displayEvidence = file
+                            screenshot = captureDisplayFailure(file)
+                        }.onFailure { screenshot = "采集失败：${it.message}" }
+                        runCatching { record(id, "running", current, progress,
+                            "恢复前分辨率诊断 · 截图 $screenshot · $state") }
+                        if (debug && connected.value && !stopRequested.get()) {
+                            try {
+                                debugBar.start(id, true, null)
+                                val deadline = SystemClock.elapsedRealtime() + 60_000
+                                while (connected.value && !stopRequested.get() && SystemClock.elapsedRealtime() < deadline &&
+                                    debugBar.hold("显示现场 · 继续恢复原设置，最多保留 60 秒")) delay(200)
+                            } finally { debugBar.finish() }
+                        }
+                    }
+                    throw failure
                 } finally {
                     tempArchive?.delete()
                     if (DisplayAdapter.hasPendingRecovery(context)) {
                         DisplayAdapter.recoverIfNeeded(context, maa)
-                        record(id, "running", current, progress, "原始分辨率与旋转设置已恢复")
+                        record(id, "running", current, progress, "原始显示设置已恢复")
                     }
                 }
                 check(!stopRequested.get()) { "用户停止执行" }
@@ -949,10 +974,11 @@ class Repository(private val context: Context) {
             val evidence = when {
                 stopped -> null
                 !connected.value -> "失败时设备离线，未上传截图"
-                else -> runCatching { uploadFailureImage(id) }.getOrDefault("截图采集失败，请检查控制器权限")
+                else -> runCatching { uploadFailureImage(id, displayEvidence) }.getOrDefault("截图采集失败，请检查控制器权限")
             }
             record(id, if (stopped) "stopped" else "failed", current, progress, message, evidence)
         } finally {
+            displayEvidence?.delete()
             runLock.withLock { if (activeRun == id) activeRun = null }
         }
     }
@@ -990,13 +1016,35 @@ class Repository(private val context: Context) {
         }
     }
 
-    private suspend fun uploadFailureImage(runId: String): String {
+    // livePreview rejects a stale Display.getRealSize, precisely the failure being diagnosed.
+    private suspend fun captureDisplayFailure(destination: File): String {
+        val raw = File.createTempFile("display-frame-", ".png", context.cacheDir)
+        try {
+            maa.screenshot(raw)
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(raw.path, opts)
+            val size = "${opts.outWidth}x${opts.outHeight}"
+            opts.inJustDecodeBounds = false
+            opts.inSampleSize = 1
+            while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > 1280) opts.inSampleSize *= 2
+            val image = checkNotNull(android.graphics.BitmapFactory.decodeFile(raw.path, opts))
+            try {
+                for (quality in listOf(80, 60, 40, 20)) {
+                    destination.outputStream().use { check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, it)) }
+                    if (destination.length() <= 256L * 1024) break
+                }
+            } finally { image.recycle() }
+            return size
+        } finally { raw.delete() }
+    }
+
+    private suspend fun uploadFailureImage(runId: String, captured: File? = null): String {
         val binding = credentials ?: return "未配对，未上传截图"
         val run = store.get("run:$runId")?.let(::JSONObject) ?: return "缺少批次信息"
         if (run.optString("owner") != binding.optString("deviceId")) return "设备配对已变化，已跳过截图"
-        val file = File.createTempFile("autohub-fail-", ".jpg", context.cacheDir)
+        val file = captured ?: File.createTempFile("autohub-fail-", ".jpg", context.cacheDir)
         try {
-            maa.preview(file)
+            if (captured == null) maa.preview(file)
             if (file.length() !in 1L..(256L * 1024)) return "截图为空或超出 256 KB 限制"
             // Local runs may not exist on the server until their first event is acknowledged.
             if (run.optInt("synced") == 0) sync("run:$runId")

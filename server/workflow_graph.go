@@ -151,6 +151,9 @@ func validateWorkflowShape(graph Workflow, incomplete bool) error {
 	}
 	m := graph.Manifest
 	if d := m.Display; d != nil && d.Mode == "force_16_9" {
+		if d.Density != 0 && (d.Density < 120 || d.Density > 640) {
+			return badRequest("屏幕密度范围 120 至 640 DPI")
+		}
 		w, h := d.Width, d.Height
 		if w == 0 {
 			w = 720
