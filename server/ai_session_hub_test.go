@@ -89,6 +89,9 @@ func TestAISessionHubReplayAndMultiSubscriber(t *testing.T) {
 
 	select {
 	case ev := <-ch3:
+		if run.assistant.TurnMs == nil || len(run.assistant.Parts) != 3 {
+			t.Fatal("missing duration or lost process parts")
+		}
 		if ev.Event != "done" {
 			t.Fatalf("expected done event, got %s", ev.Event)
 		}
@@ -130,6 +133,9 @@ func TestAISessionHubStopFinalizesRunningTools(t *testing.T) {
 		t.Fatal("expected run.stop() to cancel context")
 	}
 	run.finishError(context.Canceled)
+	if run.assistant.TurnMs != nil {
+		t.Fatal("stopped turn marked complete")
+	}
 
 	select {
 	case ev := <-ch:

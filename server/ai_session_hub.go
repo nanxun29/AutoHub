@@ -50,6 +50,7 @@ type sessionChatProposal struct {
 }
 
 type sessionAssistantMsg struct {
+	TurnMs      *int64               `json:"turnMs,omitempty"`
 	ID          string               `json:"id"`
 	Role        string               `json:"role"`
 	Content     string               `json:"content"`
@@ -533,6 +534,8 @@ func (r *activeSessionRun) finishDone(res aiAssistResult) {
 		}
 	}
 
+	elapsed := max(int64(0), time.Now().UnixMilli()-r.assistant.CreatedAt)
+	r.assistant.TurnMs = &elapsed
 	r.assistant.Content = replyText
 	r.assistant.Parts = nextParts
 	if res.Reasoning != "" {
@@ -577,6 +580,7 @@ func (r *activeSessionRun) finishDone(res aiAssistResult) {
 	rev := r.persistLocked(true)
 	r.done = true
 	payload := gin.H{
+		"turnMs":          elapsed,
 		"reply":           res.Reply,
 		"reasoning":       res.Reasoning,
 		"summary":         res.Summary,

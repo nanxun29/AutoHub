@@ -57,6 +57,7 @@ import { applies, persistSummary, restoreSummary, type StoredSummary, type Compa
 import { api, json, online, type Device, type Manifest } from '../api';
 import { useResponsiveAIDrawer } from './console/useSoftKeyboard';
 import './AIAssistModal.css';
+import { presentTurn, toolSummary, type ChatPart, type ToolStep } from './assistantTurn';
 import {readAssistantStream} from './assistantStream';
 import { buildGroupedModelOptions, type AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
@@ -107,22 +108,6 @@ const SLASH_ACTIONS: SlashActionDef[] = [
   },
 ];
 
-type ToolStep = {
-  startedAt?: number;
-  durationMs?: number;
-  id: string;
-  tool: string;
-  label: string;
-  status: 'running' | 'done';
-  ok?: boolean;
-  summary?: string;
-  imageBase64?: string;
-};
-
-type ChatPart =
-  | { type: 'text'; text: string }
-  | { type: 'tool'; step: ToolStep };
-
 type ChatQuestionOption = {
   label: string;
   description?: string;
@@ -138,6 +123,7 @@ type ChatQuestion = {
 };
 
 type AssistResponse = {
+  turnMs?: number;
   reply: string;
   reasoning?: string;
   summary?: string;
@@ -187,6 +173,7 @@ type ChatProposal = {
 };
 
 type ChatMessage = {
+  turnMs?: number;
   attachmentId?: string;
   reasoningMs?: number;
   id: string;
@@ -479,23 +466,6 @@ function extractLeadingSlashAction(text: string): { action?: SlashActionKey; res
   };
 }
 
-type TurnSection = { type: 'text'; text: string } | { type: 'tools'; steps: ToolStep[] };
-
-function turnSections(parts: ChatPart[]): TurnSection[] {
-  const sections: TurnSection[] = [];
-  for (const part of parts) {
-    const last = sections[sections.length - 1];
-    if (part.type === 'text') {
-      if (part.text.trim()) sections.push(part);
-    } else if (last?.type === 'tools') {
-      last.steps.push(part.step);
-    } else {
-      sections.push({ type: 'tools', steps: [part.step] });
-    }
-  }
-  return sections;
-}
-
 function elapsed(ms?: number) {
   if (ms == null) return '';
   if (ms < 100) return '< 0.1 秒';
@@ -546,17 +516,17 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
       )}
     </>
   );
-  const toggleLabel = running ? running.label + '…' : single ? single.label : `${steps.length} 次工具调用`;
+  const toggleLabel = running ? running.label + '…' : toolSummary(steps);
   return (
     <div className="ai-tool-group">
       <button className="ai-tool-toggle" type="button" aria-expanded={open} onClick={() => setExpanded(!open)}>
         {open ? <DownOutlined /> : <RightOutlined />}
         {running ? <Spin size="small" /> : failed || stopped
           ? <CloseCircleOutlined style={{ color: token.colorError }} />
-          : <CheckCircleOutlined style={{ color: token.colorSuccess }} />}
+          : null}
         <span className="ai-tool-toggle-label" title={toggleLabel}>{toggleLabel}</span>
         {stopped && <span className="ai-tool-stopped">已停止</span>}
-        <span className="ai-tool-time">{elapsed(total)}</span>
+        {open && <span className="ai-tool-time">{elapsed(total)}</span>}
       </button>
       {open && (
         <div className="ai-chat-tools">
@@ -595,13 +565,24 @@ function ToolGroup({ steps, streaming }: { steps: ToolStep[]; streaming: boolean
 }
 
 const TurnContent = memo(function TurnContent({ msg, streaming }: { msg: ChatMessage; streaming: boolean }) {
-  const sections = turnSections(resolveRenderParts(msg));
+  const [expanded, setExpanded] = useState(false);
+  const { process, reply, calls, failed } = presentTurn(msg, resolveRenderParts(msg), streaming);
+  const duration = msg.turnMs != null ? '已工作 ' + elapsed(msg.turnMs) : '执行过程';
+  const reasoningOnly = streaming && !process.length;
   return <div className="ai-chat-segments">
-    {sections.map((section, index) => section.type === 'tools'
-      ? <ToolGroup key={section.steps[0].id} steps={section.steps} streaming={streaming} />
-      : <div key={index} className={index === sections.length - 1 ? 'ai-reply' : 'ai-progress'}>
-          <MarkdownView content={section.text} />
-        </div>)}
+    {reply && <button type="button" className="ai-turn-toggle" aria-expanded={expanded}
+      onClick={() => setExpanded(value => !value)}>
+      {expanded ? <DownOutlined /> : <RightOutlined />}
+      {duration}{calls > 0 && ` · ${calls} 次工具调用`}
+      {failed > 0 && <Typography.Text type="danger"> · {failed} 次失败</Typography.Text>}
+    </button>}
+    {(!reply || expanded) && <>
+      {msg.reasoning && <ReasoningBlock text={msg.reasoning} streaming={reasoningOnly} duration={msg.reasoningMs} />}
+      {process.map((section, index) => section.type === 'tools'
+        ? <ToolGroup key={section.steps[0].id} steps={section.steps} streaming={streaming} />
+        : <div key={index} className="ai-reply"><MarkdownView content={section.text} /></div>)}
+    </>}
+    {reply && <div className="ai-reply"><MarkdownView content={reply} /></div>}
   </div>;
 });
 
@@ -2175,6 +2156,7 @@ export default function AIAssistModal({
               parts: nextParts,
               reasoning: res.reasoning || m.reasoning,
               model: res.model,
+              turnMs: res.turnMs ?? Math.max(0, Date.now() - m.createdAt),
               toolSteps: finalToolMap.size > 0 ? Array.from(finalToolMap.values()) : m.toolSteps,
               proposal,
               question: res.question ?? m.question,
@@ -2563,6 +2545,7 @@ export default function AIAssistModal({
             parts: nextParts,
             reasoning: res.reasoning || m.reasoning,
             model: res.model,
+            turnMs: res.turnMs ?? Math.max(0, Date.now() - m.createdAt),
             toolSteps: finalToolMap.size > 0 ? Array.from(finalToolMap.values()) : m.toolSteps,
             proposal,
             question: res.question ?? m.question,
@@ -3581,7 +3564,6 @@ export default function AIAssistModal({
               const isEditing = editingMsgId === msg.id;
               const hasFollowing = msgIdx < visible.length - 1;
               const hasParts = msg.role === 'assistant' && !!(msg.parts?.length || msg.content || msg.toolSteps?.length);
-              const isReasoningOnly = isStreaming && Boolean(msg.reasoning) && !hasParts;
               const menu: MenuProps = {
                 items: [
                   {key:'copy',label:'复制',icon:<CopyOutlined/>,onClick:()=>void handleCopyMessage(msg)},
@@ -3605,10 +3587,6 @@ export default function AIAssistModal({
                       msg.role === 'user' ? 'ai-chat-bubble-user' : 'ai-chat-bubble-assistant'
                     }${isEditing ? ' ai-chat-bubble-editing' : ''}`}
                   >
-                    {msg.role === 'assistant' && msg.reasoning && !isEditing && (
-                      <ReasoningBlock text={msg.reasoning} streaming={isReasoningOnly} duration={msg.reasoningMs} />
-                    )}
-
                     {isEditing ? (
                       <div className="ai-chat-inline-edit">
                         <Input.TextArea
@@ -3669,7 +3647,7 @@ export default function AIAssistModal({
                           </div>
                         )}
                       </div>
-                    ) : hasParts ? (
+                    ) : hasParts || msg.reasoning ? (
                       <TurnContent msg={msg} streaming={isStreaming} />
                     ) : isStreaming && !msg.reasoning && !streamingStage ? (
                       <Space size={8}>
