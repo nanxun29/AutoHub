@@ -1185,3 +1185,18 @@
 }
 
 
+
+.ai-plan-bar .ai-job-link {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  padding: 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.ai-job-link:hover { text-decoration: underline; }

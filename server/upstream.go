@@ -253,6 +253,16 @@ func (s *server) updateUpstream(c *gin.Context) {
 	}
 }
 func (s *server) runUpstream(ctx context.Context, id string, in upstreamRequest) (gin.H, error) {
+	commit, err := s.prepareUpstream(ctx, id, in)
+	if err != nil {
+		return nil, err
+	}
+	return commit(ctx)
+}
+
+// Resolve remote resources outside the transaction. The commit rechecks the
+// source, draft revision and preview token under the workflow row lock.
+func (s *server) prepareUpstream(ctx context.Context, id string, in upstreamRequest) (func(context.Context) (gin.H, error), error) {
 	db := s.db.WithContext(ctx)
 	st, err := readUpstream(db, id)
 	if err != nil {
@@ -280,8 +290,13 @@ func (s *server) runUpstream(ctx context.Context, id string, in upstreamRequest)
 			return nil, badRequest(e.Error())
 		}
 	}
+	return func(commitCtx context.Context) (gin.H, error) {
+		return s.commitUpstream(commitCtx, id, in, st, remote, incoming, latest)
+	}, nil
+}
+func (s *server) commitUpstream(commitCtx context.Context, id string, in upstreamRequest, st upstreamState, remote Workflow, incoming workflowAssets, latest string) (gin.H, error) {
 	result := gin.H{}
-	err = db.Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
 		d, e := lockWorkflow(tx, id, in.Revision)
 		if e != nil {
 			return e

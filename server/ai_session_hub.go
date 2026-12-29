@@ -65,6 +65,7 @@ type sessionAssistantMsg struct {
 }
 
 type activeSessionRun struct {
+	turn        *jobTurn
 	key         string
 	scopeID     string
 	sessionID   string
@@ -949,6 +950,8 @@ func (s *server) startAISessionRun(c *gin.Context) {
 		toolStarts: map[string]time.Time{},
 	}
 
+	ws.turn = newJobTurn(s, run.key)
+	run.turn = ws.turn
 	if !aiSessions.register(run) {
 		bgCancel()
 		fail(c, 409, "该会话正在生成中，请等待完成或先停止")
@@ -971,6 +974,7 @@ func (s *server) startAISessionRun(c *gin.Context) {
 
 	go func() {
 		defer bgCancel()
+		defer ws.turn.finish()
 		defer func() {
 			if rec := recover(); rec != nil {
 				run.finishError(fmt.Errorf("AI 执行发生内部异常：%v", rec))

@@ -349,7 +349,7 @@ func (s *server) ensureDeviceIdle(ctx context.Context, deviceID string) error {
 }
 
 func (s *server) captureWidgetSnapshotSync(ctx context.Context, deviceID string) (*widgetSnapshotData, error) {
-	if err := s.ensureDeviceIdle(ctx, deviceID); err != nil {
+	if err := s.ensureObservation(ctx, deviceID); err != nil {
 		return nil, err
 	}
 	store := &s.widgets
@@ -417,7 +417,7 @@ func (s *server) captureWidgetSnapshotSync(ctx context.Context, deviceID string)
 }
 
 func (s *server) captureOcrSnapshotSync(ctx context.Context, deviceID string) (*ocrSnapshotData, error) {
-	if err := s.ensureDeviceIdle(ctx, deviceID); err != nil {
+	if err := s.ensureObservation(ctx, deviceID); err != nil {
 		return nil, err
 	}
 	store := &s.ocr

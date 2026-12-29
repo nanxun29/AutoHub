@@ -29,6 +29,24 @@ func (e *agentExecutor) upstreamTool(ctx context.Context, c aiToolCall) aiToolOu
 	if in.Format == "" {
 		in.Format = "mfw"
 	}
+	if j := jobFrom(ctx); j != nil && c.Op == "apply" {
+		commit, err := w.srv.prepareUpstream(ctx, w.plugin, in)
+		if err != nil {
+			return toolAnswer("", err)
+		}
+		base := fingerprint(encoded(e.graph))
+		j.prepared = func(ctx context.Context, live *agentExecutor) aiToolOutput {
+			current := live.cb.Workspace
+			if !current.allowUpstreamWrite || live.readOnlyMode || live.mutated || current.revision != in.Revision || base != fingerprint(encoded(live.graph)) {
+				return toolAnswer("", badRequest("同步期间画布或权限已变更，请重新检查"))
+			}
+			if _, err := commit(ctx); err != nil {
+				return toolAnswer("", err)
+			}
+			return live.reloadUpstream(ctx)
+		}
+		return toolAnswer("下载完成，等待校验草稿", nil)
+	}
 	var result gin.H
 	var err error
 	switch c.Op {
@@ -59,8 +77,13 @@ func (e *agentExecutor) upstreamTool(ctx context.Context, c aiToolCall) aiToolOu
 	if c.Op != "apply" && c.Op != "rollback" {
 		return toolAnswer("上游配置已更新", nil)
 	}
+	return e.reloadUpstream(ctx)
+}
+func (e *agentExecutor) reloadUpstream(ctx context.Context) aiToolOutput {
+	w := e.cb.Workspace
+	db := w.db.WithContext(ctx)
 	var d WorkflowDraft
-	if err = db.First(&d, "plugin_id=? AND revision=?", w.plugin, w.revision+1).Error; err != nil {
+	if err := db.First(&d, "plugin_id=? AND revision=?", w.plugin, w.revision+1).Error; err != nil {
 		return toolAnswer("", badRequest("操作已提交，草稿已变动，请刷新"))
 	}
 	view, err := viewWorkflow(db, d)

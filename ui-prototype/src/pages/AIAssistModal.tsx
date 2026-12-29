@@ -1,3 +1,5 @@
+import { jobLabel, useAgentJobs } from './AgentJobs';
+import { HistoryOutlined } from '@ant-design/icons';
 import {
   BlockOutlined,
   BorderLeftOutlined,
@@ -1049,25 +1051,30 @@ export default function AIAssistModal({
     setSnapshot(undefined);
   };
   const generating = loading || busyTask;
-  const canAppend = generating && saved && (busyTask || revision > 0) &&
+  const [streamingId, setStreamingId] = useState<string | null>(null);
+  const sessionBase = serverScopeId && activeSessionId ? `/plugins/${encodeURIComponent(serverScopeId)}/ai-sessions/${encodeURIComponent(activeSessionId)}` : '';
+  const jobs = useAgentJobs(sessionBase, open);
+  const sessionInput = !!sessionBase && !!streamingId;
+  const canAppend = generating && (sessionInput || saved && busyTask) &&
     !['pausing','canceling'].includes(snapshot?.Status ?? '');
   const controlTask = async (op: 'input' | 'pause') => {
     const id = activeTask.current;
     const text = input.trim();
-    if (!id || (op === 'input' && (!text || appending))) return;
+    if ((!sessionInput && !id) || (op === 'input' && (!text || appending))) return;
     if (op === 'input' && text.length > 4000) return message.warning('追加指令最多 4000 字');
     if (op === 'input') setAppending(true);
     try {
-      await api(taskURL + encodeURIComponent(id) + '/' + op, json('POST', { text: op === 'input' ? text : '' }));
+      if (sessionInput) await api(sessionBase + '/input', json('POST', { text, assistantId: streamingId }));
+      else await api(taskURL + encodeURIComponent(id) + '/' + op, json('POST', { text: op === 'input' ? text : '' }));
       if (op === 'input') {
         setInput(prev => prev === input ? '' : prev);
         inputHistory.current = null;
-        message.success('指令已排队，将在下一步处理');
+        if (!sessionInput) message.success('指令已排队，将在下一步处理');
       } else message.info('正在暂停，等待当前操作结束');
     } catch (err) { message.error((err as Error).message); }
     finally { if (op === 'input') setAppending(false); }
   };
-  const [streamingId, setStreamingId] = useState<string | null>(null);
+
   const [streamingStage, setStreamingStage] = useState('');
   const [error, setError] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -1240,13 +1247,13 @@ export default function AIAssistModal({
     return match ? match[1].toLowerCase() : null;
   }, [input]);
 
-  const [queueExpanded, setQueueExpanded] = useState(false);
+  const [queueExpanded, setQueueExpanded] = useState(true);
   const slashMenuOpen = open && commandsOpen;
   const commandList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setCommandsOpen(false);
     setMentionOpen(false);
-    setQueueExpanded(false);
+    setQueueExpanded(true);
   }, [open, pluginId, activeSessionId]);
 
   const allGraphNodes = useMemo(() => {
@@ -2027,6 +2034,11 @@ export default function AIAssistModal({
         return;
       }
       if (eventName !== 'delta') flushText();
+      if (eventName === 'jobs') { if (isActive()) jobs.refresh(); return; }
+      if (eventName === 'steer') {
+        updateStreamMessages(prev => prev.some(m => m.id === parsed.id) ? prev : prev.flatMap(m => m.id === assistantId ? [parsed, m] : [m]));
+        return;
+      }
       if (eventName === 'sync') {
         if (parsed?.running === false) needReloadOnSync = true;
         return;
@@ -3310,7 +3322,7 @@ export default function AIAssistModal({
 
   // The plan supplies one-based completed indices, but no active index.
   const currentIndex = tasks.findIndex((_, i) => !completed.includes(i + 1));
-  const showQueue = generating && tasks.length > 0;
+  const showQueue = jobs.active.length > 0 || generating && tasks.length > 0;
 
   const displayModeMenu: MenuProps = {
     selectedKeys: [effectiveMode],
@@ -3324,6 +3336,7 @@ export default function AIAssistModal({
   const panelExtra = (
     <Space size={4}>
       <Space size={2}>
+        {<Popover trigger="click" open={jobs.historyOpen} onOpenChange={jobs.setHistoryOpen} content={jobs.history}><Button size="small" type="text" icon={<HistoryOutlined />} aria-label="后台任务" title="后台任务" /></Popover>}
         <Tooltip title="新建对话">
           <Button
             size="small"
@@ -3521,6 +3534,7 @@ export default function AIAssistModal({
 
   const panelBody = (
       <div className="ai-chat-container" style={themeVars}>
+        {jobs.panel}
         <div className="ai-task-strip" style={{ maxHeight: '28vh', overflow: 'auto', flexShrink: 0 }}>
           {contextFocus !== undefined && open && <AgentContext plugin={memoryPlugin} configId={configId} rows={messages}
             usage={progress} nextModel={nextModel?.name} nextWindow={nextWindow} retries={retries} busy={!!busyTask||loading} compact={compact} update={setCompact} close={()=>setContextFocus(undefined)} focus={contextFocus} initialTab={contextTab} />}
@@ -3766,7 +3780,12 @@ export default function AIAssistModal({
             >
               {queueExpanded ? (
                 <ol>
-                  {(() => {
+                  {jobs.active.map(j => <li key={j.id} aria-current="step">
+                    {j.paused ? <ClockCircleOutlined /> : <LoadingOutlined style={{color:token.colorPrimary}} />}
+                    <button className="ai-job-link" title={jobLabel(j)} onKeyDown={e => e.stopPropagation()}
+                      onClick={e => { e.stopPropagation(); jobs.select(j.id); }}>{jobLabel(j)}</button>
+                  </li>)}
+                  {generating && (() => {
                     const doneCount = tasks.filter((_, i) => completed.includes(i + 1)).length;
                     const fold = tasks.length > 4 && doneCount > 1;
                     let skipped = 0;
@@ -3786,17 +3805,17 @@ export default function AIAssistModal({
                 </ol>
               ) : (
                 <div className="ai-plan-summary">
-                  {currentIndex === -1 ? (
+                  {!jobs.active.length && currentIndex === -1 ? (
                     <CheckCircleFilled style={{color:token.colorSuccess}} />
-                  ) : generating ? (
+                  ) : generating || jobs.active.length > 0 ? (
                     <LoadingOutlined style={{color:token.colorPrimary}} />
                   ) : (
                     <ClockCircleOutlined style={{color:token.colorTextQuaternary}} />
                   )}
                   <span className="ai-plan-summary-text">
-                    {tasks[currentIndex] ?? tasks[tasks.length - 1]}
+                    {jobs.active.length ? jobLabel(jobs.active[0]) : tasks[currentIndex] ?? tasks[tasks.length - 1]}
                   </span>
-                  <span className="ai-plan-count">{completed.length}/{tasks.length}</span>
+                  {!jobs.active.length && tasks.length > 0 && <span className="ai-plan-count">{completed.length}/{tasks.length}</span>}
                 </div>
               )}
             </div>}
@@ -4033,7 +4052,7 @@ export default function AIAssistModal({
               </Tooltip>
             {generating ? (
               <Dropdown trigger={canAppend ? ['contextMenu'] : []}
-                menu={{items:[{key:'pause',label:'暂停任务'},{key:'stop',label:'停止生成',danger:true}],
+                menu={{items:[...(sessionInput ? [] : [{key:'pause',label:'暂停任务'}]),{key:'stop',label:'停止生成',danger:true}],
                   onClick:({key})=>void (key==='pause'?controlTask('pause'):handleStop())}}>
                 {canAppend && input.trim() ? (
                   <Button type="primary" shape="circle" aria-label="追加指令" title="追加指令"

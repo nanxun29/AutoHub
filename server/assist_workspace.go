@@ -15,6 +15,7 @@ import (
 )
 
 type assistWorkspace struct {
+	turn                                        *jobTurn
 	allowUpstreamWrite                          bool
 	srv                                         *server
 	editTargets                                 []editTarget
@@ -45,6 +46,7 @@ type assistWorkspace struct {
 }
 
 var workspaceDescriptions = map[string]string{
+	"spawn_agent":            "后台启动独立只读子助手进行多轮调查。question 描述具体目标和范围。它可搜索草稿、执行日志、模板和文档，不能操作设备或改动草稿。",
 	"parallel_review":        "复杂问题可交给只读子助手并行分析当前插件。tasks 为 1 至 4 个独立问题，source 选 graph 流程、logs 日志或 templates 模板，query 可筛选日志与模板。结果须由主助手核实。",
 	"search_project":         "检索流程、节点和脚本。当前草稿优先。query 为关键词",
 	"search_templates":       "按名称搜索 PNG 模板，query 为空列出模板。跨插件使用前先 copy_template",
@@ -75,7 +77,7 @@ func (w *assistWorkspace) sandboxReady(ro bool) bool {
 }
 func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 	var out []aiToolDefinition
-	for _, name := range []string{"parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template", "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "plugin_upstream", "inspect_mfw_project", "import_mfw_to_draft", "convert_mfw_project", "list_orchestrations", "save_orchestration", "run_orchestration", "stop_orchestration_run", "shared_var"} {
+	for _, name := range []string{"spawn_agent", "parallel_review", "search_project", "search_templates", "search_docs", "search_runs", "web_search", "todo_write", "todo_read", "save_template_image", "copy_template", "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "plugin_upstream", "inspect_mfw_project", "import_mfw_to_draft", "convert_mfw_project", "list_orchestrations", "save_orchestration", "run_orchestration", "stop_orchestration_run", "shared_var"} {
 		if name == "save_template_image" && (ro || len(w.png) == 0 || w.revision <= 0) || name == "copy_template" && (ro || !w.global || w.revision <= 0) {
 			continue
 		}
@@ -91,6 +93,11 @@ func (w *assistWorkspace) tools(ro bool) []aiToolDefinition {
 		props := gin.H{}
 		required := []string{}
 		switch name {
+		case "spawn_agent":
+			if w.turn == nil {
+				continue
+			}
+			required = []string{"question"}
 		case "parallel_review":
 			props["tasks"] = gin.H{"type": "array", "items": gin.H{"type": "string"}, "minItems": 1, "maxItems": 4}
 			props["source"] = gin.H{"type": "string", "enum": []string{"graph", "logs", "templates"}}
@@ -454,6 +461,9 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 		if err != nil {
 			return none, toolAnswer("", err)
 		}
+		if j := jobFrom(ctx); j != nil {
+			return none, j.follow(ctx, runRec)
+		}
 		wait := true
 		if c.Wait != nil {
 			wait = *c.Wait
@@ -541,6 +551,8 @@ func (w *assistWorkspace) execute(ctx context.Context, c aiToolCall, graph Workf
 		default:
 			return none, toolAnswer("", errors.New("不支持的 shared_var 操作，仅支持 list/get/set/delete"))
 		}
+	case "spawn_agent":
+		return none, w.child(ctx, c.Question, graph)
 	case "parallel_review":
 		return none, w.review(ctx, c, graph)
 	case "todo_write", "todo_read":

@@ -380,7 +380,14 @@ func (s *server) startOrchestrationRun(ctx context.Context, orchID, source strin
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := s.db.WithContext(ctx).Create(&runRec).Error; err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if j := jobFrom(ctx); j != nil {
+			if err := j.link(tx, runRec.ID); err != nil {
+				return err
+			}
+		}
+		return tx.Create(&runRec).Error
+	}); err != nil {
 		return OrchestrationRun{}, err
 	}
 	execCtx, cancel := context.WithCancel(context.Background())

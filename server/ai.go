@@ -1177,6 +1177,10 @@ func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) 
 }
 
 type aiToolCall struct {
+	Execution          string                 `json:"execution,omitempty"`
+	JobID              string                 `json:"jobId,omitempty"`
+	VerifyText         string                 `json:"verifyText,omitempty"`
+	StallSec           int                    `json:"stallSec,omitempty"`
 	PreviewToken       string                 `json:"previewToken,omitempty"`
 	SourceChoices      map[string]string      `json:"choices,omitempty"`
 	SourceFormat       string                 `json:"format,omitempty"`
@@ -1799,6 +1803,8 @@ func describeToolCall(call aiToolCall) string {
 		return "搜索历史记录"
 	case "web_search":
 		return "联网搜索"
+	case "spawn_agent":
+		return "子助手 · " + shortText(cleanNote(call.Question), 48)
 	case "parallel_review":
 		return fmt.Sprintf("并行分析 %d 个问题", len(call.Tasks))
 	case "todo_write":
@@ -3049,12 +3055,21 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			"id":    run.ID,
 			"items": items,
 		}
+		job := jobFrom(ctx)
+		if job != nil {
+			payload["observe"] = true
+		}
 		if debugNode != "" {
 			payload["node"] = debugNode
 		}
 		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := reserveRun(tx, &run); err != nil {
 				return workflowConflict("设备已有运行中的任务批次")
+			}
+			if job != nil {
+				if err := job.link(tx, run.ID); err != nil {
+					return err
+				}
 			}
 			payload["items"] = injectSecretsIntoRawItems(tx, items)
 			return tx.Create(&Command{
@@ -3068,6 +3083,13 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			return aiToolOutput{OK: false, Summary: "下发试跑失败", TextForLLM: "无法启动草稿试跑：" + err.Error()}
 		}
 
+		if job != nil {
+			job.mu.Lock()
+			job.view.RunID = run.ID
+			job.view.Device = deviceID
+			job.mu.Unlock()
+			defer job.releasePreview(deviceID)
+		}
 		if timeoutSec <= 0 {
 			timeoutSec = 120
 		}
@@ -3080,6 +3102,9 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		var latest Run
 		for {
 			if err := s.db.WithContext(ctx).First(&latest, "id = ?", run.ID).Error; err == nil {
+				if job != nil {
+					job.sample(ctx, latest)
+				}
 				if terminal(latest.Status) || latest.Status == "unconfirmed" {
 					break
 				}
@@ -3102,14 +3127,35 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			stopErr := s.requestStop(stopCtx, run.ID, false)
+			if job != nil {
+				job.outcome = "unconfirmed"
+				if stopErr == nil {
+					for i := 0; i < 12 && stopCtx.Err() == nil; i++ {
+						var state Run
+						if s.db.WithContext(stopCtx).First(&state, "id = ?", run.ID).Error != nil || state.Status != "stopping" {
+							break
+						}
+						time.Sleep(250 * time.Millisecond)
+					}
+				}
+			}
 			if err := s.db.WithContext(stopCtx).First(&latest, "id = ?", run.ID).Error; err != nil || (stopErr != nil && !terminal(latest.Status) && latest.Status != "unconfirmed") {
 				return aiToolOutput{Summary: "试跑状态待核实", TextForLLM: "无法确认停止请求或设备状态，请在执行记录核实任务 " + run.ID + "，暂停重试与设备操作。"}
 			}
 			if terminal(latest.Status) {
+				if job != nil {
+					job.outcome = ""
+					if timedOut {
+						job.outcome = "timeout"
+					}
+				}
 				timedOut = false
 			}
 		}
 
+		if job != nil && latest.Status == "unconfirmed" {
+			job.outcome = "unconfirmed"
+		}
 		var events []RunEvent
 		readCtx := ctx
 		if canceled {
@@ -3159,6 +3205,14 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 			summary = "设备状态待核实，暂停试跑"
 		} else if failureImgB64 != "" {
 			summary = fmt.Sprintf("试跑失败（含失败截图，%d 条日志）", len(events))
+		}
+		if job != nil && job.outcome == "unconfirmed" {
+			summary = "设备状态待核实，请勿重复运行"
+			buf.WriteString(summary)
+		}
+		if ok && job != nil {
+			ok, summary = job.verify(ctx, deviceID)
+			buf.WriteString(summary)
 		}
 		return aiToolOutput{
 			OK:          ok,

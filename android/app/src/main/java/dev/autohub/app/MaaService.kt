@@ -15,6 +15,8 @@ import java.util.zip.ZipInputStream
 /** Shared by the Shizuku and Root execution services. */
 class MaaService : IMaaService.Stub() {
     private val running = AtomicBoolean(false)
+    // Snapshot readers own independent capture resources and never release the automation lock.
+    private val snapshotting = AtomicBoolean(false)
     private val handles = Any()
     private var active: Pair<Maa, Pointer>? = null
     private var stopped = false
@@ -77,22 +79,22 @@ class MaaService : IMaaService.Stub() {
 
     override fun widgetSnapshot(output: ParcelFileDescriptor): String =
         ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
-            if (!running.compareAndSet(false, true)) return@use "请在设备空闲时取件"
+            if (!snapshotting.compareAndSet(false, true)) return@use "正在采集快照"
             try {
                 captureWidgetSnapshot(stream)
                 ""
             } catch (error: Exception) {
                 error.message ?: "控件取件失败"
             } finally {
-                running.set(false)
+                snapshotting.set(false)
             }
         }
 
     override fun ocrSnapshot(output: ParcelFileDescriptor, ocr: AssetFileDescriptor, libraryDirectory: String): String =
         ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
-            if (!running.compareAndSet(false, true)) {
+            if (!snapshotting.compareAndSet(false, true)) {
                 runCatching { ocr.close() }
-                return@use "请在设备空闲时测试文字识别"
+                return@use "正在采集快照"
             }
             var work: File? = null
             try {
@@ -106,7 +108,7 @@ class MaaService : IMaaService.Stub() {
             } finally {
                 runCatching { ocr.close() }
                 work?.deleteRecursively()
-                running.set(false)
+                snapshotting.set(false)
             }
         }
 

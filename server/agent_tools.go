@@ -22,7 +22,7 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 	for _, d := range defs {
 		p := toolPolicy{schema: d, timeout: 15 * time.Second}
 		switch d.Function.Name {
-		case "parallel_review":
+		case "spawn_agent", "parallel_review":
 			p.timeout = 120 * time.Second
 		case "search_docs", "search_runs", "search_project", "search_templates", "get_recent_runs":
 			p.parallel = true
@@ -80,6 +80,11 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 	return reg
 }
 func (p toolPolicy) budget(call aiToolCall) time.Duration {
+	if call.Tool == "run_draft_debug" && strings.TrimSpace(call.VerifyText) != "" {
+		// Allow final OCR (25s) after the device has finished its own run budget.
+		call.VerifyText = ""
+		return p.budget(call) + 30*time.Second
+	}
 	if call.TimeoutSec > 0 {
 		return time.Duration(call.TimeoutSec+15) * time.Second
 	}
@@ -142,6 +147,28 @@ func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutp
 	if !ok {
 		return toolAnswer("", fmt.Errorf("未授权或不可用的工具 %s", call.Tool))
 	}
+	if w := e.cb.Workspace; w != nil && w.turn != nil {
+		switch call.Tool {
+		case "list_jobs", "get_job", "control_job", "read_job_output", "wait_jobs", "monitor":
+			if call.Tool == "control_job" {
+				if j := w.turn.srv.jobs.find(w.turn.key, call.JobID); j != nil {
+					j.mu.Lock()
+					dev := j.view.Device
+					j.mu.Unlock()
+					if dev != "" && (e.deviceCtx == nil || !e.deviceCtx.AllowControl || e.targetID(aiToolCall{DeviceID: dev}) != dev) {
+						return toolAnswer("", badRequest("未授权控制该设备"))
+					}
+				}
+			}
+			return w.turn.tool(ctx, call, e.readOnlyMode)
+		}
+		if mode := jobMode(call.Tool); mode != "" && (call.Tool != "plugin_upstream" || call.Op == "check" || call.Op == "apply") {
+			return e.schedule(ctx, call, p, mode)
+		}
+	}
+	return e.executeNow(ctx, call, p)
+}
+func (e *agentExecutor) executeNow(ctx context.Context, call aiToolCall, p toolPolicy) aiToolOutput {
 	toolCtx := ctx
 	var cancel context.CancelFunc = func() {}
 	limit := p.budget(call)
@@ -149,7 +176,30 @@ func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutp
 		toolCtx, cancel = context.WithTimeout(ctx, limit)
 	}
 	defer cancel()
-	release, err := acquireResources(toolCtx, p.resources)
+	keys := append([]string(nil), p.resources...)
+	dev := e.targetID(call)
+	if dev != "" {
+		for i, k := range keys {
+			if strings.HasPrefix(k, "device/") {
+				keys[i] = "device/" + dev
+			}
+		}
+		switch call.Tool {
+		case "run_draft_debug":
+			keys = []string{"device/" + dev}
+		case "capture_widgets", "capture_ocr", "test_recognition", "get_execution_state", "get_runtime_environment", "get_foreground_app", "diagnose_run", "get_display_state", "inspect_coordinates":
+			keys = []string{"observe/" + dev}
+			if w := e.cb.Workspace; w != nil && w.turn != nil {
+				toolCtx = context.WithValue(toolCtx, observeKey{}, w.turn)
+			}
+		case "device_shell", "device_action", "webview_action", "device_display", "recover_device":
+			if w := e.cb.Workspace; w != nil && w.turn != nil && w.turn.srv.jobs.runningDevice(dev) {
+				return toolAnswer("", badRequest("试跑占用设备，请先停止并等待确认"))
+			}
+			keys = []string{"device/" + dev}
+		}
+	}
+	release, err := acquireResources(toolCtx, keys)
 	if err != nil {
 		return toolAnswer("", err)
 	}
@@ -161,7 +211,7 @@ func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutp
 		return toolAnswer("", toolCtx.Err())
 	}
 	out := e.dispatch(toolCtx, call)
-	if toolCtx.Err() == context.DeadlineExceeded {
+	if toolCtx.Err() == context.DeadlineExceeded && call.Tool != "run_draft_debug" {
 		effectiveSec := call.TimeoutSec
 		if effectiveSec <= 0 {
 			if p.timeout > 0 {
@@ -239,60 +289,12 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 						TextForLLM: fmt.Sprintf("未能导入任何任务（跳过：%s）。请检查 groups/tasks 名称或先调用 inspect_mfw_project 查看准确任务名。", strings.Join(res.SkippedTasks, "、")),
 					}
 				} else {
-					if cb.Workspace != nil && len(res.WorkflowImages) > 0 {
-						if saveErr := cb.Workspace.saveImagesBatch(toolCtx, res.WorkflowImages); saveErr != nil {
-							toolOut = toolAnswer("", fmt.Errorf("写入模板图片失败：%w", saveErr))
-							return toolOut
-						}
+					prepared := &preparedImport{candidate, res, cached, req, fingerprint(encoded(e.graph))}
+					if job := jobFrom(toolCtx); job != nil {
+						job.prepared = func(ctx context.Context, live *agentExecutor) aiToolOutput { return live.commitImport(ctx, prepared) }
+						return toolAnswer("转换完成，等待校验草稿", nil)
 					}
-					existingImg := make(map[string]bool, len(e.images))
-					for _, img := range e.images {
-						existingImg[strings.ToLower(img.Name)] = true
-					}
-					for _, img := range res.WorkflowImages {
-						key := strings.ToLower(img.Name)
-						if !existingImg[key] {
-							existingImg[key] = true
-							e.images = append(e.images, img)
-						}
-					}
-					e.graph = candidate
-					e.mutated = true
-					sum := fmt.Sprintf("导入 %d 个任务（%d 节点，%d 张模板图）", len(res.ImportedTasks), res.ImportedNodes, res.ImportedImages)
-					if err := cb.Workspace.trackImport(toolCtx, cached, req); err != nil {
-						sum += "；上游绑定失败：" + err.Error()
-					}
-					e.summary = sum
-					valid := true
-					valErr := ""
-					if _, cerr := compileWorkflow(e.graph, e.images, e.models...); cerr != nil {
-						valid = false
-						valErr = cerr.Error()
-						e.hadIssue = true
-					} else if e.hadIssue {
-						e.repaired = true
-					}
-					if cb.OnWorkflowUpdate != nil {
-						cb.OnWorkflowUpdate(cloneWorkflow(e.graph), sum, valid, valErr)
-					}
-					reportPayload := map[string]any{
-						"importToken":    cached.Token,
-						"importedTasks":  res.ImportedTasks,
-						"importedNodes":  res.ImportedNodes,
-						"importedImages": res.ImportedImages,
-						"agentFileCount": res.AgentFileCount,
-						"displayMode":    res.DisplayMode,
-						"skippedTasks":   res.SkippedTasks,
-						"totalSubflows":  len(e.graph.Subflows),
-						"totalMainNodes": len(e.graph.Nodes),
-						"valid":          valid,
-						"validationErr":  valErr,
-					}
-					toolOut = aiToolOutput{
-						OK:         true,
-						Summary:    sum,
-						TextForLLM: "已实时写入当前画布草稿：\n" + string(encoded(reportPayload)),
-					}
+					return e.commitImport(toolCtx, prepared)
 				}
 			}
 		}
@@ -435,5 +437,83 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 		toolOut = aiToolOutput{OK: false, Summary: "未关联真机", TextForLLM: msg}
 	}
 
+	return toolOut
+}
+
+type preparedImport struct {
+	graph  Workflow
+	result mfwImportDraftResult
+	source *mfwCachedSource
+	req    mfwImportDraftRequest
+	base   string
+}
+
+func (e *agentExecutor) commitImport(toolCtx context.Context, p *preparedImport) aiToolOutput {
+	cb := e.cb
+	if p.base != fingerprint(encoded(e.graph)) {
+		return toolAnswer("", badRequest("转换期间画布已变化，未覆盖，请按最新草稿重新导入"))
+	}
+	if cb.Workspace != nil && cb.Workspace.db != nil && cb.Workspace.revision > 0 {
+		var revision int64
+		if err := cb.Workspace.db.WithContext(toolCtx).Model(&WorkflowDraft{}).Where("plugin_id=?", cb.Workspace.plugin).Select("revision").Scan(&revision).Error; err != nil || revision != cb.Workspace.revision {
+			return toolAnswer("", badRequest("草稿修订号已改变，未导入"))
+		}
+	}
+	candidate, res, cached, req := p.graph, p.result, p.source, p.req
+	var toolOut aiToolOutput
+	if cb.Workspace != nil && len(res.WorkflowImages) > 0 {
+		if saveErr := cb.Workspace.saveImagesBatch(toolCtx, res.WorkflowImages); saveErr != nil {
+			toolOut = toolAnswer("", fmt.Errorf("写入模板图片失败：%w", saveErr))
+			return toolOut
+		}
+	}
+	existingImg := make(map[string]bool, len(e.images))
+	for _, img := range e.images {
+		existingImg[strings.ToLower(img.Name)] = true
+	}
+	for _, img := range res.WorkflowImages {
+		key := strings.ToLower(img.Name)
+		if !existingImg[key] {
+			existingImg[key] = true
+			e.images = append(e.images, img)
+		}
+	}
+	e.graph = candidate
+	e.mutated = true
+	sum := fmt.Sprintf("导入 %d 个任务（%d 节点，%d 张模板图）", len(res.ImportedTasks), res.ImportedNodes, res.ImportedImages)
+	if err := cb.Workspace.trackImport(toolCtx, cached, req); err != nil {
+		sum += "；上游绑定失败：" + err.Error()
+	}
+	e.summary = sum
+	valid := true
+	valErr := ""
+	if _, cerr := compileWorkflow(e.graph, e.images, e.models...); cerr != nil {
+		valid = false
+		valErr = cerr.Error()
+		e.hadIssue = true
+	} else if e.hadIssue {
+		e.repaired = true
+	}
+	if cb.OnWorkflowUpdate != nil {
+		cb.OnWorkflowUpdate(cloneWorkflow(e.graph), sum, valid, valErr)
+	}
+	reportPayload := map[string]any{
+		"importToken":    cached.Token,
+		"importedTasks":  res.ImportedTasks,
+		"importedNodes":  res.ImportedNodes,
+		"importedImages": res.ImportedImages,
+		"agentFileCount": res.AgentFileCount,
+		"displayMode":    res.DisplayMode,
+		"skippedTasks":   res.SkippedTasks,
+		"totalSubflows":  len(e.graph.Subflows),
+		"totalMainNodes": len(e.graph.Nodes),
+		"valid":          valid,
+		"validationErr":  valErr,
+	}
+	toolOut = aiToolOutput{
+		OK:         true,
+		Summary:    sum,
+		TextForLLM: "已实时写入当前画布草稿：\n" + string(encoded(reportPayload)),
+	}
 	return toolOut
 }

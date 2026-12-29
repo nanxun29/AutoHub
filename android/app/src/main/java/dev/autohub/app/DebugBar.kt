@@ -48,6 +48,7 @@ class DebugBar(private val context: Context, private val send: (JSONObject) -> U
     private var target = ""
     private var current = ""
     private var breaks = emptySet<String>()
+    private var observing = false
     private var polling = false
     private var skipBatch = false
 
@@ -79,9 +80,10 @@ class DebugBar(private val context: Context, private val send: (JSONObject) -> U
         last = ""
     }
 
-    @Synchronized fun start(id: String, debug: Boolean, breakpoints: JSONObject?) {
+    @Synchronized fun start(id: String, debug: Boolean, breakpoints: JSONObject?, observe: Boolean = false) {
         val overlay = enabled.value && Settings.canDrawOverlays(context)
-        if (!debug && !overlay) return
+        if (!debug && !overlay && !observe) return
+        observing = observe
         run = id
         breaks = buildSet {
             breakpoints?.keys()?.forEach { key ->
@@ -169,7 +171,7 @@ class DebugBar(private val context: Context, private val send: (JSONObject) -> U
             return false
         }
         if (skipBatch && stage.contains(" · 批量 ")) return false
-        if (!polling && (stage.startsWith("重试识别 · ") || stage.substringBeforeLast(" · 批量 ") in breaks || (target.isNotEmpty() && stage.substringAfter(" · ") == target))) {
+        if (!polling && ((!observing && stage.startsWith("重试识别 · ")) || stage.substringBeforeLast(" · 批量 ") in breaks || (target.isNotEmpty() && stage.substringAfter(" · ") == target))) {
             gate.pause()
             target = ""
         }

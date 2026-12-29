@@ -400,19 +400,36 @@ func (s *server) deleteAIChatThread(c *gin.Context) {
 	noStore(c)
 	scopeID := strings.TrimSpace(c.Param("id"))
 	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	key := sessionRunKey(scopeID, sessionID)
+	for _, v := range s.jobs.list(key) {
+		if v.Ended == 0 {
+			fail(c, 409, "请先停止此会话的后台任务")
+			return
+		}
+	}
 	if run := aiSessions.get(scopeID, sessionID); run != nil {
 		run.markDeleted()
 		run.stop()
 		aiSessions.removeIfSame(run)
 	}
-	op := s.db.WithContext(c.Request.Context()).
-		Where("id = ? AND scope_id = ?", sessionID, scopeID).
-		Delete(&AIChatThread{})
-	if report(c, op.Error) {
+	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("id = ? AND scope_id = ?", sessionID, scopeID).Delete(&AIChatThread{}).Error; err != nil {
+			return err
+		}
+		if sessionID == "legacy-"+scopeID && scopeID != "" && scopeID != globalAIScopeID {
+			if err := tx.Where("plugin_id=?", scopeID).Delete(&AIChatSession{}).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Where("scope=? AND session=?", scopeID, sessionID).Delete(&storedJob{}).Error
+	})
+	if report(c, err) {
 		return
 	}
-	if sessionID == "legacy-"+scopeID && scopeID != "" && scopeID != globalAIScopeID {
-		_ = s.db.WithContext(c.Request.Context()).Where("plugin_id = ?", scopeID).Delete(&AIChatSession{}).Error
+	for _, v := range s.jobs.list(key) {
+		if v.Ended != 0 {
+			s.jobs.remove(v.ID)
+		}
 	}
 	c.Status(204)
 }

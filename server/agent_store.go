@@ -87,6 +87,7 @@ func taskStartup(ctx context.Context, db *gorm.DB) error {
 		defer t.Stop()
 		for {
 			_ = collectHistoryBlobs(db.WithContext(ctx))
+			db.WithContext(ctx).Where("ended > 0 AND ended < ?", time.Now().Add(-jobRetention).UnixMilli()).Delete(&storedJob{})
 			db.WithContext(ctx).Exec("DELETE FROM ai_assist_tasks WHERE updated_at < now()-interval '7 days' AND snapshot->>'Status' NOT IN ('running','queued','canceling','pausing','paused','waiting_user')")
 			select {
 			case <-ctx.Done():

@@ -47,6 +47,7 @@ class Repository(private val context: Context) {
     private var previewJob: Job? = null
     private val incoming = Channel<JSONObject>(64)
     private val runLock = Mutex()
+    @Volatile private var observedRun: String? = null
     private val syncLock = Mutex()
     // Durable source remains Room. Rebuild once on startup and drop only the
     // acknowledged sequence, never a newer event appended during an upload.
@@ -642,11 +643,15 @@ class Repository(private val context: Context) {
     private suspend fun reportWidgetSnapshot(source: WebSocket, id: String) {
         if (!id.matches(Regex("[0-9a-f]{32}")) || socket !== source) return
         val capture = runCatching {
-            check(runLock.tryLock()) { "设备正忙，请稍后取件" }
-            try {
-                check(activeRun == null) { "请在设备空闲时取件" }
+            if (observedRun != null && observedRun == activeRun) {
                 maa.widgetSnapshot()
-            } finally { runLock.unlock() }
+            } else {
+                check(runLock.tryLock()) { "设备正忙，请稍后取件" }
+                try {
+                    check(activeRun == null) { "请在设备空闲时取件" }
+                    maa.widgetSnapshot()
+                } finally { runLock.unlock() }
+            }
         }
         if (socket !== source) return
         val payload = capture.fold(
@@ -659,11 +664,15 @@ class Repository(private val context: Context) {
     private suspend fun reportOcrSnapshot(source: WebSocket, id: String) {
         if (!id.matches(Regex("[0-9a-f]{32}")) || socket !== source) return
         val capture = runCatching {
-            check(runLock.tryLock()) { "设备正忙，请稍后测试" }
-            try {
-                check(activeRun == null) { "请在设备空闲时测试文字识别" }
+            if (observedRun != null && observedRun == activeRun) {
                 maa.ocrSnapshot()
-            } finally { runLock.unlock() }
+            } else {
+                check(runLock.tryLock()) { "设备正忙，请稍后测试" }
+                try {
+                    check(activeRun == null) { "请在设备空闲时测试文字识别" }
+                    maa.ocrSnapshot()
+                } finally { runLock.unlock() }
+            }
         }
         if (socket !== source) return
         val payload = capture.fold(
@@ -760,7 +769,7 @@ class Repository(private val context: Context) {
         lastNode = ""
         activeRun = id
         record(id, "running", 0, 0, "设备已开始执行任务批次")
-        scope.launch { execute(id, run.items().objects(), run.optBoolean("debug"), run.optString("node"), run.optJSONObject("breakpoints"), run.optJSONObject("preHook"), run.optJSONObject("postHook")) }
+        scope.launch { execute(id, run.items().objects(), run.optBoolean("debug"), run.optString("node"), run.optJSONObject("breakpoints"), run.optJSONObject("preHook"), run.optJSONObject("postHook"), run.optBoolean("observe")) }
         true
     }
 
@@ -844,7 +853,7 @@ class Repository(private val context: Context) {
         return null
     }
 
-    private suspend fun execute(id: String, items: List<JSONObject>, debug: Boolean, node: String, breakpoints: JSONObject?, preHook: JSONObject? = null, postHook: JSONObject? = null) {
+    private suspend fun execute(id: String, items: List<JSONObject>, debug: Boolean, node: String, breakpoints: JSONObject?, preHook: JSONObject? = null, postHook: JSONObject? = null, observe: Boolean = false) {
         var current = 0
         var progress = 0
         val totalReps = items.sumOf {
@@ -924,10 +933,12 @@ class Repository(private val context: Context) {
                                 }
                             }
                             try {
-                                debugBar.start(id, debug, breakpoints)
+                                debugBar.start(id, debug, breakpoints, observe)
+                                if (observe) observedRun = id
                                 val initialVars = item.optJSONObject("configuration")?.optJSONObject("vars")?.toString().orEmpty()
                                 maa.run(archive, item.getString("entry"), stopRequested::get, interventionBridge(id, node, initialVars)) { reports.trySend(it) }
                             } finally {
+                                observedRun = null
                                 debugBar.finish()
                                 reports.close()
                                 persist.join()
