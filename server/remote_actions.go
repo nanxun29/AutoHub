@@ -19,21 +19,21 @@ const (
 )
 
 type remoteActionPayload struct {
-	Action     string     `json:"action"`
-	Frame      *frameInfo `json:"frame,omitempty"`
-	X          int        `json:"x"`
-	Y          int        `json:"y"`
-	EndX       int        `json:"endX"`
-	EndY       int        `json:"endY"`
-	Text       string     `json:"text,omitempty"`
-	KeyCode    int        `json:"keyCode,omitempty"`
-	Package    string     `json:"package,omitempty"`
-	DurationMs int        `json:"durationMs,omitempty"`
-	Op         string     `json:"op,omitempty"`
-	Selector   string     `json:"selector,omitempty"`
-	JS         string     `json:"js,omitempty"`
-	Keyword    string     `json:"keyword,omitempty"`
-	Index      int        `json:"index,omitempty"`
+	Action      string     `json:"action"`
+	Frame       *frameInfo `json:"frame,omitempty"`
+	X           int        `json:"x"`
+	Y           int        `json:"y"`
+	EndX        int        `json:"endX"`
+	EndY        int        `json:"endY"`
+	Text        string     `json:"text,omitempty"`
+	KeyCode     int        `json:"keyCode,omitempty"`
+	Package     string     `json:"package,omitempty"`
+	DurationMs  int        `json:"durationMs,omitempty"`
+	Op          string     `json:"op,omitempty"`
+	Selector    string     `json:"selector,omitempty"`
+	JS          string     `json:"js,omitempty"`
+	Keyword     string     `json:"keyword,omitempty"`
+	Index       int        `json:"index,omitempty"`
 	Command     string     `json:"command,omitempty"`
 	TimeoutSec  int        `json:"timeoutSec,omitempty"`
 	Width       int        `json:"width,omitempty"`
@@ -196,7 +196,7 @@ func validateRemoteAction(a *remoteActionPayload) error {
 		if a.Orientation == "" {
 			a.Orientation = "landscape"
 		}
-	case "reset_display":
+	case "reset_display", "display_state":
 	default:
 		return badRequest(fmt.Sprintf("不支持的远程操作类型：%s", a.Action))
 	}
@@ -520,7 +520,7 @@ func (s *server) listLauncherAppsSync(ctx context.Context, deviceID string) (lau
 
 func (s *server) executeRemoteActionWithData(ctx context.Context, deviceID string, action remoteActionPayload) (string, error) {
 	act := strings.ToLower(strings.TrimSpace(action.Action))
-	if act == "shell" || act == "set_display" || act == "reset_display" {
+	if act == "shell" {
 		if err := s.ensureDeviceOnline(ctx, deviceID); err != nil {
 			return "", err
 		}

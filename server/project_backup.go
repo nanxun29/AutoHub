@@ -38,7 +38,7 @@ var projectParts = []archivePart{
 	{"memory", "project_memories", "id,plugin_id,content,source,revision,updated_at,expires_at", ""},
 	{"config", "ai_providers", "id,name,base_url,api_key,updated_at", ""},
 	{"config", "ai_configs", "id,provider_id,name,base_url,api_key,model,vision,is_default,updated_at,max_tokens,context_window", ""},
-	{"config", "ai_search_settings", "id,enabled,provider,searxng_url,tavily_api_key,custom_url,custom_headers,updated_at", ""},
+	{"config", "ai_search_settings", "id,search_order,searxng_url,tavily_api_key,updated_at", ""},
 	{"config", "ai_sandbox_settings", "id,enabled,base_url,api_key,updated_at", ""},
 	{"config", "global_secrets", "name,value,is_secret,description,updated_at", ""},
 	{"config", "notification_receivers", "id,name,transport,url,credential,updated_at", ""},

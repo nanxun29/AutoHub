@@ -34,6 +34,7 @@ type launcherRequest struct {
 
 // One transient request per connected phone. Never persist inventories or icons.
 type launcherPeer struct {
+	runtimeV2  bool
 	restoreApp bool
 	policies   bool
 	appTests   bool

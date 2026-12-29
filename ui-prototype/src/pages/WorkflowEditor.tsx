@@ -37,14 +37,14 @@ import type { Receiver } from './NotificationSettings';
 import AIAssistModal from './AIAssistModal';
 import { AIActFields, DefaultsFields, HttpRequestFields, SetVariableFields, SharedVarFields, SubflowCallFields, WebViewFields, type AIActSpec, type HttpRequestSpec, type SharedVarSpec, type SubflowCallSpec, type SubflowSummary, type VariableSpec, type WebViewSpec, type WorkflowDefaults } from './WorkflowAuxPanels';
 
-type ActionType = 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ScreenOff' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'SharedVar' | 'CallSubflow';
+type ActionType = 'VerifyChange' | 'DoNothing' | 'Sleep' | 'Click' | 'LongPress' | 'Swipe' | 'MultiSwipe' | 'ClickKey' | 'InputText' | 'TypeKeys' | 'StartApp' | 'RestoreApp' | 'StopApp' | 'InstallApp' | 'UninstallApp' | 'ClearAppData' | 'CheckAppInstalled' | 'StopTask' | 'WaitForOperator' | 'NotifyQR' | 'AIAct' | 'SetVariable' | 'WakeUp' | 'ScreenOff' | 'ClearInput' | 'HttpRequest' | 'WebView' | 'SharedVar' | 'CallSubflow';
 type InterventionSpec = { mode: 'manual' | 'code' | 'qr'; prompt?: string; receiverId?: string; seconds: number; wait?: boolean; region?: number[]; saveAs?: string; autoInput?: boolean };
 const operators = { eq:'等于', ne:'不等于', contains:'包含', regex:'正则匹配', gt:'>', ge:'≥', lt:'<', le:'≤' };
 type SwitchCase = { target?: string; op?: keyof typeof operators; value?: string; spec?: RecognitionSpec };
 const newCase = (result: boolean): SwitchCase => result ? {op:'eq',value:''} : {spec:{recognition:'OCR'}};
 const caseLabel = (c: SwitchCase, i: number) => `Case ${i+1} · ${c.spec ? recognitionLabels[c.spec.recognition] : operators[c.op!] + ' ' + (c.value ?? '')}`;
 type LinkType = `case-${number}` | 'next' | 'onMiss' | 'onError' | 'body';
-type Policy = { mode: 'listener' | 'condition' | 'step' | 'conditions' | 'result'; cases?: SwitchCase[]; miss: 'skip' | 'branch' | 'stop'; onMiss?: string;
+type Policy = { verify?:boolean; mode: 'listener' | 'condition' | 'step' | 'conditions' | 'result'; cases?: SwitchCase[]; miss: 'skip' | 'branch' | 'stop'; onMiss?: string;
   attempts: number; backoffMaxMs?: number; intervalMs: number; timeoutMs: number; maxHits: number; cooldownMs: number };
 const policyDefaults = (mode: Policy['mode']): Policy => ({
   mode, miss: mode === 'condition' ? 'branch' : 'skip', attempts: mode === 'listener' ? 0 : 1,
@@ -71,7 +71,10 @@ type InstallSource = {
   source: 'url' | 'asset'; url?: string; asset?: string; sha256?: string;
   headers?: Record<string,string>; retries?: number; timeoutSeconds?: number;
 };
+const launchDefaults = { foregroundMs: 15000, intervalMs: 300, retries: 2, skipForeground: true };
 type Step = RecognitionSpec & {
+  launch?: typeof launchDefaults;
+  verifyMs?: number;
   install?: InstallSource;
   id: string;
   label: string;
@@ -129,7 +132,7 @@ type CanvasNode = Node<{ step: Step; entry: boolean; elapsed?:number; breaks: st
 
 const actionLabels: Record<ActionType, string> = {
   InstallApp: '安装应用', UninstallApp: '卸载应用', ClearAppData: '清除应用数据', CheckAppInstalled: '检查应用已安装',
-  DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', RestoreApp:'恢复应用到前台', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
+  VerifyChange:'验证画面或前台', DoNothing: '空操作', Sleep: '等待', StartApp: '打开应用', RestoreApp:'恢复应用到前台', StopApp: '关闭应用', Click: '点击', LongPress: '长按', Swipe: '滑动',
   MultiSwipe: '多段滑动', ClickKey: '按键', InputText: '输入文本', TypeKeys: '逐键输入', WebView: 'WebView DOM', SharedVar: '跨设备共享变量', CallSubflow: '调用子流程', StopTask: '停止当前任务', WaitForOperator: '等待人工处理', NotifyQR: '推送登录二维码', AIAct: 'AI 视觉操作', SetVariable: '设置变量', WakeUp: '亮屏解锁', ScreenOff: '息屏锁屏', ClearInput: '清空输入框', HttpRequest: 'HTTP 请求',
 };
 const keyPresets = [
@@ -141,7 +144,7 @@ const optionsFor = <T extends string>(labels: Record<T, string>) =>
   (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
 const actionIcons: Record<ActionType, typeof AimOutlined> = {
   InstallApp: DownloadOutlined, UninstallApp: DeleteOutlined, ClearAppData: ClearOutlined, CheckAppInstalled: SafetyCertificateOutlined,
-  DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, RestoreApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
+  VerifyChange:CheckCircleOutlined, DoNothing: MinusOutlined, Sleep: FieldTimeOutlined, StartApp: AndroidOutlined, RestoreApp: AndroidOutlined, StopApp: PoweroffOutlined, Click: AimOutlined,
   LongPress: FieldTimeOutlined, Swipe: DragOutlined, MultiSwipe: SwapOutlined, ClickKey: KeyOutlined,
   InputText: FontSizeOutlined, TypeKeys: KeyOutlined, WebView: CodeOutlined, SharedVar: ApiOutlined, CallSubflow: ApartmentOutlined, StopTask: StopOutlined, WaitForOperator: PauseCircleOutlined, NotifyQR: QrcodeOutlined, AIAct: RobotOutlined, SetVariable: CodeOutlined, WakeUp: BulbOutlined, ScreenOff: PoweroffOutlined, ClearInput: ClearOutlined, HttpRequest: ApiOutlined,
 };
@@ -160,7 +163,8 @@ const appTestHints: Partial<Record<ActionType, string>> = {
 const usesPackage = (action: ActionType) => action === 'StartApp' || action === 'RestoreApp' || action === 'StopApp' || !!appTestHints[action];
 
 function actionDefaults(action: ActionType): Partial<Step> {
-  return { action, install: undefined, inputText: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
+  return { action, launch:action==='StartApp'?{...launchDefaults}:undefined, verifyMs:undefined,
+    ...(action==='VerifyChange'?{package:undefined}:{}), install: undefined, inputText: undefined, duration: action === 'Sleep' ? 1000 : undefined, durationMax: undefined,
     ai: action === 'AIAct' ? { prompt: '', maxSteps: 3 } : undefined,
     variable: action === 'SetVariable' ? { name: '', value: '', op: 'set' } : undefined,
     http: action === 'HttpRequest' ? { method: 'GET', url: '', timeoutSeconds: 15 } : undefined,
@@ -522,8 +526,8 @@ function InstallFields({value, models, onChange}: {
   </>;
 }
 
-function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDevice, disabled, inheritedDefaults, subflows, currentSubflowId, isSubflowEntry, onSetSubflowEntry, onEnterSubflow, onCreateSubflow, uploadTemplate, update, remove }: {
-  step: Step; nodes: Step[]; images: Resource[]; models: WorkflowModel[]; disabled: boolean;
+function NodeForm({ verify, step, nodes, images, models, devices, appDevice, rememberDevice, disabled, inheritedDefaults, subflows, currentSubflowId, isSubflowEntry, onSetSubflowEntry, onEnterSubflow, onCreateSubflow, uploadTemplate, update, remove }: {
+  verify:(kind:string)=>void; step: Step; nodes: Step[]; images: Resource[]; models: WorkflowModel[]; disabled: boolean;
   devices: Device[]; appDevice?: string; rememberDevice: (id: string) => void;
   inheritedDefaults?: WorkflowDefaults;
   subflows: SubflowSummary[];
@@ -795,6 +799,29 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
     )}
     {interactiveAction && <InterventionFields key={step.action} action={step.action} value={step.intervention} update={(intervention) => update({ intervention })} />}
     {step.action === 'InstallApp' && <InstallFields value={step.install} models={models} onChange={install=>update({install})}/>}
+    {step.action==='StartApp' && <>
+      <Flex justify="space-between" align="center">等待应用进入前台
+        <Switch size="small" aria-label="等待应用进入前台" checked={!!step.launch}
+          onChange={v=>update({launch:v?{...launchDefaults}:undefined})}/>
+      </Flex>
+      {step.launch && <details><summary><RightOutlined/>启动参数</summary>
+        {(['foregroundMs','intervalMs','retries'] as const).map((key,i)=>
+          <Field key={key} label={['每次启动后等待（毫秒）','检查间隔（毫秒）','额外重试次数'][i]}>
+            <InputNumber min={[300,100,0][i]} max={[60000,2000,3][i]} precision={0} value={step.launch![key]}
+              onChange={v=>update({launch:{...step.launch!,[key]:v??launchDefaults[key]}})}/>
+          </Field>)}
+        <Flex justify="space-between">已在前台时跳过启动<Switch size="small" checked={step.launch.skipForeground}
+          onChange={skipForeground=>update({launch:{...step.launch!,skipForeground}})}/></Flex>
+      </details>}
+    </>}
+    {step.action==='VerifyChange' && <>
+      <Field label="目标前台包名（留空验证触摸后画面变化）">
+        <Input value={step.package} onChange={e=>update({package:e.target.value.trim()})}/>
+      </Field>
+      <Field label="验证超时（毫秒）">
+        <InputNumber min={300} max={60000} precision={0} value={step.verifyMs??5000} onChange={v=>update({verifyMs:v??5000})}/>
+      </Field>
+    </>}
     {step.action==='RestoreApp' && <Typography.Paragraph type="secondary">已在前台时直接继续，否则打开应用并检查前台包名。恢复失败时走异常出口。</Typography.Paragraph>}
     {usesPackage(step.action) && <Field label="Android 应用包名">
       <Input aria-label="Android 应用包名" placeholder="com.example.app" value={step.package ?? ''}
@@ -802,6 +829,14 @@ function NodeForm({ step, nodes, images, models, devices, appDevice, rememberDev
       <LauncherPicker mode={step.action === 'InstallApp' && !step.install ? 'apk' : appTestHints[step.action] ? 'test' : 'launcher'} devices={devices} preferred={appDevice} value={step.package}
         choose={(pkg, device) => { rememberDevice(device); update({ package: pkg }); }} />
     </Field>}
+      {!cases && !listener(step) && !step.loop && !step.returnTo && !step.breakLoop &&
+        ['StartApp','RestoreApp','Click','LongPress','Swipe','MultiSwipe','InputText','ClickKey'].includes(step.action) &&
+        <Dropdown trigger={['click']} menu={{items:[
+          {key:'TemplateMatch',label:'图片模板'}, {key:'OCR',label:'识别文字'}, {key:'AndroidWidget',label:'Android 控件'},
+          {key:'foreground',label:'前台应用'}, {key:'screen',label:'画面变化',disabled:!['Click','LongPress','Swipe','MultiSwipe'].includes(step.action)}
+        ],onClick:({key})=>verify(key)}}>
+          <Button size="small" disabled={disabled} icon={<CheckCircleOutlined/>}>添加操作后验证</Button>
+        </Dropdown>}
     {appTestHints[step.action] && (
       <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
         {step.install ? '在设备端「设置 → 测试应用」授权并勾选同签名安装，仅限已授权第三方测试应用。' : `${appTestHints[step.action]}（仅限设备端已授权的测试应用）`}
@@ -2042,7 +2077,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     setSelectedEdge(undefined);
   }
 
-  function addStep(loop = false, at?: CanvasNode['position'], copy?: Step, preset?: Partial<Step>, link?: typeof dropLink) {
+  function addStep(loop = false, at?: CanvasNode['position'], copy?: Step, preset?: Partial<Step>, link?: typeof dropLink, after?: Step) {
     if (!draft || locked) return;
     setPaletteOpen(false);
     const stepId = `step_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
@@ -2067,6 +2102,12 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
     { id: stepId, recognition: 'DirectHit', action: 'DoNothing', ...preset, label,
       ...(loop ? { loop: { mode: 'count' as const, limit: 3 } } : {}), ...position };
     let linkedNodes: Step[] | undefined;
+    if (after) {
+      Object.assign(created,assignNext(nextNodes(after)));
+      linkedNodes = activeNodes.map(n=>n.id===after.id ? {...n,...assignNext([created.id])} : n).concat(created);
+      const conflict = loopConflict(linkedNodes);
+      if (conflict) { void message.warning(conflict); return; }
+    }
     if (link) {
       setDropLink(undefined);
       const source = activeNodes.find(n => n.id === link.source);
@@ -2216,7 +2257,7 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
         policy:{...policyDefaults('listener'),maxHits:5,cooldownMs:2000}}],'全局弹窗');break;
       case 'recovery':insertSteps([{...recover,label:'异常恢复 · '+text,recognition:'OCR',expected:[text],
         policy:{...policyDefaults('listener'),maxHits:3,cooldownMs:5000}}],'全局恢复');break;
-      case 'navigate':insertSteps([{label:'打开应用',action:'StartApp',package:pkg},wait,
+      case 'navigate':insertSteps([{label:'打开应用',action:'StartApp',launch:{...launchDefaults},package:pkg},wait,
         {label:'点击目标',recognition:'OCR',expected:[text],action:'Click'}],'页面导航');break;
       case 'lookup':insertSteps([{...wait,action:'Click',label:'等待并点击 · '+text}],'查找点击');break;
       case 'confirm':insertSteps([{label:'等待人工核对',action:'WaitForOperator',intervention:{mode:'manual',seconds:180,prompt:text}}],'人工检查点');break;
@@ -2955,7 +2996,29 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
           { key: 'validate', icon: <CheckCircleOutlined />, label: '保存并校验', onClick: () => void run(async () => {
           const current = await save();
           await api(`${workflowPath(current.manifest.id)}/validate`, json('POST', { revision: current.revision }));
-          void message.success('校验通过');
+          const risks:string[]=[];
+          const display=current.manifest.display;
+          for(const nodes of [current.nodes,...(current.subflows??[]).map(f=>f.nodes)]){
+            const index=new Map(nodes.map(n=>[n.id,n]));
+            for(const n of nodes){
+              if(n.disabled) continue;
+              const next=index.get(n.next??'');
+              const warn=(text:string)=>risks.push(nodeName(n)+' · '+text);
+              if(n.action==='StartApp'&&next?.recognition==='DirectHit'&&next.action==='Click') warn('启动后直接点击，建议先识别目标页面');
+              if(n.recognition==='DirectHit' && next?.recognition==='TemplateMatch' && !n.onError && !next.policy) warn('直接命中不校验页面，建议为后继模板配置超时分支');
+              if(['Click','Swipe','LongPress'].includes(n.action)&&next?.recognition==='DirectHit'&&next.action!=='VerifyChange') warn('连续操作缺少结果验证');
+              if(n.recognition!=='DirectHit'&&!n.policy&&!n.onError&&!n.disabled&&n.next&&n.action!=='DoNothing') warn('识别节点未配置异常处理');
+              if(display?.mode==='force_16_9'){
+                const [w,h]=display.orientation==='portrait'?[720,1280]:[1280,720];
+                for(const [label,box] of [['点击位置',n.target],['识别区域',n.roi]] as const){
+                  if(!box?.length || (label==='识别区域' && n.roiReference)) continue;
+                  if(box[0]>=w||box[1]>=h||box[0]+(box[2]??0)>w||box[1]+(box[3]??0)>h) warn(label+'超出标准画面');
+                }
+              }
+            }
+          }
+          if(risks.length) modal.info({title:`校验通过 · ${risks.length} 条建议`,content:<div style={{maxHeight:'45vh',overflow:'auto'}}>{risks.map((r,i)=><p key={i}>{r}</p>)}</div>});
+          else void message.success('校验通过');
         }) },
           { key: 'export', label: '保存并导出 ZIP', icon: <DownloadOutlined />, onClick: () => void run(async () => {
             const current = await save();
@@ -3310,7 +3373,22 @@ export default function WorkflowEditor({ workflows=[], plugins=[], id, devices, 
           <div hidden={nodePage !== 'fields'}>
           {step.recognition==='TemplateMatch'&&<TemplateRegression threshold={step.threshold??0.7} roi={step.roi}
             templates={templatesFor(step).map(name=>({name,url:'/api/v1'+imagePath(manifest.id,name)}))}/>}
-          <NodeForm appDevice={appDevice ?? chosen?.deviceId} rememberDevice={setAppDevice} uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={activeNodes} devices={devices} disabled={locked}
+          <NodeForm verify={kind=>{
+            const check = kind==='screen'||kind==='foreground';
+            if(kind==='foreground'&&!step.package){
+              let pkg='';
+              modal.confirm({title:'验证前台应用',content:<Input aria-label="验证目标包名" placeholder="com.example.app" onChange={e=>{pkg=e.target.value.trim()}}/>,
+                onOk:()=>{if(!pkg){void message.warning('请填写目标包名');return Promise.reject();}
+                  addStep(false,undefined,undefined,{label:'验证前台应用',action:'VerifyChange',package:pkg,verifyMs:5000},undefined,step);}});
+              return;
+            }
+            const preset:Preset = check
+              ? {label:kind==='screen'?'验证画面变化':'验证前台应用',action:'VerifyChange',package:kind==='foreground'?step.package||'':undefined,verifyMs:5000}
+              : {label:'验证 · '+recognitionLabels[kind as Step['recognition']], recognition:kind as Step['recognition'],action:'DoNothing',
+                 policy:{...policyDefaults('step'),verify:true,attempts:20,intervalMs:500,timeoutMs:10000,miss:'stop'}};
+            const pos=vacant(boxes,{x:step.x+300,y:step.y},242,168,step.x+960);
+            addStep(false,pos,undefined,preset,undefined,step);
+          }} appDevice={appDevice ?? chosen?.deviceId} rememberDevice={setAppDevice} uploadTemplate={uploadTemplate} key={step.id} step={step} images={images} models={models} nodes={activeNodes} devices={devices} disabled={locked}
             subflows={subflowSummaries}
             currentSubflowId={activeSubflowId}
             isSubflowEntry={!!activeSubflow && activeSubflow.entry === step.id}

@@ -192,6 +192,7 @@ func runWorkflowAssistAgent(
    - 画面不再变化退出：loop:{mode:"screen", limit:10, swipe:"循环体内的Swipe节点id", region:{mode:"screen", x:0.05, y:0.15, width:0.9, height:0.7}, body:"body_node_id"}
 7. 识别提取与元数据：非 DirectHit 节点可设置 saveAs（变量名）与 saveRegex（提取正则）；任意节点可设置 group（分组标签）与 note（备注）。
 8. 可在 returnTo 指定当前循环并设 breakLoop:true 提前跳出，嵌套上限五层。连线字段：next（单后继节点 id）、nextBranches（多后继节点 id 数组）、onError（异常分支节点 id）、returnTo（循环体返回循环节点 id）。
+诊断前先用 diagnose_run 查看运行时显示记录，get_runtime_environment 只反映当前状态。不要凭耗时推断启动失败。StartApp 可设置 launch:{foregroundMs:15000,intervalMs:300,retries:2,skipForeground:true}，也可用 RestoreApp。前台包名不代表页面就绪，DirectHit 无条件命中，动作下发不代表生效，关键动作后用 OCR、模板或控件条件验证，设置失败分支。
 9. 坐标系规范（极其重要）：`+"`"+`capture_ocr`+"`"+` 返回的 bounds 以及工作流中 OCR/TemplateMatch 的 `+"`"+`roi`+"`"+` 均为 **MaaFramework 短边 720 缩放坐标系**（例如 1080×2400 手机对应 720×1600）；而 `+"`"+`capture_widgets`+"`"+` 控件坐标与 `+"`"+`device_action`+"`"+` 点击/滑动为物理分辨率（1080×2400）。写 OCR 的 `+"`"+`roi`+"`"+` 必须直接参考 `+"`"+`capture_ocr`+"`"+` / `+"`"+`test_recognition`+"`"+` 的坐标，切勿直接套用控件树物理坐标。
 10. 保留用户原有未要求删除的节点、坐标和控件/图片配置。
 

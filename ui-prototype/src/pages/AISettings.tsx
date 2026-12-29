@@ -67,7 +67,7 @@ export type AIProviderItem = {
   models: AIConfigItem[];
 };
 
-export function buildGroupedModelOptions(configs: AIConfigItem[]) {
+export function buildGroupedModelOptions(configs: AIConfigItem[]): Array<{value:string;name:string;label:string} | {label:string;options:{value:string;name:string;label:string}[]}> {
   const groups = new Map<string, AIConfigItem[]>();
   for (const c of configs) {
     const key = (c.providerName || '').trim() || '其他服务商';

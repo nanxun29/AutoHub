@@ -69,7 +69,7 @@ func (s *server) socket(c *gin.Context) {
 	var appRequests chan string
 	if c.GetHeader(launcherHeader) == "1" {
 		appRequests = make(chan string)
-		peer := &launcherPeer{restoreApp: c.GetHeader(restoreAppHeader) == "1", installV2: c.GetHeader(installHeader) == "2", policies: c.GetHeader(policyHeader) == "1", appTests: c.GetHeader(appTestHeader) == "1", send: appRequests, done: make(chan struct{})}
+		peer := &launcherPeer{runtimeV2: c.GetHeader(runtimeHeader) == "2", restoreApp: c.GetHeader(restoreAppHeader) == "1", installV2: c.GetHeader(installHeader) == "2", policies: c.GetHeader(policyHeader) == "1", appTests: c.GetHeader(appTestHeader) == "1", send: appRequests, done: make(chan struct{})}
 		s.launchers.Store(id, peer)
 		defer close(peer.done)
 		defer s.launchers.CompareAndDelete(id, peer)
@@ -92,6 +92,11 @@ func (s *server) socket(c *gin.Context) {
 				if result != "failed" && result != "success" && result != "accepted" {
 					result = "received"
 				}
+				if result == "success" && message.Detail == "idle_verified" {
+					if err := s.confirmIdle(id, message.ID); err != nil {
+						return
+					}
+				}
 				detail := redactGlobalSecrets(c.Request.Context(), s.db, shortText(cleanNote(message.Detail), 350))
 				if err := s.db.Model(&Command{}).Where("id = ? AND device_id = ? AND (acknowledged_at IS NULL OR (kind = 'selfUpdate' AND result='accepted' AND ?='failed'))", message.ID, id, result).Updates(map[string]any{"acknowledged_at": time.Now(), "result": result, "result_message": detail}).Error; err != nil {
 					return
@@ -107,6 +112,11 @@ func (s *server) socket(c *gin.Context) {
 				}
 				if err := s.db.Model(&Device{}).Where("id=? AND revoked=false AND connected_at=?", id, connected).Update("health", encoded(message.Health)).Error; err != nil {
 					return
+				}
+				if message.Health.CanVerifyIdle && message.Health.ActiveRunID == "" {
+					if err := s.requestIdleCheck(id); err != nil {
+						log.Printf("device reconciliation: %v", err)
+					}
 				}
 			case "inventory":
 				if len(message.Installed) > 250 {
@@ -221,7 +231,7 @@ func (s *server) socket(c *gin.Context) {
 }
 
 type eventInput struct {
-	RunID  string `json:"runId"`
+	RunID   string            `json:"runId"`
 	Items   []Item            `json:"items"`
 	Outputs map[string]string `json:"outputs,omitempty"`
 	Events  []struct {
@@ -495,4 +505,59 @@ func (s *server) stream(c *gin.Context) {
 			}
 		}
 	}
+}
+
+// A heartbeat may be stale. Only an explicit, run-scoped acknowledgement
+// after the device fenced the old command can release a reservation.
+func (s *server) requestIdleCheck(device string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var runs []Run
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("device_id=? AND status='unconfirmed'", device).Find(&runs).Error; err != nil {
+			return err
+		}
+		for _, r := range runs {
+			var n int64
+			if err := tx.Model(&Command{}).Where("device_id=? AND kind='stop' AND payload->>'runId'=? AND (acknowledged_at IS NULL OR created_at>?)", device, r.ID, time.Now().Add(-25*time.Second)).Count(&n).Error; err != nil {
+				return err
+			}
+			if n == 0 {
+				if err := tx.Create(&Command{ID: randomID(), DeviceID: device, Kind: "stop", Payload: encoded(gin.H{"runId": r.ID, "verifyIdle": true})}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (s *server) confirmIdle(device, command string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var cmd Command
+		if err := tx.Where("id=? AND device_id=? AND kind='stop' AND acknowledged_at IS NULL", command, device).Limit(1).Find(&cmd).Error; err != nil {
+			return err
+		}
+		var p struct {
+			RunID      string
+			VerifyIdle bool
+		}
+		if json.Unmarshal(cmd.Payload, &p) != nil || !p.VerifyIdle || p.RunID == "" {
+			return nil
+		}
+		var r Run
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND device_id=? AND status='unconfirmed'", p.RunID, device).Limit(1).Find(&r).Error; err != nil {
+			return err
+		}
+		if r.ID == "" {
+			return nil
+		}
+		var last int
+		if err := tx.Model(&RunEvent{}).Where("run_id=?", r.ID).Select("COALESCE(MAX(sequence),0)").Scan(&last).Error; err != nil {
+			return err
+		}
+		now := time.Now()
+		if err := tx.Create(&RunEvent{ServerEvent: true, DeviceID: device, RunID: r.ID, Sequence: last + 1, Status: "stopped", CurrentItem: r.CurrentItem, Progress: r.Progress, Message: "设备已确认执行引擎空闲，自动解除占用", CreatedAt: now}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&r).Updates(map[string]any{"status": "stopped", "updated_at": now}).Error
+	})
 }

@@ -12,6 +12,12 @@ ALTER TABLE schedules ADD COLUMN IF NOT EXISTS min_battery integer NOT NULL DEFA
 `
 
 type deviceHealth struct {
+	LastNode           string    `json:"lastNode,omitempty"`
+	LastEventMillis    int64     `json:"lastEventMillis,omitempty"`
+	ProcessID          int       `json:"processId,omitempty"`
+	ActiveRunID        string    `json:"activeRunId,omitempty"`
+	DisplayPending     bool      `json:"displayPending,omitempty"`
+	CanVerifyIdle      bool      `json:"canVerifyIdle,omitempty"`
 	DeviceMillis       int64     `json:"deviceMillis,omitempty"`
 	ClockOffsetSeconds int64     `json:"clockOffsetSeconds,omitempty"`
 	Battery            int       `json:"battery"`
@@ -24,7 +30,7 @@ type deviceHealth struct {
 }
 
 func (h deviceHealth) valid() bool {
-	return h.Battery >= -1 && h.Battery <= 100 && h.FreeBytes >= 0 && (h.Controller == "Root" || h.Controller == "Shizuku") && len(h.Authorization) <= 30
+	return len(h.LastNode) <= 360 && len(h.ActiveRunID) <= 128 && h.Battery >= -1 && h.Battery <= 100 && h.FreeBytes >= 0 && (h.Controller == "Root" || h.Controller == "Shizuku") && len(h.Authorization) <= 30
 }
 func deviceCapabilities(c *gin.Context) JSON {
 	return encoded(map[string]bool{

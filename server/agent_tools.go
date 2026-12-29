@@ -37,7 +37,7 @@ func registerTools(defs []aiToolDefinition, plugin, device string) toolRegistry 
 			p.timeout = 30 * time.Second
 		case "device_shell":
 			p.timeout = 60 * time.Second
-		case "device_display":
+		case "device_display", "get_runtime_environment", "get_execution_state", "recover_device", "get_display_state", "get_foreground_app", "inspect_coordinates", "diagnose_run":
 			p.resources = []string{"device/" + device}
 			p.timeout = 15 * time.Second
 		case "inspect_mfw_project":
@@ -414,7 +414,7 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 			}
 		}
 	} else if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
-		if readOnlyMode && (call.Tool == "device_action" || call.Tool == "webview_action" || call.Tool == "device_shell" || call.Tool == "device_display") {
+		if readOnlyMode && (call.Tool == "device_action" || call.Tool == "webview_action" || call.Tool == "device_shell" || call.Tool == "device_display" || call.Tool == "recover_device") {
 			msg := fmt.Sprintf("当前处于 /%s 只读模式，禁止操控真机或执行 Shell，请仅使用只读采集或输出文字。", action)
 			toolOut = aiToolOutput{OK: false, Summary: "只读模式已拦截", TextForLLM: msg}
 		} else {

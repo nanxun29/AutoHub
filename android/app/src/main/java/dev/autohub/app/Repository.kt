@@ -65,6 +65,8 @@ class Repository(private val context: Context) {
     private var enabled = false
     @Volatile private var credentials: JSONObject? = null
     @Volatile private var socket: WebSocket? = null
+    @Volatile private var lastNode = ""
+    @Volatile private var lastEventMillis = 0L
     @Volatile private var activeRun: String? = null
 
     val connected = MutableStateFlow(false)
@@ -111,7 +113,7 @@ class Repository(private val context: Context) {
                 }
                 refresh()
                 if (DisplayAdapter.hasPendingRecovery(context)) {
-                    scope.launch(Dispatchers.IO) { DisplayAdapter.recoverIfNeeded(context, maa) }
+                    runCatching { DisplayAdapter.recoverIfNeeded(context, maa) }.onFailure { syncIssue.value = "显示恢复失败：${it.message}" }
                 }
             } finally { ready.unlock() }
         }
@@ -217,7 +219,7 @@ class Repository(private val context: Context) {
             val base = secret.getString("base").replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
             val request = Request.Builder().url("$base/api/v1/device/socket").header("Authorization", "Bearer ${secret.getString("token")}")
                 .header("X-AutoHub-Version", BuildConfig.VERSION_NAME)
-                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header("X-AutoHub-Remote-Action", "1").header(WIDGET_HEADER, "1").build()
+                .header("X-AutoHub-Capability", "coordinates-v1").header("X-AutoHub-Runtime","2").header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Uninstall", "1").header("X-AutoHub-Debug", "1").header("X-AutoHub-Launcher-Apps", "1").header("X-AutoHub-Widget-V2", "1").header("X-AutoHub-OCR-Preview", "1").header("X-AutoHub-Remote-Action", "1").header(WIDGET_HEADER, "1").build()
             socket = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (socket != webSocket) return
@@ -486,6 +488,9 @@ class Repository(private val context: Context) {
         val battery = context.getSystemService(android.os.BatteryManager::class.java) ?: return
         val percentage = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
         val health = JSONObject().put("deviceMillis", System.currentTimeMillis())
+            .put("lastNode", if (activeRun != null) lastNode else "")
+            .put("lastEventMillis", lastEventMillis).put("processId",android.os.Process.myPid())
+            .put("canVerifyIdle", true).put("activeRunId", activeRun.orEmpty()).put("displayPending",DisplayAdapter.hasPendingRecovery(context))
             .put("battery", if (percentage in 0..100) percentage else -1)
             .put("charging", battery.isCharging)
             .put("freeBytes", context.filesDir.usableSpace)
@@ -614,7 +619,19 @@ class Repository(private val context: Context) {
                 }
                 "stop" -> {
                     val runId = payload.getString("runId")
-                    if (activeRun == runId) stop() else reportStoppedIfNotRunning(runId)
+                    if (activeRun == runId) stop() else {
+                        reportStoppedIfNotRunning(runId)
+                        if (payload.optBoolean("verifyIdle")) runLock.withLock {
+                            if (activeRun == null && store.get("run:$runId") != null) {
+                                runCatching {
+                                    DisplayAdapter.recoverIfNeeded(context, maa)
+                                    if (maa.remoteAction("""{"action":"verify_idle"}""") == "idle") {
+                                        ack.put("result","success").put("detail","idle_verified")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             store.put(Record("command:$id", ack.toString()))
@@ -662,7 +679,7 @@ class Repository(private val context: Context) {
             check(actionJson.isNotBlank()) { "远程操作参数为空" }
             val obj = JSONObject(actionJson).put("_id", id)
             val act = obj.optString("action").trim().lowercase()
-            if (act == "shell" || act == "set_display" || act == "reset_display") {
+            if (act == "shell") {
                 maa.remoteAction(obj.toString())
             } else {
                 check(runLock.tryLock()) { "设备正忙，请稍后重试" }
@@ -740,6 +757,7 @@ class Repository(private val context: Context) {
         store.put(Record("run:$id", run.toString()))
         if (blocked != null) { record(id, "failed", 0, 0, blocked); return false }
         stopRequested.set(false)
+        lastNode = ""
         activeRun = id
         record(id, "running", 0, 0, "设备已开始执行任务批次")
         scope.launch { execute(id, run.items().objects(), run.optBoolean("debug"), run.optString("node"), run.optJSONObject("breakpoints"), run.optJSONObject("preHook"), run.optJSONObject("postHook")) }
@@ -778,7 +796,15 @@ class Repository(private val context: Context) {
                 if (archive.isFile) {
                     record(runId, "running", current, progress, "$label：执行插件 $pid")
                     runCatching {
-                        maa.run(archive, entry, stopRequested::get, interventionBridge(runId, "", "")) { }
+                        DisplayAdapter.recoverIfNeeded(context, maa)
+                        try {
+                            DisplayAdapter.readPluginDisplaySpec(archive)?.takeIf { it.mode=="force_16_9" }?.let {
+                                record(runId,"running",current,progress,DisplayAdapter.apply(context,maa,it))
+                            }
+                            maa.run(archive, entry, stopRequested::get, interventionBridge(runId, "", "")) { }
+                        } finally {
+                            DisplayAdapter.recoverIfNeeded(context,maa)
+                        }
                     }
                 }
             }
@@ -846,12 +872,12 @@ class Repository(private val context: Context) {
                 val count = item.getJSONObject("configuration").getInt("count")
                 require(count in 1..5) { "执行次数无效" }
                 val totalNodes = countPipelineNodes(archive)
-                val displaySpec = DisplayAdapter.readPluginDisplaySpec(archive)
-                var displayApplied = false
                 try {
+                    DisplayAdapter.recoverIfNeeded(context, maa)
+                    val displaySpec = DisplayAdapter.readPluginDisplaySpec(archive)
                     if (displaySpec != null && displaySpec.mode == "force_16_9") {
                         record(id, "running", current, progress, "正在切换 16:9 适配分辨率（${displaySpec.width}x${displaySpec.height}）")
-                        displayApplied = runCatching { DisplayAdapter.apply(context, maa, displaySpec) }.getOrDefault(false)
+                        record(id, "running", current, progress, DisplayAdapter.apply(context, maa, displaySpec))
                     }
                     repeat(count) { repetition ->
                         check(!stopRequested.get()) { "用户停止执行" }
@@ -890,10 +916,11 @@ class Repository(private val context: Context) {
                         progress = maxOf(liveProgress, (completedReps * 100 / totalReps).coerceAtMost(99))
                     }
                 } finally {
-                    if (displayApplied || DisplayAdapter.hasPendingRecovery(context)) {
-                        runCatching { DisplayAdapter.restore(context, maa) }
-                    }
                     tempArchive?.delete()
+                    if (DisplayAdapter.hasPendingRecovery(context)) {
+                        DisplayAdapter.recoverIfNeeded(context, maa)
+                        record(id, "running", current, progress, "原始分辨率与旋转设置已恢复")
+                    }
                 }
                 check(!stopRequested.get()) { "用户停止执行" }
                 progress = maxOf(progress, (current * 100 / items.size).coerceAtMost(if (current == items.size) 100 else 99))
@@ -902,6 +929,7 @@ class Repository(private val context: Context) {
             if (postHook != null) {
                 runCatching { executeHook(id, postHook, "结束后钩子", current, 100) }
             }
+            check(!DisplayAdapter.hasPendingRecovery(context)) { "运行结束后显示设置未恢复" }
             record(id, "done", current, 100, "全部任务已完成")
         } catch (failure: Exception) {
             if (postHook != null) {
@@ -913,6 +941,7 @@ class Repository(private val context: Context) {
                 JSONObject(checkNotNull(store.get("run:$id"))).getJSONArray("events").objects().lastOrNull()?.optString("message")
             }.getOrNull().orEmpty()
             val message = when {
+                stopped && DisplayAdapter.hasPendingRecovery(context) -> "批次已停止，显示设置尚未恢复：$reason"
                 stopped -> "批次已停止"
                 last.isBlank() || reason.startsWith(last) -> reason
                 else -> "$last · $reason"
@@ -1014,10 +1043,16 @@ class Repository(private val context: Context) {
         val snapshot = database.withTransaction {
             val run = JSONObject(checkNotNull(store.get("run:$id")))
             val events = run.getJSONArray("events")
+            // A late cleanup or failure must not rewind live node progress.
+            val reportedProgress = maxOf(progress,run.optInt("progress"))
+            if (id == activeRun) {
+                lastEventMillis = System.currentTimeMillis()
+                extractReportedNode(message)?.let { lastNode = it.take(80) }
+            }
             events.put(JSONObject().put("sequence", events.length()+1).put("status", status).put("currentItem", item)
-                .put("progress", progress).put("message", message.take(900)).put("time", Instant.now().toString()))
+                .put("progress", reportedProgress).put("message", message.take(900)).put("time", Instant.now().toString()))
             if (evidence!=null) run.put("failureEvidence",evidence)
-            run.put("status", status).put("currentItem", item).put("progress", progress)
+            run.put("status", status).put("currentItem", item).put("progress", reportedProgress)
             store.put(Record("run:$id", run.toString()))
             run
         }
@@ -1101,7 +1136,7 @@ class Repository(private val context: Context) {
     private fun deviceRequest(path: String, secret: JSONObject = checkNotNull(credentials)): Request.Builder {
         return Request.Builder().url("${secret.getString("base")}/api/v1/device$path").header("Authorization", "Bearer ${secret.getString("token")}")
             .header("X-AutoHub-Capability", "coordinates-v1")
-            .header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
+            .header("X-AutoHub-Runtime","2").header("X-AutoHub-Restore-App","1").header("X-AutoHub-Budget","1").header("X-AutoHub-Nested-Loop", "1").header("X-AutoHub-Loop-Screen", "1").header("X-AutoHub-Interactive", "1").header("X-AutoHub-App-Tests", "1").header("X-AutoHub-Install", "2").header("X-AutoHub-Policy", "1").header("X-AutoHub-Widget-V2", "1").header(WIDGET_HEADER, "1")
     }
 
     private fun body(response: Response): String {

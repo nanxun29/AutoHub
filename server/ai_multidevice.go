@@ -97,6 +97,7 @@ func (s *server) resolveOnlineAssistDevices(ctx context.Context, single string, 
 }
 
 var deviceToolNames = map[string]bool{
+	"get_runtime_environment": true, "get_execution_state": true, "recover_device": true, "get_display_state": true, "get_foreground_app": true, "inspect_coordinates": true, "diagnose_run": true,
 	"capture_widgets":     true,
 	"capture_ocr":         true,
 	"list_apps":           true,

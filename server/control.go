@@ -242,6 +242,12 @@ func (s *server) checkArchiveCapabilities(deviceID string, archive []byte) error
 	if archiveNeedsCoordinates(archive) && !s.screens.supports(deviceID) {
 		return badRequest("该插件使用百分比坐标，请升级 Android AutoHub 并重新连接")
 	}
+	if archiveHasMarker(archive, runtimeMarker) {
+		peer, ok := s.launchers.Load(deviceID)
+		if !ok || !peer.(*launcherPeer).runtimeV2 {
+			return badRequest("应用启动等待或操作验证需要新版 Android AutoHub，请升级后重新连接")
+		}
+	}
 	if archiveHasMarker(archive, restoreAppMarker) {
 		peer, ok := s.launchers.Load(deviceID)
 		if !ok || !peer.(*launcherPeer).restoreApp {

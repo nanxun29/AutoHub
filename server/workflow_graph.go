@@ -34,9 +34,18 @@ type ExecutionHooks struct {
 	Failure    string `json:"failure,omitempty"`
 	Checkpoint bool   `json:"checkpoint,omitempty"`
 }
+type LaunchOptions struct {
+	ForegroundMs   int  `json:"foregroundMs"`
+	IntervalMs     int  `json:"intervalMs"`
+	Retries        int  `json:"retries"`
+	SkipForeground bool `json:"skipForeground"`
+}
+
 type WorkflowNode struct {
-	Hooks  *ExecutionHooks    `json:"hooks,omitempty"`
-	Policy *RecognitionPolicy `json:"policy,omitempty"`
+	VerifyMs int                `json:"verifyMs,omitempty"`
+	Launch   *LaunchOptions     `json:"launch,omitempty"`
+	Hooks    *ExecutionHooks    `json:"hooks,omitempty"`
+	Policy   *RecognitionPolicy `json:"policy,omitempty"`
 	RecognitionOptions
 	ID                     string                      `json:"id"`
 	Label                  string                      `json:"label"`
@@ -141,6 +150,18 @@ func validateWorkflowShape(graph Workflow, incomplete bool) error {
 		return badRequest("画布缩放或位置超限")
 	}
 	m := graph.Manifest
+	if d := m.Display; d != nil && d.Mode == "force_16_9" {
+		w, h := d.Width, d.Height
+		if w == 0 {
+			w = 720
+		}
+		if h == 0 {
+			h = 1280
+		}
+		if w < 360 || w > 2160 || h < 640 || h > 3840 || w*16 != h*9 || (d.Orientation != "" && d.Orientation != "portrait" && d.Orientation != "landscape") {
+			return badRequest("强制 16:9 需要有效的短边、长边及方向")
+		}
+	}
 	if (!incomplete || m.ID != "") && !identifier.MatchString(m.ID) ||
 		!incomplete && strings.TrimSpace(m.Name) == "" || len(m.Name) > 240 ||
 		(!incomplete || m.Version != "") && !versionPattern.MatchString(m.Version) || len(m.Description) > 4000 {
@@ -360,6 +381,20 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 			fields["custom_action"] = installAction
 		}
 		fields["custom_action_param"] = params
+	case "VerifyChange":
+		if n.Package != "" && !validAndroidPackage(n.Package) {
+			return invalid("验证目标包名无效")
+		}
+		ms := n.VerifyMs
+		if ms == 0 {
+			ms = 5000
+		}
+		if ms < 300 || ms > 60000 {
+			return invalid("验证超时范围 300 至 60000 毫秒")
+		}
+		fields["action"] = "Custom"
+		fields["custom_action"] = "AutoHubVerifyChangeV1"
+		fields["custom_action_param"] = map[string]any{"package": n.Package, "timeoutMs": ms}
 	case "RestoreApp":
 		if !incomplete && !validAndroidPackage(n.Package) {
 			return invalid("请填写要恢复的 Android 应用包名")
@@ -371,7 +406,16 @@ func buildNodePipeline(n WorkflowNode, images, models map[string]bool, incomplet
 		if !incomplete && !validAndroidPackage(n.Package) {
 			return invalid("请填写 Android 应用包名，例如 com.example.app")
 		}
-		fields["package"] = n.Package
+		if l := n.Launch; n.Action == "StartApp" && l != nil {
+			if l.ForegroundMs < 300 || l.ForegroundMs > 60000 || l.IntervalMs < 100 || l.IntervalMs > 2000 || l.Retries < 0 || l.Retries > 3 {
+				return invalid("启动等待参数越界")
+			}
+			fields["action"] = "Custom"
+			fields["custom_action"] = restoreAppAction
+			fields["custom_action_param"] = map[string]any{"package": n.Package, "foregroundMs": l.ForegroundMs, "intervalMs": l.IntervalMs, "retries": l.Retries, "skipForeground": l.SkipForeground}
+		} else {
+			fields["package"] = n.Package
+		}
 	case "ClickKey":
 		if !incomplete && len(n.KeyCodes) == 0 {
 			return invalid("请填写至少一个 Android 键码")
@@ -757,8 +801,16 @@ func packageWorkflow(graph Workflow, images []WorkflowImage, models ...WorkflowM
 		}
 	}
 	for _, node := range enabledNodes {
-		if node.Action == "RestoreApp" {
+		if node.Action == "RestoreApp" || (node.Action == "StartApp" && node.Launch != nil) {
 			if err := write(restoreAppMarker, []byte(`{"version":1}`)); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	for _, node := range enabledNodes {
+		if (node.Policy != nil && node.Policy.Verify) || node.Action == "VerifyChange" || (node.Action == "StartApp" && node.Launch != nil) {
+			if err := write(runtimeMarker, []byte(`{"version":2}`)); err != nil {
 				return nil, err
 			}
 			break

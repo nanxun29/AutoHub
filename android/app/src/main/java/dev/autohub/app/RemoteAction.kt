@@ -147,7 +147,8 @@ internal fun executeRemoteAction(payloadJson: String): String {
             "click" -> {
                 val x = obj.optInt("x", -1)
                 val y = obj.optInt("y", -1)
-                check(x in 0..8192 && y in 0..8192) { "点击坐标无效" }
+                val screen = currentDisplay()
+                check(x in 0 until screen.width && y in 0 until screen.height) { "点击坐标超出当前画面 $screen" }
                 runShellCommand("/system/bin/input", "tap", x.toString(), y.toString(), tracker = tracker)
             }
             "swipe" -> {
@@ -156,7 +157,9 @@ internal fun executeRemoteAction(payloadJson: String): String {
                 val endX = obj.optInt("endX", -1)
                 val endY = obj.optInt("endY", -1)
                 val durationMs = obj.optInt("durationMs", 300).coerceIn(100, 5000)
-                check(x in 0..8192 && y in 0..8192 && endX in 0..8192 && endY in 0..8192) { "滑动坐标无效" }
+                val screen = currentDisplay()
+                check(x in 0 until screen.width && y in 0 until screen.height &&
+                    endX in 0 until screen.width && endY in 0 until screen.height) { "滑动坐标超出当前画面 $screen" }
                 runShellCommand("/system/bin/input", "swipe", x.toString(), y.toString(), endX.toString(), endY.toString(), durationMs.toString(), tracker = tracker)
             }
             "input" -> {
@@ -293,39 +296,33 @@ internal fun executeRemoteAction(payloadJson: String): String {
                     tracker.process.compareAndSet(process, null)
                 }
             }
-            "set_display" -> {
-                val w = obj.optInt("width", 720).coerceIn(360, 2160)
-                val h = obj.optInt("height", 1280).coerceIn(640, 3840)
-                val orientation = obj.optString("orientation", "landscape").trim().lowercase()
-                val prevAccel = runCatching {
-                    runShellCommand("/system/bin/settings", "get", "system", "accelerometer_rotation", tracker = tracker).trim()
-                }.getOrDefault("")
-                val prevRot = runCatching {
-                    runShellCommand("/system/bin/settings", "get", "system", "user_rotation", tracker = tracker).trim()
-                }.getOrDefault("")
-                runShellCommand("/system/bin/wm", "size", "${w}x${h}", tracker = tracker)
-                if (orientation == "landscape") {
-                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", "0", tracker = tracker) }
-                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "user_rotation", "1", tracker = tracker) }
-                } else if (orientation == "portrait") {
-                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", "0", tracker = tracker) }
-                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "user_rotation", "0", tracker = tracker) }
+            "verify_idle" -> return "idle"
+            "display_state" -> return displayState(tracker).apply {
+                put("foreground", runCatching {
+                    focusedPackage(runShellCommand("/system/bin/dumpsys","window","windows",tracker=tracker))
+                }.getOrNull().orEmpty())
+            }.toString()
+            "set_display", "reset_display" -> {
+                val reset = action == "reset_display"
+                val previous = displayState(tracker)
+                val size = if (reset) obj.optString("originalSize", "reset") else
+                    "${obj.optInt("width", 720).coerceIn(360,2160)}x${obj.optInt("height",1280).coerceIn(640,3840)}"
+                require(size == "reset" || size.matches(Regex("[0-9]{1,5}x[0-9]{1,5}")))
+                val keep = !reset && obj.optString("orientation") == "keep"
+                val accel = if (keep) previous.getString("accel") else if (reset) obj.optString("accel","1") else "0"
+                val rot = if (keep) "" else if (reset) obj.optString("rotation") else if (obj.optString("orientation","landscape")=="landscape") "1" else "0"
+                require(accel in listOf("0","1","null") && rot in listOf("","0","1","2","3","null"))
+                runShellCommand("/system/bin/wm","size",size,tracker=tracker)
+                fun setting(key:String, value:String) {
+                    if (value=="null") runShellCommand("/system/bin/settings","delete","system",key,tracker=tracker)
+                    else runShellCommand("/system/bin/settings","put","system",key,value,tracker=tracker)
                 }
-                return JSONObject().put("accel", prevAccel).put("rotation", prevRot).put("size", "${w}x${h}").toString()
-            }
-            "reset_display" -> {
-                runShellCommand("/system/bin/wm", "size", "reset", tracker = tracker)
-                val accel = obj.optString("accel").trim()
-                val rot = obj.optString("rotation").trim()
-                if (accel == "0" || accel == "1") {
-                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", accel, tracker = tracker) }
-                } else {
-                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "accelerometer_rotation", "1", tracker = tracker) }
-                }
-                if (rot in listOf("0", "1", "2", "3")) {
-                    runCatching { runShellCommand("/system/bin/settings", "put", "system", "user_rotation", rot, tracker = tracker) }
-                }
-                return JSONObject().put("reset", true).toString()
+                setting("accelerometer_rotation",accel)
+                if (rot.isNotEmpty()) setting("user_rotation",rot)
+                val actual = displayState(tracker)
+                check(actual.getString("originalSize")==size && actual.getString("accel")==accel &&
+                    (rot.isEmpty() || actual.getString("rotation")==rot)) { "显示配置写入后校验失败：$actual" }
+                return previous.put("size",size).put("reset",reset).toString()
             }
             else -> error("不支持的远程操作类型：$action")
         }
@@ -333,4 +330,17 @@ internal fun executeRemoteAction(payloadJson: String): String {
     } finally {
         activeRemoteActions.remove(actionId, tracker)
     }
+}
+
+private fun displayState(tracker: ActiveRemoteAction): JSONObject {
+    val sizes = runShellCommand("/system/bin/wm","size",tracker=tracker)
+    val physical = Regex("Physical size: *([0-9]+x[0-9]+)").find(sizes)?.groupValues?.get(1)
+        ?: error("无法读取物理分辨率")
+    val override = Regex("Override size: *([0-9]+x[0-9]+)").find(sizes)?.groupValues?.get(1)
+    check(override != null || !sizes.contains("Override")) { "无法读取覆盖分辨率" }
+    val g = currentDisplay()
+    fun setting(key:String) = runShellCommand("/system/bin/settings","get","system",key,tracker=tracker).trim()
+    return JSONObject().put("physical",physical).put("originalSize",override ?: "reset")
+        .put("accel",setting("accelerometer_rotation")).put("rotation",setting("user_rotation"))
+        .put("width",g.width).put("height",g.height).put("displayRotation",g.rotation)
 }

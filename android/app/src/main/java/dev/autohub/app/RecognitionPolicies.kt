@@ -87,6 +87,9 @@ internal class RecognitionPolicies(
     private val report: (String) -> Unit,
     private val variables: WorkflowVariables = WorkflowVariables(),
 ) {
+    @Volatile var verificationFailure: String? = null
+        private set
+    private val checks = mutableMapOf<String, String>()
     private val windows = mutableMapOf<String, ProbeWindow>()
     private val probes = mutableMapOf<String, String>()
     private val misses = mutableMapOf<String, String>()
@@ -109,6 +112,11 @@ internal class RecognitionPolicies(
         val window = windows.getValue(id)
         if (name != id) {
             if (!window.exhausted(now)) 0 else {
+                if (id in checks) {
+                    val reason = "verification_failed · 节点「$id」操作后验证超时或未命中"
+                    if (checks[id] == "stop") verificationFailure = reason
+                    report(reason)
+                }
                 window.finish(now, false)
                 maa.MaaStringBufferSet(detail, "{}")
                 maa.MaaRectSet(box, 0, 0, 1, 1)
@@ -144,6 +152,7 @@ internal class RecognitionPolicies(
                     choices[id] = selected
                     report("节点「$id」命中 Case ${selected + 1}")
                 }
+                if (id in checks) report("verified · 节点「$id」操作后验证通过")
                 window.finish(android.os.SystemClock.elapsedRealtime(), true)
                 1
             }
@@ -187,6 +196,7 @@ internal class RecognitionPolicies(
         val gates = mutableMapOf<String, String>()
         val owners = mutableMapOf<String, String>()
         for ((id, p) in policies) {
+            if (p.optBoolean("verify")) checks[id] = p.getString("miss")
             val listener = id in listeners
             windows[id] = ProbeWindow(listener, p.optInt("attempts"), p.optLong("intervalMs"),
                 p.optLong("timeoutMs"), p.optInt("maxHits"), p.optLong("cooldownMs"), p.optLong("backoffMaxMs"))

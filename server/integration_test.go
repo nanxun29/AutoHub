@@ -627,6 +627,46 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 			t.Fatal("included secret in public backup", err)
 		}
 	})
+	t.Run("only matching idle confirmation releases a stale run", func(t *testing.T) {
+		tx := db.Begin()
+		defer tx.Rollback()
+		srv := &server{db: tx}
+		held := Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "web", Status: "unconfirmed", Items: encoded(run.Items)}
+		if err := tx.Create(&held).Error; err != nil {
+			t.Fatal(err)
+		}
+		diagnosis := srv.runtimeDiagnostic(t.Context(), auth.DeviceID, aiToolCall{Tool: "diagnose_run", RunID: held.ID}, false)
+		if !diagnosis.OK || !strings.Contains(diagnosis.TextForLLM, held.ID) || !strings.Contains(diagnosis.TextForLLM, "unconfirmed") {
+			t.Fatal(diagnosis.TextForLLM)
+		}
+		for range 2 {
+			if err := srv.requestIdleCheck(auth.DeviceID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var commands []Command
+		if err := tx.Where("device_id=? AND payload->>'runId'=?", auth.DeviceID, held.ID).Find(&commands).Error; err != nil || len(commands) != 1 {
+			t.Fatal(err, len(commands))
+		}
+		if err := srv.confirmIdle(randomID(), commands[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.First(&held, "id=?", held.ID).Error; err != nil || held.Status != "unconfirmed" {
+			t.Fatal(err, held.Status)
+		}
+		for range 2 {
+			if err := srv.confirmIdle(auth.DeviceID, commands[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.First(&held, "id=?", held.ID).Error; err != nil || held.Status != "stopped" {
+			t.Fatal(err, held.Status)
+		}
+		var count int64
+		if err := tx.Model(&RunEvent{}).Where("run_id=?", held.ID).Count(&count).Error; err != nil || count != 1 {
+			t.Fatal(err, count)
+		}
+	})
 	t.Run("queued snapshots promote once and respect uncertain devices", func(t *testing.T) {
 		tx := db.Begin()
 		defer tx.Rollback()

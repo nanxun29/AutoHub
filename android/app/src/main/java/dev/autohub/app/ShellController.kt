@@ -1,5 +1,6 @@
 package dev.autohub.app
 
+import org.json.JSONObject
 import android.content.ComponentName
 import android.os.Process
 import android.os.SystemClock
@@ -69,9 +70,20 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
     @Volatile var reuseNextScreen: Boolean = false
     @Volatile var textSetter: ((String) -> Boolean)? = null
     @Volatile var textResolver: ((String) -> String)? = null
+    private val verifyScreen = File(work,"pipeline/workflow.json").let { file ->
+        file.isFile && file.readText().contains("AutoHubVerifyChangeV1")
+    }
+    @Volatile private var beforeTouch: ByteArray? = null
     private var lastPng: ByteArray? = null
     private var lastFrame: CoordinateFrame? = null
     private var lastWidgetGeometry: ScreenGeometry? = null
+
+    private val forcedDisplay = File(work, DISPLAY_MARKER).let { marker ->
+        val obj = if (marker.isFile) JSONObject(marker.readText()) else
+            File(work,"plugin.json").takeIf { it.isFile }?.let { JSONObject(it.readText()).optJSONObject("display") } ?: return@let null
+        if (obj.optString("mode") == "force_16_9") DisplayOverrideSpec("force_16_9",obj.optInt("width",720),
+            obj.optInt("height",1280),obj.optString("orientation","landscape")) else null
+    }
 
     val callbacks = ShellControllerCallbacks().apply {
         connect = ShellControllerCallbacks.Check { perform("初始化 Android 控制器") {
@@ -97,9 +109,17 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
                 return@perform
             }
             widgetGeometry = null
-            val geometry = if (trackWidgetGeometry) runCatching { currentDisplay() }.getOrNull() else null
+            val geometry = if (trackWidgetGeometry || forcedDisplay != null) runCatching { currentDisplay() }.getOrNull() else null
             val png = captureScreen(work)
             val currentFrame = CoordinateFrame.fromPng(png)
+            forcedDisplay?.let { spec ->
+                val dimensions = java.nio.ByteBuffer.wrap(png,16,8)
+                val w = dimensions.int
+                val h = dimensions.int
+                check(spec.matches(w,h) && geometry != null && geometry == currentDisplay() && geometry.width == w && geometry.height == h) {
+                    "坐标校验失败：截图 ${w}x$h，显示 $geometry，目标 $spec"
+                }
+            }
             frame = currentFrame
             if (geometry != null && geometry == runCatching { currentDisplay() }.getOrNull()) {
                 val dimensions = java.nio.ByteBuffer.wrap(png, 16, 8)
@@ -112,6 +132,7 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         } }
         click = ShellControllerCallbacks.Point { x, y, _ -> perform("点击") { down(0, x, y, 1); up(0) } }
         swipe = ShellControllerCallbacks.Swipe { x1, y1, x2, y2, duration, _ -> perform("滑动") {
+            beforeTouch = if (verifyScreen) captureScreen(work) else null
             command(null, "/system/bin/input", "swipe", "$x1", "$y1", "$x2", "$y2", "$duration", timeoutSeconds = 70)
         } }
         touchDown = ShellControllerCallbacks.Touch { id, x, y, pressure, _ -> perform("触摸按下") { down(id, x, y, pressure) } }
@@ -143,9 +164,42 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
         info = ShellControllerCallbacks.Write { _, buffer -> maa.MaaStringBufferSet(buffer, "{\"type\":\"autohub_shizuku\"}") }
     }
 
-    fun restoreApp(name: String, stopped: () -> Boolean): Boolean = perform("恢复应用") {
+    fun verifyChange(pkg: String, timeout: Int, stopped: () -> Boolean): Boolean = perform("操作后验证") {
+        val before = beforeTouch
+        beforeTouch = null
+        val baseline = if (pkg.isEmpty()) sampleFrame(checkNotNull(before) { "缺少触摸前截图" }) else null
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (true) {
+            check(!stopped()) { "任务已停止" }
+            val verified = if (baseline != null) {
+                val after = sampleFrame(captureScreen(work))
+                screenChanged(baseline, after)
+            } else focusedPackage(textCommand("/system/bin/dumpsys","window","windows",timeoutSeconds=2)) == pkg
+            if (verified) break
+            check(SystemClock.elapsedRealtime() < deadline) { "verification_failed · 验证超时" }
+            SystemClock.sleep(250)
+        }
+        report(if (baseline != null) "verified · 已验证画面变化" else "verified · 已验证前台应用 $pkg")
+    }.toInt() == 1
+
+    private fun sampleFrame(png: ByteArray): IntArray {
+        val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 }
+        val bitmap = checkNotNull(android.graphics.BitmapFactory.decodeByteArray(png,0,png.size,options))
+        return try {
+            IntArray(32 * 32) { i -> bitmap.getPixel((i%32)*bitmap.width/32,(i/32)*bitmap.height/32) }
+        } finally { bitmap.recycle() }
+    }
+
+    fun restoreApp(name: String, options: JSONObject, stopped: () -> Boolean): Boolean = perform("恢复应用") {
         check(packageName.matches(name)) { "无效的 Android 包名" }
-        recoverForeground(name, {
+        if (options.has("foregroundMs")) {
+            awaitForeground(name, options.getInt("foregroundMs").coerceIn(300,60000),
+                options.optInt("intervalMs",300).coerceIn(100,2000),options.optInt("retries").coerceIn(0,3),
+                options.optBoolean("skipForeground",true),
+                { focusedPackage(textCommand("/system/bin/dumpsys","window","windows",timeoutSeconds=2)) },
+                { startApp(name) }, stopped, SystemClock::elapsedRealtime, SystemClock::sleep)
+            report("已确认前台应用 $name")
+        } else recoverForeground(name, {
             focusedPackage(textCommand("/system/bin/dumpsys", "window", "windows", timeoutSeconds = 2))
         }, { startApp(name) }, stopped, { SystemClock.sleep(300) })
     }.toInt() == 1
@@ -254,7 +308,10 @@ internal class ShellController(private val maa: Maa, private val work: File, pri
 
     private fun down(id: Int, x: Int, y: Int, pressure: Int) {
         check(id in 0..31 && id !in contacts) { "触点无效或已经按下" }
-        if (contacts.isEmpty()) touchStart = SystemClock.uptimeMillis()
+        if (contacts.isEmpty()) {
+            beforeTouch = if (verifyScreen) captureScreen(work) else null
+            touchStart = SystemClock.uptimeMillis()
+        }
         val index = contacts.size
         contacts[id] = Contact(x, y, pressure)
         try {

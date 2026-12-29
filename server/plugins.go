@@ -33,6 +33,8 @@ const restoreAppMarker = "autohub-restore-app-v1.json"
 const restoreAppHeader = "X-AutoHub-Restore-App"
 const budgetMarker = "autohub-budget-v1.json"
 const agentMarker = "autohub-agent-v1.json"
+const runtimeMarker = "autohub-runtime-v2.json"
+const runtimeHeader = "X-AutoHub-Runtime"
 const displayMarker = "autohub-display-v1.json"
 
 func isAgentArchivePath(name string) bool {
@@ -79,7 +81,7 @@ func validateArchive(data []byte) (Manifest, error) {
 	hasCoordinateMarker := false
 	var hasInstall, usesInstall bool
 	var hasAppTests, usesAppTests, hasPolicy, usesPolicy bool
-	var hasRestore, usesRestore bool
+	var hasRestore, usesRestore, hasRuntime, usesRuntime bool
 	var hasBudget, hasNested, usesNested bool
 	var hasAgent, usesAgentCustom bool
 	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget, hasV2, needsV2 bool
@@ -99,7 +101,7 @@ func validateArchive(data []byte) (Manifest, error) {
 		kind, _, isModel := modelArchivePath(name)
 		image := strings.HasPrefix(name, "image/") && strings.HasSuffix(strings.ToLower(name), ".png")
 		agentFile := isAgentArchivePath(name)
-		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != installMarker && name != coordinateMarker && name != restoreAppMarker && name != budgetMarker && name != agentMarker && name != displayMarker && name != nestedLoopMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image && !agentFile {
+		if name != "plugin.json" && name != policyMarker && name != appTestMarker && name != installMarker && name != coordinateMarker && name != restoreAppMarker && name != budgetMarker && name != agentMarker && name != displayMarker && name != runtimeMarker && name != nestedLoopMarker && name != loopScreenMarker && name != interactiveMarker && name != widgetMarker && name != widgetV2Marker && !pipeline && !isModel && !image && !agentFile {
 			return manifest, fmt.Errorf("不支持的插件文件 %s", name)
 		}
 		reader, err := file.Open()
@@ -184,6 +186,11 @@ func validateArchive(data []byte) (Manifest, error) {
 				return manifest, errors.New("Python Agent 标记无效")
 			}
 			hasAgent = true
+		} else if name == runtimeMarker {
+			if !bytes.Equal(bytes.TrimSpace(body), []byte(`{"version":2}`)) {
+				return manifest, errors.New("运行时版本无效")
+			}
+			hasRuntime = true
 		} else if name == displayMarker {
 			var dm DisplayConfig
 			if json.Unmarshal(body, &dm) != nil {
@@ -219,6 +226,9 @@ func validateArchive(data []byte) (Manifest, error) {
 					if err != nil {
 						return manifest, err
 					}
+					if authored.Policy != nil && authored.Policy.Verify {
+						usesRuntime = true
+					}
 					usesWidget = usesWidget || usesWidgetRecognition(authored)
 					needsV2 = needsV2 || usesWidgetV2(authored)
 				}
@@ -249,14 +259,17 @@ func validateArchive(data []byte) (Manifest, error) {
 				case "Custom":
 					authored, err := readPipelineNode(entry, raw, false)
 					if err == nil && name == "pipeline/workflow.json" {
-						if authored.Action == "RestoreApp" {
+						if authored.Action == "VerifyChange" || authored.Launch != nil {
+							usesRuntime = true
+						}
+						if authored.Action == "RestoreApp" || (authored.Action == "StartApp" && authored.Launch != nil) {
 							usesRestore = true
 						} else if isAppTest(authored.Action) {
 							usesAppTests = true
 							usesInstall = usesInstall || authored.Install != nil
 						} else if authored.Intervention != nil {
 							usesInteractive = true
-						} else if authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ScreenOff" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" || authored.Action == "SharedVar" {
+						} else if authored.Action == "VerifyChange" || authored.Action == "Sleep" || authored.Action == "AIAct" || authored.Action == "SetVariable" || authored.Action == "WakeUp" || authored.Action == "ScreenOff" || authored.Action == "ClearInput" || authored.Action == "TypeKeys" || authored.Action == "WebView" || authored.Action == "HttpRequest" || authored.Action == "SharedVar" {
 						} else if strings.TrimSpace(node.CustomAction) != "" {
 							usesAgentCustom = true
 						} else {
@@ -310,6 +323,9 @@ func validateArchive(data []byte) (Manifest, error) {
 	}
 	if hasInteractiveMarker != usesInteractive {
 		return manifest, errors.New("人工处理版本标记与 Pipeline 不一致")
+	}
+	if hasRuntime != usesRuntime {
+		return manifest, errors.New("操作验证能力标记与插件内容不一致")
 	}
 	if hasRestore != usesRestore {
 		return manifest, errors.New("应用恢复标记与配置不匹配")
@@ -546,6 +562,10 @@ func (s *server) download(c *gin.Context) {
 	}
 	if archiveNeedsCoordinates(version.Archive) && c.GetHeader(coordinateCapabilityHeader) != coordinateCapability {
 		fail(c, 409, "该插件使用百分比坐标，请升级 Android AutoHub")
+		return
+	}
+	if archiveHasMarker(version.Archive, runtimeMarker) && c.GetHeader(runtimeHeader) != "2" {
+		fail(c, 409, "应用启动等待或操作验证需要新版 Android AutoHub")
 		return
 	}
 	if archiveHasMarker(version.Archive, restoreAppMarker) && c.GetHeader(restoreAppHeader) != "1" {

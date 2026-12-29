@@ -1177,76 +1177,77 @@ func normalizeAssistHistory(messages []aiAssistHistoryItem, instruction string) 
 }
 
 type aiToolCall struct {
-	Completed   []int                  `json:"completed,omitempty"`
-	Query       string                 `json:"query,omitempty"`
-	Source      string                 `json:"source,omitempty"`
-	Tasks       []string               `json:"tasks,omitempty"`
-	Tool        string                 `json:"tool"`
-	DeviceID    string                 `json:"deviceId,omitempty"`
-	Keyword     string                 `json:"keyword,omitempty"`
-	Action      string                 `json:"action,omitempty"`
-	X           int                    `json:"x,omitempty"`
-	Y           int                    `json:"y,omitempty"`
-	EndX        int                    `json:"endX,omitempty"`
-	EndY        int                    `json:"endY,omitempty"`
-	Text        string                 `json:"text,omitempty"`
-	KeyCode     int                    `json:"keyCode,omitempty"`
-	Package     string                 `json:"package,omitempty"`
-	DurationMs  int                    `json:"durationMs,omitempty"`
-	Node        *WorkflowNode          `json:"node,omitempty"`
-	AfterNodeID string                 `json:"afterNodeId,omitempty"`
-	Edge        string                 `json:"edge,omitempty"`
-	SetEntry    bool                   `json:"setEntry,omitempty"`
-	From        string                 `json:"from,omitempty"`
-	To          string                 `json:"to,omitempty"`
-	NodeID      string                 `json:"nodeId,omitempty"`
-	Summary     string                 `json:"summary,omitempty"`
-	Workflow    *Workflow              `json:"workflow,omitempty"`
-	Question    string                 `json:"question,omitempty"`
-	Options     []aiUserQuestionOption `json:"options,omitempty"`
-	MultiSelect bool                   `json:"multiSelect,omitempty"`
-	AllowCustom *bool                  `json:"allowCustom,omitempty"`
-	Limit       int                    `json:"limit,omitempty"`
-	Entry       string                 `json:"entry,omitempty"`
-	DebugNode   string                 `json:"debugNode,omitempty"`
-	TimeoutSec  int                    `json:"timeoutSec,omitempty"`
-	Name        string                 `json:"name,omitempty"`
-	Width       int                    `json:"width,omitempty"`
-	Height      int                    `json:"height,omitempty"`
-	Overwrite   *bool                  `json:"overwrite,omitempty"`
-	Fresh       *bool                  `json:"fresh,omitempty"`
-	SubflowID   string                 `json:"subflowId,omitempty"`
-	Subflow     *WorkflowSubflow       `json:"subflow,omitempty"`
-	Op          string                 `json:"op,omitempty"`
-	Selector    string                 `json:"selector,omitempty"`
-	JS          string                 `json:"js,omitempty"`
-	Index       int                    `json:"index,omitempty"`
-	Command           string            `json:"command,omitempty"`
-	Cwd               string            `json:"cwd,omitempty"`
-	File              string            `json:"file,omitempty"`
-	Content           string            `json:"content,omitempty"`
-	GithubURL         string            `json:"githubUrl,omitempty"`
-	Ref               string            `json:"ref,omitempty"`
-	ImportToken       string            `json:"importToken,omitempty"`
-	Groups            []string          `json:"groups,omitempty"`
-	OptionValues      map[string]string `json:"optionValues,omitempty"`
-	DisplayMode       string            `json:"displayMode,omitempty"`
-	IncludeAgent      *bool             `json:"includeAgent,omitempty"`
-	PruneUnusedImages *bool             `json:"pruneUnusedImages,omitempty"`
-	PluginID          string            `json:"pluginId,omitempty"`
-	Version           string            `json:"version,omitempty"`
-	PublishNow         *bool                `json:"publishNow,omitempty"`
-	Orientation        string               `json:"orientation,omitempty"`
-	OrchestrationID    string               `json:"orchestrationId,omitempty"`
-	OrchestrationRunID string               `json:"orchestrationRunId,omitempty"`
-	Description        string               `json:"description,omitempty"`
-	Stages             []OrchestrationStage `json:"stages,omitempty"`
-	Vars               map[string]string    `json:"vars,omitempty"`
-	Wait               *bool                `json:"wait,omitempty"`
-	Namespace          string               `json:"namespace,omitempty"`
-	Key                string               `json:"key,omitempty"`
-	Value              string               `json:"value,omitempty"`
-	TTLSeconds         int                  `json:"ttlSeconds,omitempty"`
+	RunID              string                 `json:"runId,omitempty"`
+	Completed          []int                  `json:"completed,omitempty"`
+	Query              string                 `json:"query,omitempty"`
+	Source             string                 `json:"source,omitempty"`
+	Tasks              []string               `json:"tasks,omitempty"`
+	Tool               string                 `json:"tool"`
+	DeviceID           string                 `json:"deviceId,omitempty"`
+	Keyword            string                 `json:"keyword,omitempty"`
+	Action             string                 `json:"action,omitempty"`
+	X                  int                    `json:"x,omitempty"`
+	Y                  int                    `json:"y,omitempty"`
+	EndX               int                    `json:"endX,omitempty"`
+	EndY               int                    `json:"endY,omitempty"`
+	Text               string                 `json:"text,omitempty"`
+	KeyCode            int                    `json:"keyCode,omitempty"`
+	Package            string                 `json:"package,omitempty"`
+	DurationMs         int                    `json:"durationMs,omitempty"`
+	Node               *WorkflowNode          `json:"node,omitempty"`
+	AfterNodeID        string                 `json:"afterNodeId,omitempty"`
+	Edge               string                 `json:"edge,omitempty"`
+	SetEntry           bool                   `json:"setEntry,omitempty"`
+	From               string                 `json:"from,omitempty"`
+	To                 string                 `json:"to,omitempty"`
+	NodeID             string                 `json:"nodeId,omitempty"`
+	Summary            string                 `json:"summary,omitempty"`
+	Workflow           *Workflow              `json:"workflow,omitempty"`
+	Question           string                 `json:"question,omitempty"`
+	Options            []aiUserQuestionOption `json:"options,omitempty"`
+	MultiSelect        bool                   `json:"multiSelect,omitempty"`
+	AllowCustom        *bool                  `json:"allowCustom,omitempty"`
+	Limit              int                    `json:"limit,omitempty"`
+	Entry              string                 `json:"entry,omitempty"`
+	DebugNode          string                 `json:"debugNode,omitempty"`
+	TimeoutSec         int                    `json:"timeoutSec,omitempty"`
+	Name               string                 `json:"name,omitempty"`
+	Width              int                    `json:"width,omitempty"`
+	Height             int                    `json:"height,omitempty"`
+	Overwrite          *bool                  `json:"overwrite,omitempty"`
+	Fresh              *bool                  `json:"fresh,omitempty"`
+	SubflowID          string                 `json:"subflowId,omitempty"`
+	Subflow            *WorkflowSubflow       `json:"subflow,omitempty"`
+	Op                 string                 `json:"op,omitempty"`
+	Selector           string                 `json:"selector,omitempty"`
+	JS                 string                 `json:"js,omitempty"`
+	Index              int                    `json:"index,omitempty"`
+	Command            string                 `json:"command,omitempty"`
+	Cwd                string                 `json:"cwd,omitempty"`
+	File               string                 `json:"file,omitempty"`
+	Content            string                 `json:"content,omitempty"`
+	GithubURL          string                 `json:"githubUrl,omitempty"`
+	Ref                string                 `json:"ref,omitempty"`
+	ImportToken        string                 `json:"importToken,omitempty"`
+	Groups             []string               `json:"groups,omitempty"`
+	OptionValues       map[string]string      `json:"optionValues,omitempty"`
+	DisplayMode        string                 `json:"displayMode,omitempty"`
+	IncludeAgent       *bool                  `json:"includeAgent,omitempty"`
+	PruneUnusedImages  *bool                  `json:"pruneUnusedImages,omitempty"`
+	PluginID           string                 `json:"pluginId,omitempty"`
+	Version            string                 `json:"version,omitempty"`
+	PublishNow         *bool                  `json:"publishNow,omitempty"`
+	Orientation        string                 `json:"orientation,omitempty"`
+	OrchestrationID    string                 `json:"orchestrationId,omitempty"`
+	OrchestrationRunID string                 `json:"orchestrationRunId,omitempty"`
+	Description        string                 `json:"description,omitempty"`
+	Stages             []OrchestrationStage   `json:"stages,omitempty"`
+	Vars               map[string]string      `json:"vars,omitempty"`
+	Wait               *bool                  `json:"wait,omitempty"`
+	Namespace          string                 `json:"namespace,omitempty"`
+	Key                string                 `json:"key,omitempty"`
+	Value              string                 `json:"value,omitempty"`
+	TTLSeconds         int                    `json:"ttlSeconds,omitempty"`
 }
 
 func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRecentRuns bool, hasDraftDebug bool, hasCropTemplate bool, hasTestRecognition bool) []aiToolDefinition {
@@ -1467,6 +1468,7 @@ func buildAssistTools(readOnlyMode bool, deviceCtx *aiAssistDeviceContext, hasRe
 	}
 
 	if deviceCtx != nil && deviceCtx.ExecuteTool != nil {
+		tools = append(tools, runtimeTools(!readOnlyMode && deviceCtx.AllowControl && deviceCtx.SupportsControl)...)
 		tools = append(tools,
 			aiToolDefinition{
 				Type: "function",
@@ -2418,6 +2420,8 @@ func formatOcrSnapshotForLLM(data *ocrSnapshotData) (summary string, text string
 func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allowShell bool, onScreenshot func([]byte)) func(ctx context.Context, call aiToolCall) aiToolOutput {
 	return func(ctx context.Context, call aiToolCall) aiToolOutput {
 		switch call.Tool {
+		case "get_runtime_environment", "get_execution_state", "recover_device", "get_display_state", "get_foreground_app", "inspect_coordinates", "diagnose_run":
+			return s.runtimeDiagnostic(ctx, deviceID, call, allowControl)
 		case "capture_widgets":
 			data, err := s.captureWidgetSnapshotSync(ctx, deviceID)
 			if err != nil {
@@ -2547,8 +2551,8 @@ func (s *server) makeDeviceToolExecutor(deviceID string, allowControl bool, allo
 			}
 			return aiToolOutput{
 				OK:         true,
-				Summary:    "执行成功",
-				TextForLLM: fmt.Sprintf("真机操作已成功执行（%s）。如需确认页面变化，可继续调用 capture_widgets 或 capture_ocr 查看最新画面。", describeToolCall(call)),
+				Summary:    "已下发，效果未验证",
+				TextForLLM: fmt.Sprintf("真机操作已下发，业务效果未验证（%s）。如需确认页面变化，可继续调用 capture_widgets 或 capture_ocr 查看最新画面。", describeToolCall(call)),
 			}
 
 		case "device_shell":

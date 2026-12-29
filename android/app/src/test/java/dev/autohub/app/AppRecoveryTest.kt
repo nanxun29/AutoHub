@@ -21,4 +21,21 @@ class AppRecoveryTest {
         check(runCatching { recoverForeground("com.app", { null }, { launches++ }, { false }, {}) }.isFailure)
         check(launches == 2)
     }
+
+    @Test fun foregroundRetriesAndSkip() {
+        var time = 0L
+        var launches = 0
+        fun attempt() = awaitForeground("com.app",600,200,1,true,
+            { if (launches == 2) "com.app" else "com.other" },{ launches++ },{false},{time},{time+=it})
+        attempt()
+        attempt()
+        check(launches == 2 && time == 600L)
+        check(!screenChanged(IntArray(100),IntArray(100){if(it==0) 255 else 0}))
+        check(screenChanged(IntArray(100),IntArray(100){if(it<2) 255 else 0}))
+    }
+
+    @Test fun displayOrientation() {
+        val spec = DisplayOverrideSpec("force_16_9",720,1280,"landscape")
+        check(spec.matches(1280,720) && !spec.matches(720,1280) && !spec.matches(1080,2280))
+    }
 }

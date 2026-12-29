@@ -6,6 +6,7 @@ const policyMarker = "autohub-policy-v1.json"
 const policyHeader = "X-AutoHub-Policy"
 
 type RecognitionPolicy struct {
+	Verify     bool         `json:"verify,omitempty"`
 	Cases      []SwitchCase `json:"cases,omitempty"`
 	Mode       string       `json:"mode"`
 	Miss       string       `json:"miss"`

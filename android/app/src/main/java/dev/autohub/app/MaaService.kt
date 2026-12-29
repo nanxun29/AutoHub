@@ -196,10 +196,18 @@ class MaaService : IMaaService.Stub() {
                 }
                 if (synchronized(handles) { stopped }) 0 else 1
             }
+            val verifyChangeAction = CustomAction { _, _, _, _, params, _, _, _ ->
+                runCatching {
+                    val cfg = org.json.JSONObject(params.getString(0, "UTF-8"))
+                    if (local.verifyChange(cfg.optString("package"),cfg.optInt("timeoutMs",5000).coerceIn(300,60000)) {
+                        synchronized(handles) { stopped }
+                    }) 1.toByte() else 0.toByte()
+                }.getOrDefault(0.toByte())
+            }
             val restoreAppAction = CustomAction { _, _, _, _, params, _, _, _ ->
                 runCatching {
-                    val pkg = org.json.JSONObject(params.getString(0, "UTF-8")).getString("package")
-                    if (local.restoreApp(pkg) { synchronized(handles) { stopped } }) 1.toByte() else 0.toByte()
+                    val options = org.json.JSONObject(params.getString(0, "UTF-8"))
+                    if (local.restoreApp(options.getString("package"), options) { synchronized(handles) { stopped } }) 1.toByte() else 0.toByte()
                 }.getOrDefault(0.toByte())
             }
             val wakeUpAction = CustomAction { _, _, _, _, params, _, _, _ ->
@@ -527,6 +535,7 @@ class MaaService : IMaaService.Stub() {
                 check(maa.MaaResourceRegisterCustomAction(resource, SET_VAR_ACTION, setVarAction, null).toInt() != 0) {
                     "无法注册内置变量设置动作"
                 }
+                check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubVerifyChangeV1", verifyChangeAction, null).toInt() != 0)
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubRestoreAppV1", restoreAppAction, null).toInt() != 0)
                 check(maa.MaaResourceRegisterCustomAction(resource, "AutoHubWakeUp", wakeUpAction, null).toInt() != 0) {
                     "无法注册内置亮屏动作"
@@ -598,7 +607,9 @@ class MaaService : IMaaService.Stub() {
                                 active = maa to tasker
                                 maa.MaaTaskerPostTask(tasker, startNode, "{}")
                             }
-                            if (task != 0L && maa.MaaTaskerWait(tasker, task) == SUCCEEDED) break
+                            val success = task != 0L && maa.MaaTaskerWait(tasker, task) == SUCCEEDED
+                            policies.verificationFailure?.let { error(it) }
+                            if (success) break
                             check(isolated.isNotEmpty() && startNode != isolated) { "Maa Pipeline 执行失败或已停止" }
                             diagnostics.stage("上游识别失败「$startNode」，请调整页面后重试或停止")
                             while (!synchronized(handles) { stopped } && intervention.holdStage("重试识别 · $startNode")) {
@@ -620,6 +631,7 @@ class MaaService : IMaaService.Stub() {
                 maa.MaaResourceDestroy(resource)
                 maa.close()
                 java.lang.ref.Reference.reachabilityFence(sharedVarAction)
+                java.lang.ref.Reference.reachabilityFence(verifyChangeAction)
                 java.lang.ref.Reference.reachabilityFence(restoreAppAction)
                 java.lang.ref.Reference.reachabilityFence(checkAndroid)
                 java.lang.ref.Reference.reachabilityFence(sleepAction)

@@ -141,7 +141,11 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
                     } else stage("循环「${display(head)}」· $status（$count 轮）")
                 } else if (!isInternal(id) && id !in loopHeads && !isDoNothing(id)) {
                     val prefix = if (id in listenerIds) "全局监听" else "节点"
-                    stage("$prefix「$name」· ${action(id)}成功")
+                    val status = when (type(nodes[id],"action").lowercase(Locale.ROOT)) {
+                        "click","longpress","swipe","multiswipe","startapp" -> "已下发，效果未验证 · dispatched"
+                        else -> "成功"
+                    }
+                    stage("$prefix「$name」· ${action(id)}$status")
                 }
             }
             "Node.Action.Failed" -> {
@@ -155,7 +159,8 @@ internal class PipelineDiagnostics(private val report: (String) -> Unit) {
                 if (!hit) {
                     if (!isInternal(id) && id !in loopHeads) {
                         val spent = if (wait.isEmpty()) name else wait
-                        stage("识别超时或未命中「$spent」")
+                        val hint = if (type(nodes[id],"recognition") == "DirectHit") " · 直接命中不校验页面，请检查后继条件和截图尺寸" else ""
+                        stage("识别超时或未命中「$spent」$hint")
                     }
                     branch = true
                 }

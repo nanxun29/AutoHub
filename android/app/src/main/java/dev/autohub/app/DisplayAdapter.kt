@@ -17,55 +17,62 @@ internal data class DisplayOverrideSpec(
 internal object DisplayAdapter {
     private const val RECOVERY_FILE = "autohub-display-override.json"
 
-    fun readPluginDisplaySpec(archive: File): DisplayOverrideSpec? = runCatching {
+    fun readPluginDisplaySpec(archive: File): DisplayOverrideSpec? =
         ZipFile(archive).use { zip ->
-            val entry = zip.getEntry(DISPLAY_MARKER) ?: return@use null
-            val obj = JSONObject(zip.getInputStream(entry).bufferedReader().use { it.readText() })
+            val entry = zip.getEntry(DISPLAY_MARKER)
+            val obj = if (entry != null) JSONObject(zip.getInputStream(entry).bufferedReader().use { it.readText() })
+                else JSONObject(zip.getInputStream(zip.getEntry("plugin.json") ?: return@use null)
+                    .bufferedReader().use { it.readText() }).optJSONObject("display") ?: return@use null
             val mode = obj.optString("mode").trim()
             if (mode.isEmpty() || mode == "none") return@use null
             val width = obj.optInt("width", 720).coerceIn(360, 2160)
             val height = obj.optInt("height", 1280).coerceIn(640, 3840)
             val orientation = obj.optString("orientation", "landscape").trim()
+            if (mode=="force_16_9") require(width*16==height*9 && orientation in listOf("portrait","landscape")) { "16:9 配置无效" }
             DisplayOverrideSpec(mode, width, height, orientation)
         }
-    }.getOrNull()
+
 
     fun hasPendingRecovery(context: Context): Boolean = File(context.filesDir, RECOVERY_FILE).isFile
 
     suspend fun recoverIfNeeded(context: Context, maa: MaaConnection) = withContext(NonCancellable) {
         val marker = File(context.filesDir, RECOVERY_FILE)
         if (!marker.isFile) return@withContext
-        val saved = runCatching { JSONObject(marker.readText()) }.getOrNull()
-        val ok = runCatching {
-            val payload = JSONObject().put("action", "reset_display")
-            if (saved != null) {
-                if (saved.has("accel")) payload.put("accel", saved.optString("accel"))
-                if (saved.has("rotation")) payload.put("rotation", saved.optString("rotation"))
-            }
-            maa.remoteAction(payload.toString())
-        }.isSuccess
-        if (ok) {
-            marker.delete()
-        }
+        val saved = JSONObject(marker.readText())
+        maa.remoteAction(saved.put("action", "reset_display").toString())
+        check(marker.delete()) { "无法清理显示恢复记录" }
     }
 
-    suspend fun apply(context: Context, maa: MaaConnection, spec: DisplayOverrideSpec): Boolean {
-        if (spec.mode != "force_16_9") return false
+    suspend fun apply(context: Context, maa: MaaConnection, spec: DisplayOverrideSpec): String {
         val marker = File(context.filesDir, RECOVERY_FILE)
-        // Write recovery marker BEFORE modifying display so any crash/partial failure still triggers restore.
-        runCatching { marker.writeText(JSONObject().toString()) }
-        val payload = JSONObject()
-            .put("action", "set_display")
-            .put("width", spec.width)
-            .put("height", spec.height)
-            .put("orientation", spec.orientation)
-        val raw = maa.remoteAction(payload.toString())
-        val saved = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
-        runCatching { marker.writeText(saved.toString()) }
-        return true
-    }
-
-    suspend fun restore(context: Context, maa: MaaConnection) {
-        recoverIfNeeded(context, maa)
+        check(!marker.exists()) { "上次显示配置尚未恢复" }
+        val saved = JSONObject(maa.remoteAction("""{"action":"display_state"}"""))
+        check(saved.getString("accel") in listOf("0","1","null") && saved.getString("rotation") in listOf("0","1","2","3","null")) {
+            "无法备份旋转配置"
+        }
+        saved.remove("foreground")
+        val temp = File(context.filesDir, "$RECOVERY_FILE.tmp")
+        temp.outputStream().use { it.write(saved.toString().toByteArray()); it.fd.sync() }
+        check(temp.renameTo(marker)) { "无法保存显示恢复记录" }
+        maa.remoteAction(JSONObject().put("action","set_display").put("width",spec.width)
+            .put("height",spec.height).put("orientation",spec.orientation).toString())
+        val png = File.createTempFile("display-", ".png", context.cacheDir)
+        try {
+            var last = ""
+            var matches = 0
+            repeat(10) {
+                kotlinx.coroutines.delay(200)
+                maa.screenshot(png)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(png.path, bounds)
+                last = "${bounds.outWidth}x${bounds.outHeight}"
+                matches = if (spec.matches(bounds.outWidth,bounds.outHeight)) matches + 1 else 0
+                if (matches == 2) return "原始配置 $saved，切换后截图 $last"
+            }
+            error("16:9 显示未就绪，实际截图 $last，目标 $spec")
+        } finally { png.delete() }
     }
 }
+
+internal fun DisplayOverrideSpec.matches(w:Int,h:Int):Boolean =
+    if (orientation == "landscape") w == height && h == width else w == width && h == height
