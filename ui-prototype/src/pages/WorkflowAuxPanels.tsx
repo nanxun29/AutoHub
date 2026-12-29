@@ -2,7 +2,7 @@ import { ArrowRightOutlined, PlusOutlined, RightOutlined } from '@ant-design/ico
 import { Button, Flex, Input, InputNumber, Select } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, type Device } from '../api';
-import type { AIConfigItem } from './AISettings';
+import { buildGroupedModelOptions, type AIConfigItem } from './AISettings';
 import { WebViewPickerModal } from './WebViewPicker';
 import { Field } from './WorkflowRecognition';
 
@@ -133,7 +133,7 @@ export function AIActFields({ value, update }: { value?: AIActSpec; update: (val
         placeholder="使用全局默认视觉模型"
         value={current.configId || undefined}
         onChange={(configId) => update({ ...current, configId: configId ?? '' })}
-        options={configs.map((c) => ({ value: c.id, label: `${c.name} (${c.model})` }))}
+        options={buildGroupedModelOptions(configs)}
       />
     </Field>
   </>;

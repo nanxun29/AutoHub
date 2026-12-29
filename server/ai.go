@@ -29,6 +29,7 @@ import (
 
 type AIConfig struct {
 	ID            string    `gorm:"primaryKey" json:"id"`
+	ProviderID    string    `json:"providerId"`
 	Name          string    `json:"name"`
 	BaseURL       string    `json:"baseUrl"`
 	APIKey        string    `json:"-"`
@@ -44,6 +45,8 @@ func (AIConfig) TableName() string { return "ai_configs" }
 
 type aiConfigView struct {
 	ID            string    `json:"id"`
+	ProviderID    string    `json:"providerId"`
+	ProviderName  string    `json:"providerName,omitempty"`
 	Name          string    `json:"name"`
 	BaseURL       string    `json:"baseUrl"`
 	HasAPIKey     bool      `json:"hasApiKey"`
@@ -68,17 +71,24 @@ func maskAPIKey(key string) string {
 }
 
 func (c AIConfig) view() aiConfigView {
+	return c.viewWithProvider("")
+}
+
+func (c AIConfig) viewWithProvider(providerName string) aiConfigView {
 	return aiConfigView{
-		ID:         c.ID,
-		Name:       c.Name,
-		BaseURL:    c.BaseURL,
-		HasAPIKey:  strings.TrimSpace(c.APIKey) != "",
-		APIKeyHint: maskAPIKey(c.APIKey),
-		Model:      c.Model,
-		Vision:     c.Vision,
-		MaxTokens:  c.MaxTokens, ContextWindow: c.ContextWindow,
-		IsDefault: c.IsDefault,
-		UpdatedAt: c.UpdatedAt,
+		ID:            c.ID,
+		ProviderID:    c.ProviderID,
+		ProviderName:  providerName,
+		Name:          c.Name,
+		BaseURL:       c.BaseURL,
+		HasAPIKey:     strings.TrimSpace(c.APIKey) != "",
+		APIKeyHint:    maskAPIKey(c.APIKey),
+		Model:         c.Model,
+		Vision:        c.Vision,
+		MaxTokens:     c.MaxTokens,
+		ContextWindow: c.ContextWindow,
+		IsDefault:     c.IsDefault,
+		UpdatedAt:     c.UpdatedAt,
 	}
 }
 
@@ -92,14 +102,30 @@ func validAIBaseURL(raw string) bool {
 
 func (s *server) listAIConfigs(c *gin.Context) {
 	noStore(c)
+	ctx := c.Request.Context()
+	if err := s.ensureAIProvidersMigrated(ctx); err != nil {
+		internal(c, err)
+		return
+	}
 	var rows []AIConfig
-	if err := s.db.WithContext(c.Request.Context()).Order("is_default DESC, updated_at DESC").Find(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Order("is_default DESC, updated_at DESC").Find(&rows).Error; err != nil {
+		internal(c, err)
+		return
+	}
+	provMap, err := s.loadProviderMap(ctx)
+	if err != nil {
 		internal(c, err)
 		return
 	}
 	out := make([]aiConfigView, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, r.view())
+		pName := ""
+		if p, ok := provMap[r.ProviderID]; ok {
+			pName = p.Name
+			r.BaseURL = p.BaseURL
+			r.APIKey = p.APIKey
+		}
+		out = append(out, r.viewWithProvider(pName))
 	}
 	c.JSON(200, gin.H{"configs": out})
 }
@@ -108,6 +134,7 @@ func (s *server) saveAIConfig(c *gin.Context) {
 	noStore(c)
 	c.Request.Body = httpMax(c, 32<<10)
 	var input struct {
+		ProviderID    string `json:"providerId"`
 		Name          string `json:"name"`
 		BaseURL       string `json:"baseUrl"`
 		APIKey        string `json:"apiKey"`
@@ -122,20 +149,20 @@ func (s *server) saveAIConfig(c *gin.Context) {
 		fail(c, 400, "AI 模型配置参数无效")
 		return
 	}
+	input.ProviderID = strings.TrimSpace(input.ProviderID)
 	input.Name = strings.TrimSpace(input.Name)
 	input.BaseURL = strings.TrimRight(strings.TrimSpace(input.BaseURL), "/")
 	input.Model = strings.TrimSpace(input.Model)
 	input.APIKey = strings.TrimSpace(input.APIKey)
-	if input.Name == "" || len(input.Name) > 80 {
-		fail(c, 400, "请填写 1-80 字的配置名称")
-		return
-	}
-	if !validAIBaseURL(input.BaseURL) || len(input.BaseURL) > 512 {
-		fail(c, 400, "请填写有效的 http/https Base URL")
-		return
-	}
 	if input.Model == "" || len(input.Model) > 120 {
 		fail(c, 400, "请填写模型名称（例如 qwen-vl-max、gpt-4o、glm-4v-plus）")
+		return
+	}
+	if input.Name == "" {
+		input.Name = input.Model
+	}
+	if len(input.Name) > 80 {
+		fail(c, 400, "请填写 1-80 字的配置名称")
 		return
 	}
 	if input.ContextWindow != 0 && (input.ContextWindow < 4096 || input.ContextWindow > 4000000) {
@@ -151,23 +178,58 @@ func (s *server) saveAIConfig(c *gin.Context) {
 		vision = *input.Vision
 	}
 	id := strings.TrimSpace(c.Param("id"))
+	if id == "" && input.ProviderID == "" && (!validAIBaseURL(input.BaseURL) || len(input.BaseURL) > 512) {
+		fail(c, 400, "请填写有效的 http/https Base URL")
+		return
+	}
+	if input.BaseURL != "" && (!validAIBaseURL(input.BaseURL) || len(input.BaseURL) > 512) {
+		fail(c, 400, "请填写有效的 http/https Base URL")
+		return
+	}
 	var saved AIConfig
+	var providerName string
 	err := s.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Model(&AIConfig{}).Count(&count).Error; err != nil {
 			return err
 		}
 		if id == "" {
+			var prov AIProvider
+			if input.ProviderID != "" {
+				if err := tx.First(&prov, "id = ?", input.ProviderID).Error; err != nil {
+					return err
+				}
+			} else {
+				// Legacy POST /ai/configs: reuse matching provider by (base_url, api_key) or create one.
+				if err := tx.Where("base_url = ? AND api_key = ?", input.BaseURL, input.APIKey).First(&prov).Error; err != nil {
+					if !errors.Is(err, gorm.ErrRecordNotFound) {
+						return err
+					}
+					prov = AIProvider{
+						ID:        randomID(),
+						Name:      input.Name,
+						BaseURL:   input.BaseURL,
+						APIKey:    input.APIKey,
+						UpdatedAt: time.Now(),
+					}
+					if err := tx.Create(&prov).Error; err != nil {
+						return err
+					}
+				}
+			}
+			providerName = prov.Name
 			saved = AIConfig{
-				ID:        randomID(),
-				Name:      input.Name,
-				BaseURL:   input.BaseURL,
-				APIKey:    input.APIKey,
-				Model:     input.Model,
-				Vision:    vision,
-				MaxTokens: input.MaxTokens, ContextWindow: input.ContextWindow,
-				IsDefault: input.IsDefault || count == 0,
-				UpdatedAt: time.Now(),
+				ID:            randomID(),
+				ProviderID:    prov.ID,
+				Name:          input.Name,
+				BaseURL:       prov.BaseURL,
+				APIKey:        prov.APIKey,
+				Model:         input.Model,
+				Vision:        vision,
+				MaxTokens:     input.MaxTokens,
+				ContextWindow: input.ContextWindow,
+				IsDefault:     input.IsDefault || count == 0,
+				UpdatedAt:     time.Now(),
 			}
 			if saved.IsDefault {
 				if err := tx.Model(&AIConfig{}).Where("is_default = true").Update("is_default", false).Error; err != nil {
@@ -180,15 +242,47 @@ func (s *server) saveAIConfig(c *gin.Context) {
 			return err
 		}
 		saved.Name = input.Name
-		saved.BaseURL = input.BaseURL
 		saved.Model = input.Model
 		saved.Vision = vision
 		saved.MaxTokens = input.MaxTokens
 		saved.ContextWindow = input.ContextWindow
-		if input.ClearKey {
-			saved.APIKey = ""
-		} else if input.APIKey != "" {
-			saved.APIKey = input.APIKey
+		if input.ProviderID != "" && input.ProviderID != saved.ProviderID {
+			var prov AIProvider
+			if err := tx.First(&prov, "id = ?", input.ProviderID).Error; err != nil {
+				return err
+			}
+			saved.ProviderID = prov.ID
+			saved.BaseURL = prov.BaseURL
+			saved.APIKey = prov.APIKey
+			providerName = prov.Name
+		} else if saved.ProviderID != "" {
+			var prov AIProvider
+			if err := tx.First(&prov, "id = ?", saved.ProviderID).Error; err == nil {
+				providerName = prov.Name
+				// If caller explicitly passed baseUrl/apiKey/clearApiKey (legacy PUT /ai/configs/:id),
+				// keep provider and sibling models in sync only when baseUrl/key changed.
+				if input.BaseURL != "" {
+					saved.BaseURL = input.BaseURL
+				} else {
+					saved.BaseURL = prov.BaseURL
+				}
+				if input.ClearKey {
+					saved.APIKey = ""
+				} else if input.APIKey != "" {
+					saved.APIKey = input.APIKey
+				} else {
+					saved.APIKey = prov.APIKey
+				}
+			}
+		} else {
+			if input.BaseURL != "" {
+				saved.BaseURL = input.BaseURL
+			}
+			if input.ClearKey {
+				saved.APIKey = ""
+			} else if input.APIKey != "" {
+				saved.APIKey = input.APIKey
+			}
 		}
 		saved.UpdatedAt = time.Now()
 		if input.IsDefault {
@@ -204,7 +298,7 @@ func (s *server) saveAIConfig(c *gin.Context) {
 	if report(c, err) {
 		return
 	}
-	c.JSON(200, saved.view())
+	c.JSON(200, saved.viewWithProvider(providerName))
 }
 
 func (s *server) deleteAIConfig(c *gin.Context) {
@@ -232,6 +326,17 @@ func (s *server) deleteAIConfig(c *gin.Context) {
 	c.Status(204)
 }
 
+func (s *server) hydrateAIConfigProvider(ctx context.Context, cfg *AIConfig) {
+	if cfg == nil || strings.TrimSpace(cfg.ProviderID) == "" {
+		return
+	}
+	var prov AIProvider
+	if err := s.db.WithContext(ctx).First(&prov, "id = ?", cfg.ProviderID).Error; err == nil {
+		cfg.BaseURL = prov.BaseURL
+		cfg.APIKey = prov.APIKey
+	}
+}
+
 func (s *server) resolveAIConfig(ctx context.Context, configID string, preferVision bool) (AIConfig, error) {
 	var cfg AIConfig
 	id := strings.TrimSpace(configID)
@@ -242,11 +347,13 @@ func (s *server) resolveAIConfig(ctx context.Context, configID string, preferVis
 			}
 			return cfg, err
 		}
+		s.hydrateAIConfigProvider(ctx, &cfg)
 		return cfg, nil
 	}
 	q := s.db.WithContext(ctx).Order("is_default DESC, updated_at DESC")
 	if preferVision {
 		if err := q.Where("vision = true").First(&cfg).Error; err == nil {
+			s.hydrateAIConfigProvider(ctx, &cfg)
 			return cfg, nil
 		}
 	}
@@ -256,6 +363,7 @@ func (s *server) resolveAIConfig(ctx context.Context, configID string, preferVis
 		}
 		return cfg, err
 	}
+	s.hydrateAIConfigProvider(ctx, &cfg)
 	return cfg, nil
 }
 

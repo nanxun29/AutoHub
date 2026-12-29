@@ -58,7 +58,7 @@ import { api, json, online, type Device, type Manifest } from '../api';
 import { useResponsiveAIDrawer } from './console/useSoftKeyboard';
 import './AIAssistModal.css';
 import {readAssistantStream} from './assistantStream';
-import type { AIConfigItem } from './AISettings';
+import { buildGroupedModelOptions, type AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
 
 type WorkflowPayload = { manifest: Manifest; nodes: any[]; subflows?: any[]; agentFiles?: Record<string, string> };
@@ -4038,7 +4038,7 @@ export default function AIAssistModal({
               styles={{popup:{root:{maxWidth:'85vw'}}}}
               value={configId}
               onChange={setConfigId}
-              options={configs.map((c) => ({ value: c.id, name: c.name, label: `${c.name} (${c.model})` }))}
+              options={buildGroupedModelOptions(configs)}
             />
           )}
             <div className="ai-send-controls">

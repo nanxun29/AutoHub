@@ -36,7 +36,8 @@ var projectParts = []archivePart{
 	{"plugins", "workflow_blobs", "digest,content", "WHERE EXISTS(SELECT 1 FROM workflow_history_assets a WHERE a.digest=workflow_blobs.digest)"},
 	{"plugins", "workflow_history_assets", "plugin_id,revision,kind,name,width,height,digest", ""},
 	{"memory", "project_memories", "id,plugin_id,content,source,revision,updated_at,expires_at", ""},
-	{"config", "ai_configs", "id,name,base_url,api_key,model,vision,is_default,updated_at,max_tokens,context_window", ""},
+	{"config", "ai_providers", "id,name,base_url,api_key,updated_at", ""},
+	{"config", "ai_configs", "id,provider_id,name,base_url,api_key,model,vision,is_default,updated_at,max_tokens,context_window", ""},
 	{"config", "ai_search_settings", "id,enabled,provider,searxng_url,tavily_api_key,custom_url,custom_headers,updated_at", ""},
 	{"config", "ai_sandbox_settings", "id,enabled,base_url,api_key,updated_at", ""},
 	{"config", "global_secrets", "name,value,is_secret,description,updated_at", ""},
@@ -286,7 +287,7 @@ func prepareBackupRows(tx *gorm.DB, part archivePart, selected map[string]bool, 
 		predicate = "EXISTS (SELECT 1 FROM " + part.table + " x WHERE x.id=t.id)"
 	case "schedules", "notification_receivers":
 		predicate = "EXISTS (SELECT 1 FROM " + part.table + " x WHERE x.id=t.id OR x.name=t.name)"
-	case "ai_configs", "ai_search_settings", "ai_sandbox_settings":
+	case "ai_providers", "ai_configs", "ai_search_settings", "ai_sandbox_settings":
 		predicate = "EXISTS (SELECT 1 FROM " + part.table + " x WHERE x.id=t.id)"
 	case "global_secrets":
 		predicate = "EXISTS (SELECT 1 FROM global_secrets x WHERE x.name=t.name)"
@@ -312,6 +313,10 @@ func prepareBackupRows(tx *gorm.DB, part archivePart, selected map[string]bool, 
 		return err
 	}
 	switch part.table {
+	case "ai_providers":
+		if !secrets {
+			return tx.Exec("UPDATE import_ai_providers SET api_key=''").Error
+		}
 	case "ai_configs":
 		if !secrets {
 			if err := tx.Exec("UPDATE import_ai_configs SET api_key=''").Error; err != nil {

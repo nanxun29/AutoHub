@@ -60,6 +60,9 @@ var aiMaxTokensSchema string
 //go:embed orchestrations_schema.sql
 var orchestrationsSchema string
 
+//go:embed ai_providers_schema.sql
+var aiProvidersSchema string
+
 type server struct {
 	uninstallPeers sync.Map
 	launchers      sync.Map // device ID -> *launcherPeer
@@ -160,7 +163,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema, "ALTER TABLE pairing_codes ADD COLUMN IF NOT EXISTS target_device_id text NOT NULL DEFAULT ''", globalSecretsSchema, webhooksSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS auto_update_plugins boolean NOT NULL DEFAULT true", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pre_hook jsonb, ADD COLUMN IF NOT EXISTS post_hook jsonb", orchestrationsSchema, "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true"} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema, "ALTER TABLE pairing_codes ADD COLUMN IF NOT EXISTS target_device_id text NOT NULL DEFAULT ''", globalSecretsSchema, webhooksSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS auto_update_plugins boolean NOT NULL DEFAULT true", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pre_hook jsonb, ADD COLUMN IF NOT EXISTS post_hook jsonb", orchestrationsSchema, "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true", aiProvidersSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -323,6 +326,13 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.POST("/plugins/:id/ai-sessions/:sessionId/runs", s.startAISessionRun)
 	admin.GET("/plugins/:id/ai-sessions/:sessionId/stream", s.streamAISessionRun)
 	admin.POST("/plugins/:id/ai-sessions/:sessionId/stop", s.stopAISessionRun)
+	admin.GET("/ai/providers", s.listAIProviders)
+	admin.POST("/ai/providers", s.saveAIProvider)
+	admin.PUT("/ai/providers/:id", s.saveAIProvider)
+	admin.DELETE("/ai/providers/:id", s.deleteAIProvider)
+	admin.POST("/ai/providers/:id/models", s.addAIProviderModel)
+	admin.POST("/ai/providers/fetch-models", s.fetchAIProviderModels)
+	admin.POST("/ai/providers/:id/fetch-models", s.fetchAIProviderModels)
 	admin.GET("/ai/configs", s.listAIConfigs)
 	admin.POST("/ai/configs", s.saveAIConfig)
 	admin.PUT("/ai/configs/:id", s.saveAIConfig)

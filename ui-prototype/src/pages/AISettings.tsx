@@ -4,15 +4,19 @@ import {
   ArrowUpOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
+  CloudDownloadOutlined,
   CodeOutlined,
+  DeleteOutlined,
   DownOutlined as MenuIcon,
   EditOutlined as EditIcon,
   GlobalOutlined,
   LoadingOutlined,
+  PlusOutlined,
   RobotOutlined,
 } from '@ant-design/icons';
 import {
   App,
+  AutoComplete,
   Button,
   Card,
   Checkbox,
@@ -31,7 +35,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, displayTime, json } from '../api';
 import { HubEmptyState, InlineHelp, MetaText, UnifiedErrorPanel, scrollToFirstFormError } from './console/feedback';
 import { ACTION_ICONS } from './console/icons';
@@ -39,6 +43,8 @@ import { buildConfirmCopy, formatDuration, sanitizeSensitiveText } from './conso
 
 export type AIConfigItem = {
   id: string;
+  providerId?: string;
+  providerName?: string;
   name: string;
   baseUrl: string;
   hasApiKey: boolean;
@@ -51,22 +57,103 @@ export type AIConfigItem = {
   updatedAt: string;
 };
 
-type ProviderPreset = {
-  key: string;
-  label: string;
+export type AIProviderItem = {
+  id: string;
   name: string;
   baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyHint: string;
+  updatedAt: string;
+  models: AIConfigItem[];
+};
+
+export function buildGroupedModelOptions(configs: AIConfigItem[]) {
+  const groups = new Map<string, AIConfigItem[]>();
+  for (const c of configs) {
+    const key = (c.providerName || '').trim() || '其他服务商';
+    const list = groups.get(key);
+    if (list) list.push(c);
+    else groups.set(key, [c]);
+  }
+  const formatOption = (c: AIConfigItem) => ({
+    value: c.id,
+    name: c.name,
+    label: c.name === c.model ? c.model : `${c.name} (${c.model})`,
+  });
+  if (groups.size <= 1) {
+    return configs.map(formatOption);
+  }
+  return Array.from(groups.entries()).map(([providerName, items]) => ({
+    label: providerName,
+    options: items.map(formatOption),
+  }));
+}
+
+type ProviderPresetModel = {
+  name: string;
   model: string;
   vision: boolean;
   contextWindow?: number;
 };
 
+type ProviderPreset = {
+  key: string;
+  label: string;
+  name: string;
+  baseUrl: string;
+  models: ProviderPresetModel[];
+};
+
 export const AI_PROVIDER_PRESETS: ProviderPreset[] = [
-  { key: 'qwen', label: '通义千问 Qwen-VL', name: '通义千问 VL', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-max', vision: true, contextWindow: 131072 },
-  { key: 'zhipu', label: '智谱 GLM-4V', name: '智谱 GLM-4V', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4v-plus', vision: true, contextWindow: 131072 },
-  { key: 'openai', label: 'OpenAI GPT-4o', name: 'OpenAI GPT-4o', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', vision: true, contextWindow: 128000 },
-  { key: 'deepseek', label: 'DeepSeek（纯文本）', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', vision: false, contextWindow: 65536 },
-  { key: 'ollama', label: '本地 Ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5vl:7b', vision: true, contextWindow: 32768 },
+  {
+    key: 'qwen',
+    label: '通义千问',
+    name: '通义千问',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: [
+      { name: 'qwen-vl-max', model: 'qwen-vl-max', vision: true, contextWindow: 131072 },
+      { name: 'qwen-plus', model: 'qwen-plus', vision: false, contextWindow: 131072 },
+    ],
+  },
+  {
+    key: 'zhipu',
+    label: '智谱 GLM',
+    name: '智谱 GLM',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    models: [
+      { name: 'glm-4v-plus', model: 'glm-4v-plus', vision: true, contextWindow: 131072 },
+      { name: 'glm-4-plus', model: 'glm-4-plus', vision: false, contextWindow: 131072 },
+    ],
+  },
+  {
+    key: 'openai',
+    label: 'OpenAI',
+    name: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    models: [
+      { name: 'gpt-4o', model: 'gpt-4o', vision: true, contextWindow: 128000 },
+      { name: 'gpt-4o-mini', model: 'gpt-4o-mini', vision: true, contextWindow: 128000 },
+    ],
+  },
+  {
+    key: 'deepseek',
+    label: 'DeepSeek',
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    models: [
+      { name: 'deepseek-chat', model: 'deepseek-chat', vision: false, contextWindow: 65536 },
+      { name: 'deepseek-reasoner', model: 'deepseek-reasoner', vision: false, contextWindow: 65536 },
+    ],
+  },
+  {
+    key: 'ollama',
+    label: '本地 Ollama',
+    name: '本地 Ollama',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    models: [
+      { name: 'qwen2.5vl:7b', model: 'qwen2.5vl:7b', vision: true, contextWindow: 32768 },
+    ],
+  },
 ];
 
 type TestState = {
@@ -121,20 +208,40 @@ const ALL_SEARCH_ENGINES: SearchEngineKey[] = ['tavily', 'searxng', 'bing', 'wik
 
 export default function AISettings() {
   const { message, modal } = App.useApp();
-  const [configs, setConfigs] = useState<AIConfigItem[]>([]);
+  const [providers, setProviders] = useState<AIProviderItem[]>([]);
+  const configs = useMemo(() => providers.flatMap((p) => p.models), [providers]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState<AIConfigItem | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState('');
-  const [dirty, setDirty] = useState(false);
-  const [manualFields, setManualFields] = useState<Set<string>>(() => new Set());
+
+  // Provider drawer state
+  const [providerOpen, setProviderOpen] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<AIProviderItem | null>(null);
+  const [providerSaving, setProviderSaving] = useState(false);
+  const [providerSaveError, setProviderSaveError] = useState('');
+  const [providerDirty, setProviderDirty] = useState(false);
+  const [providerManualFields, setProviderManualFields] = useState<Set<string>>(() => new Set());
   const [clearKey, setClearKey] = useState(false);
+  const [providerForm] = Form.useForm();
+
+  // Model drawer state
+  const [modelOpen, setModelOpen] = useState(false);
+  const [targetProvider, setTargetProvider] = useState<AIProviderItem | null>(null);
+  const [editingModel, setEditingModel] = useState<AIConfigItem | null>(null);
+  const [modelSaving, setModelSaving] = useState(false);
+  const [modelSaveError, setModelSaveError] = useState('');
+  const [modelDirty, setModelDirty] = useState(false);
+  const [modelForm] = Form.useForm();
+
+  // Remote /models discovery state
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchedFilter, setFetchedFilter] = useState('');
+  const [selectedBatchModels, setSelectedBatchModels] = useState<string[]>([]);
+  const watchedProviderModels = Form.useWatch('models', providerForm) as Array<{ model?: string }> | undefined;
+
   const [testStates, setTestStates] = useState<Record<string, TestState>>({});
   const [switchingDefaultId, setSwitchingDefaultId] = useState<string | null>(null);
   const testTicketRef = useRef(0);
-  const [form] = Form.useForm();
 
   // Web search channel settings state
   const [searchCfg, setSearchCfg] = useState<AISearchConfig | null>(null);
@@ -193,8 +300,8 @@ export default function AISettings() {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api<{ configs: AIConfigItem[] }>('/ai/configs');
-      setConfigs(res.configs ?? []);
+      const res = await api<{ providers: AIProviderItem[] }>('/ai/providers');
+      setProviders(res.providers ?? []);
       setLoadError('');
     } catch (err) {
       setLoadError((err as Error).message);
@@ -354,114 +461,345 @@ export default function AISettings() {
   const configsRef = useRef(configs);
   configsRef.current = configs;
 
-  const openModal = (item?: AIConfigItem) => {
-    setEditing(item ?? null);
-    setSaveError('');
-    setDirty(false);
+  const inferVisionCapability = (modelId: string) =>
+    /(?:^|[-_/.])(vl|vision|qvq|llava|pixtral|internvl|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|glm-4(?:\.\d+)?v|o[34])(?:$|[-_/.:\d])/i.test(modelId);
+
+  const openProviderDrawer = (provider?: AIProviderItem) => {
+    setEditingProvider(provider ?? null);
+    setProviderSaveError('');
+    setProviderDirty(false);
     setClearKey(false);
-    setManualFields(new Set());
-    form.resetFields();
-    form.setFieldsValue(item ? {
-      name: item.name,
-      baseUrl: item.baseUrl,
-      apiKey: '',
-      model: item.model,
-      vision: item.vision,
-      contextWindow: item.contextWindow || undefined,
-      maxTokens: item.maxTokens && item.maxTokens > 0 ? item.maxTokens : undefined,
-      isDefault: item.isDefault,
-    } : {
-      name: '',
-      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      apiKey: '',
-      model: 'qwen-vl-max',
-      vision: true,
-      contextWindow: 131072,
-      maxTokens: undefined,
-      isDefault: configs.length === 0,
-    });
-    setOpen(true);
+    setProviderManualFields(new Set());
+    setFetchedModels([]);
+    setFetchedFilter('');
+    setSelectedBatchModels([]);
+    providerForm.resetFields();
+    if (provider) {
+      providerForm.setFieldsValue({
+        name: provider.name,
+        baseUrl: provider.baseUrl,
+        apiKey: '',
+      });
+    } else {
+      providerForm.setFieldsValue({
+        name: '',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        apiKey: '',
+        models: [
+          {
+            model: 'qwen-vl-max',
+            name: '',
+            vision: true,
+            contextWindow: 131072,
+            maxTokens: undefined,
+            isDefault: configs.length === 0,
+          },
+        ],
+      });
+    }
+    setProviderOpen(true);
   };
 
-  // Y07: Apply provider preset without overwriting fields the user has manually edited.
+  const openModelDrawer = (provider: AIProviderItem, model?: AIConfigItem) => {
+    setTargetProvider(provider);
+    setEditingModel(model ?? null);
+    setModelSaveError('');
+    setModelDirty(false);
+    setFetchedModels([]);
+    setFetchedFilter('');
+    setSelectedBatchModels([]);
+    modelForm.resetFields();
+    if (model) {
+      modelForm.setFieldsValue({
+        model: model.model,
+        name: model.name === model.model ? '' : model.name,
+        vision: model.vision,
+        contextWindow: model.contextWindow || undefined,
+        maxTokens: model.maxTokens && model.maxTokens > 0 ? model.maxTokens : undefined,
+        isDefault: model.isDefault,
+      });
+    } else {
+      modelForm.setFieldsValue({
+        model: '',
+        name: '',
+        vision: true,
+        contextWindow: undefined,
+        maxTokens: undefined,
+        isDefault: configs.length === 0,
+      });
+    }
+    setModelOpen(true);
+  };
+
+  // Apply provider preset without overwriting fields the user has manually edited.
   const applyPreset = (preset: ProviderPreset) => {
     const patch: Record<string, unknown> = {};
-    if (!manualFields.has('name') || !form.getFieldValue('name')) patch.name = preset.name;
-    if (!manualFields.has('baseUrl') || !form.getFieldValue('baseUrl')) patch.baseUrl = preset.baseUrl;
-    if (!manualFields.has('model') || !form.getFieldValue('model')) patch.model = preset.model;
-    if (!manualFields.has('vision')) patch.vision = preset.vision;
-    if (!manualFields.has('contextWindow') && preset.contextWindow) patch.contextWindow = preset.contextWindow;
-    form.setFieldsValue(patch);
-    setDirty(true);
+    if (!providerManualFields.has('name') || !providerForm.getFieldValue('name')) patch.name = preset.name;
+    if (!providerManualFields.has('baseUrl') || !providerForm.getFieldValue('baseUrl')) patch.baseUrl = preset.baseUrl;
+    if (!editingProvider && !providerManualFields.has('models')) {
+      patch.models = preset.models.map((m, idx) => ({
+        model: m.model,
+        name: m.name === m.model ? '' : m.name,
+        vision: m.vision,
+        contextWindow: m.contextWindow,
+        maxTokens: undefined,
+        isDefault: configs.length === 0 && idx === 0,
+      }));
+    }
+    providerForm.setFieldsValue(patch);
+    setProviderDirty(true);
   };
 
-  // Y12: Leave protection when closing modal with unsaved changes.
-  const requestCloseModal = () => {
-    if (saving) return;
-    if (!dirty) {
-      setOpen(false);
+  const requestCloseProviderDrawer = () => {
+    if (providerSaving) return;
+    if (!providerDirty) {
+      setProviderOpen(false);
       return;
     }
     modal.confirm({
-      title: '放弃未保存的 AI 模型配置？',
+      title: '放弃未保存的服务商配置？',
       content: '当前表单存在尚未保存的修改，关闭后将丢失这些输入。',
       okText: '放弃修改',
       okButtonProps: { danger: true },
       cancelText: '继续编辑',
       onOk: () => {
-        setDirty(false);
-        setOpen(false);
+        setProviderDirty(false);
+        setProviderOpen(false);
       },
     });
   };
 
-  const handleSave = async () => {
-    let values;
-    try {
-      values = await form.validateFields();
-    } catch (err) {
-      scrollToFirstFormError(form, (err as { errorFields?: { name: (string | number)[] }[] }).errorFields);
+  const requestCloseModelDrawer = () => {
+    if (modelSaving) return;
+    if (!modelDirty) {
+      setModelOpen(false);
       return;
     }
-    setSaving(true);
-    setSaveError('');
+    modal.confirm({
+      title: '放弃未保存的模型配置？',
+      content: '当前表单存在尚未保存的修改，关闭后将丢失这些输入。',
+      okText: '放弃修改',
+      okButtonProps: { danger: true },
+      cancelText: '继续编辑',
+      onOk: () => {
+        setModelDirty(false);
+        setModelOpen(false);
+      },
+    });
+  };
+
+  const handleFetchModels = async (opts: { providerId?: string; baseUrl?: string; apiKey?: string }) => {
+    setFetchingModels(true);
+    try {
+      const endpoint = opts.providerId ? `/ai/providers/${opts.providerId}/fetch-models` : '/ai/providers/fetch-models';
+      const body: Record<string, string> = {};
+      if (opts.baseUrl?.trim()) body.baseUrl = opts.baseUrl.trim();
+      if (opts.apiKey?.trim()) body.apiKey = opts.apiKey.trim();
+      const res = await api<{ models: string[] }>(endpoint, json('POST', body));
+      const list = res.models ?? [];
+      setFetchedModels(list);
+      setFetchedFilter('');
+      if (list.length === 0) {
+        message.info('接口未返回可用模型列表，可手动输入模型 ID');
+      } else {
+        message.success(`已查询到 ${list.length} 个可用模型，可直接勾选`);
+      }
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const toggleProviderFetchedModel = (modelId: string, checked: boolean) => {
+    const current: Array<Record<string, unknown>> = Array.isArray(providerForm.getFieldValue('models'))
+      ? [...providerForm.getFieldValue('models')]
+      : [];
+    if (checked) {
+      if (current.some((m) => String(m?.model ?? '').trim() === modelId)) return;
+      const nonEmpty = current.filter((m) => String(m?.model ?? '').trim() !== '');
+      nonEmpty.push({
+        model: modelId,
+        name: '',
+        vision: inferVisionCapability(modelId),
+        contextWindow: undefined,
+        maxTokens: undefined,
+        isDefault: configs.length === 0 && nonEmpty.length === 0,
+      });
+      providerForm.setFieldValue('models', nonEmpty);
+    } else {
+      const next = current.filter((m) => String(m?.model ?? '').trim() !== modelId);
+      providerForm.setFieldValue('models', next);
+    }
+    setProviderDirty(true);
+    setProviderManualFields((prev) => new Set(prev).add('models'));
+  };
+
+  const toggleBatchModel = (modelId: string, checked: boolean) => {
+    setSelectedBatchModels((prev) => {
+      if (checked) return prev.includes(modelId) ? prev : [...prev, modelId];
+      return prev.filter((id) => id !== modelId);
+    });
+    setModelDirty(true);
+  };
+
+  const handleSaveProvider = async () => {
+    let values;
+    try {
+      values = await providerForm.validateFields();
+    } catch (err) {
+      scrollToFirstFormError(providerForm, (err as { errorFields?: { name: (string | number)[] }[] }).errorFields);
+      return;
+    }
+    setProviderSaving(true);
+    setProviderSaveError('');
     try {
       const body: Record<string, unknown> = {
         name: String(values.name).trim(),
         baseUrl: String(values.baseUrl).trim(),
-        model: String(values.model).trim(),
-        vision: Boolean(values.vision),
-        contextWindow: values.contextWindow || 0,
-        maxTokens: typeof values.maxTokens === 'number' && values.maxTokens > 0 ? Math.round(values.maxTokens) : 0,
-        isDefault: Boolean(values.isDefault),
       };
-      if (editing && clearKey) {
+      if (editingProvider && clearKey) {
         body.clearApiKey = true;
       } else if (values.apiKey && String(values.apiKey).trim() !== '') {
         body.apiKey = String(values.apiKey).trim();
       }
-      await api(editing ? `/ai/configs/${editing.id}` : '/ai/configs', json(editing ? 'PUT' : 'POST', body));
-      // Invalidate any in-flight connection test for the edited config so stale responses cannot overwrite new config (Y08).
-      if (editing) {
+      if (!editingProvider && Array.isArray(values.models)) {
+        const cleaned = values.models
+          .filter((m: Record<string, unknown> | undefined) => m && String(m.model ?? '').trim() !== '')
+          .map((m: Record<string, unknown>) => ({
+            model: String(m.model).trim(),
+            name: String(m.name ?? '').trim(),
+            vision: m.vision !== false,
+            contextWindow: typeof m.contextWindow === 'number' && m.contextWindow > 0 ? Math.round(m.contextWindow) : 0,
+            maxTokens: typeof m.maxTokens === 'number' && m.maxTokens > 0 ? Math.round(m.maxTokens) : 0,
+            isDefault: Boolean(m.isDefault),
+          }));
+        if (cleaned.length > 0) {
+          body.models = cleaned;
+        }
+      } else if (editingProvider && selectedBatchModels.length > 0) {
+        body.models = selectedBatchModels.map((id) => ({
+          model: id,
+          name: id,
+          vision: inferVisionCapability(id),
+          contextWindow: 0,
+          maxTokens: 0,
+          isDefault: false,
+        }));
+      }
+      await api(
+        editingProvider ? `/ai/providers/${editingProvider.id}` : '/ai/providers',
+        json(editingProvider ? 'PUT' : 'POST', body),
+      );
+      if (editingProvider) {
         testTicketRef.current += 1;
         setTestStates((prev) => {
           const next = { ...prev };
-          delete next[editing.id];
+          for (const m of editingProvider.models) delete next[m.id];
           return next;
         });
       }
-      setDirty(false);
-      setOpen(false);
+      setProviderDirty(false);
+      setProviderOpen(false);
       await refresh();
-      message.success(editing ? '已保存模型配置并同步列表' : '已添加模型配置');
+      message.success(editingProvider ? '已保存服务商配置' : '已添加服务商');
     } catch (err) {
-      setSaveError((err as Error).message);
+      setProviderSaveError((err as Error).message);
     } finally {
-      setSaving(false);
+      setProviderSaving(false);
     }
   };
 
-  // Y08: Connection test with monotonic ticket guard so stale responses never overwrite newer tests or configs.
+  const handleSaveModel = async () => {
+    if (!targetProvider && !editingModel) return;
+    if (!editingModel && selectedBatchModels.length > 0 && targetProvider) {
+      setModelSaving(true);
+      setModelSaveError('');
+      try {
+        const rawManual = String(modelForm.getFieldValue('model') ?? '').trim();
+        const manualName = String(modelForm.getFieldValue('name') ?? '').trim();
+        const manualVision = Boolean(modelForm.getFieldValue('vision'));
+        const contextWindow = modelForm.getFieldValue('contextWindow');
+        const maxTokens = modelForm.getFieldValue('maxTokens');
+        const isDefault = Boolean(modelForm.getFieldValue('isDefault'));
+        const cw = typeof contextWindow === 'number' && contextWindow > 0 ? Math.round(contextWindow) : 0;
+        const mt = typeof maxTokens === 'number' && maxTokens > 0 ? Math.round(maxTokens) : 0;
+
+        const batch: Array<Record<string, unknown>> = selectedBatchModels.map((id, idx) => ({
+          model: id,
+          name: id,
+          vision: inferVisionCapability(id),
+          contextWindow: cw,
+          maxTokens: mt,
+          isDefault: isDefault && idx === 0,
+        }));
+        if (rawManual && !selectedBatchModels.includes(rawManual)) {
+          batch.push({
+            model: rawManual,
+            name: manualName || rawManual,
+            vision: manualVision,
+            contextWindow: cw,
+            maxTokens: mt,
+            isDefault: false,
+          });
+        }
+        await api(`/ai/providers/${targetProvider.id}/models`, json('POST', { models: batch }));
+        setModelDirty(false);
+        setModelOpen(false);
+        setSelectedBatchModels([]);
+        await refresh();
+        message.success(`已添加 ${batch.length} 个模型`);
+      } catch (err) {
+        setModelSaveError((err as Error).message);
+      } finally {
+        setModelSaving(false);
+      }
+      return;
+    }
+
+    let values;
+    try {
+      values = await modelForm.validateFields();
+    } catch (err) {
+      scrollToFirstFormError(modelForm, (err as { errorFields?: { name: (string | number)[] }[] }).errorFields);
+      return;
+    }
+    setModelSaving(true);
+    setModelSaveError('');
+    try {
+      const modelId = String(values.model).trim();
+      const displayName = String(values.name ?? '').trim() || modelId;
+      const body: Record<string, unknown> = {
+        name: displayName,
+        model: modelId,
+        vision: Boolean(values.vision),
+        contextWindow: typeof values.contextWindow === 'number' && values.contextWindow > 0 ? Math.round(values.contextWindow) : 0,
+        maxTokens: typeof values.maxTokens === 'number' && values.maxTokens > 0 ? Math.round(values.maxTokens) : 0,
+        isDefault: Boolean(values.isDefault),
+      };
+      if (editingModel) {
+        await api(`/ai/configs/${editingModel.id}`, json('PUT', body));
+        testTicketRef.current += 1;
+        setTestStates((prev) => {
+          const next = { ...prev };
+          delete next[editingModel.id];
+          return next;
+        });
+      } else if (targetProvider) {
+        await api(`/ai/providers/${targetProvider.id}/models`, json('POST', body));
+      }
+      setModelDirty(false);
+      setModelOpen(false);
+      await refresh();
+      message.success(editingModel ? '已保存模型配置' : '已添加模型');
+    } catch (err) {
+      setModelSaveError((err as Error).message);
+    } finally {
+      setModelSaving(false);
+    }
+  };
+
+  // Connection test with monotonic ticket guard so stale responses never overwrite newer tests or configs.
   const handleTest = async (item: AIConfigItem) => {
     const ticket = ++testTicketRef.current;
     const configUpdatedAt = item.updatedAt;
@@ -471,7 +809,6 @@ export default function AISettings() {
       setTestStates((prev) => {
         const current = prev[item.id];
         if (!current || current.ticket !== ticket) return prev;
-        // Also ignore if config was updated in the meantime.
         const latestItem = configsRef.current.find((c) => c.id === item.id);
         if (latestItem && latestItem.updatedAt !== configUpdatedAt) return prev;
         return {
@@ -493,13 +830,11 @@ export default function AISettings() {
     }
   };
 
-  // Y10: 1-click set default model with refresh persistence.
   const handleSetDefault = async (item: AIConfigItem) => {
     setSwitchingDefaultId(item.id);
     try {
       await api(`/ai/configs/${item.id}`, json('PUT', {
         name: item.name,
-        baseUrl: item.baseUrl,
         model: item.model,
         vision: item.vision,
         contextWindow: item.contextWindow || 0,
@@ -515,8 +850,7 @@ export default function AISettings() {
     }
   };
 
-  // Y11: Impact-aware deletion confirmation.
-  const confirmDelete = (item: AIConfigItem) => {
+  const confirmDeleteModel = (item: AIConfigItem) => {
     const others = configs.filter((c) => c.id !== item.id);
     const consequences = item.isDefault
       ? [
@@ -524,7 +858,7 @@ export default function AISettings() {
             ? `「${item.name}」是当前全局默认模型，删除后系统会自动将默认模型切换至「${others[0].name}」。`
             : `「${item.name}」是最后一个已配置模型，删除后 AI 流程助手与失败诊断将暂时不可用。`,
         ]
-      : ['删除后该服务商连接与密钥将从服务端移除，不影响已保存的流程草稿。'];
+      : ['删除后仅移除该模型，服务商连接与密钥及其他模型不受影响。'];
     const copy = buildConfirmCopy({
       action: '删除',
       target: item.name,
@@ -540,14 +874,145 @@ export default function AISettings() {
       onOk: async () => {
         await api(`/ai/configs/${item.id}`, { method: 'DELETE' });
         await refresh();
-        message.success(`已删除「${item.name}」`);
+        message.success(`已删除模型「${item.name}」`);
       },
     });
   };
 
-  const [simple, setSimple] = useState(true);
+  const confirmDeleteProvider = (provider: AIProviderItem) => {
+    const remainingModels = configs.filter((c) => c.providerId !== provider.id);
+    const hasDefault = provider.models.some((m) => m.isDefault);
+    const consequences: string[] = [];
+    if (provider.models.length > 0) {
+      consequences.push(`将同时删除该服务商下的 ${provider.models.length} 个模型及其连接与密钥。`);
+    } else {
+      consequences.push('删除后该服务商连接与密钥将从服务端移除。');
+    }
+    if (hasDefault) {
+      consequences.push(
+        remainingModels.length > 0
+          ? `当前默认模型位于该服务商下，删除后会自动切换至「${remainingModels[0].name}」。`
+          : '删除后系统将暂无可用 AI 模型。',
+      );
+    }
+    const copy = buildConfirmCopy({
+      action: '删除服务商',
+      target: provider.name,
+      consequences,
+      irreversible: true,
+    });
+    modal.confirm({
+      title: copy.title,
+      content: copy.description,
+      okText: copy.okText,
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        await api(`/ai/providers/${provider.id}`, { method: 'DELETE' });
+        await refresh();
+        message.success(`已删除服务商「${provider.name}」`);
+      },
+    });
+  };
+
   const [modelSearch, setModelSearch] = useState('');
   const defaultModel = configs.find((c) => c.isDefault);
+  const query = modelSearch.trim().toLowerCase();
+  const filteredProviders = useMemo(() => {
+    if (!query) return providers;
+    return providers
+      .map((p) => {
+        const providerMatches = [p.name, p.baseUrl].join(' ').toLowerCase().includes(query);
+        const matchedModels = p.models.filter((m) => [m.name, m.model].join(' ').toLowerCase().includes(query));
+        if (providerMatches) return p;
+        if (matchedModels.length > 0) return { ...p, models: matchedModels };
+        return null;
+      })
+      .filter((p): p is AIProviderItem => p !== null);
+  }, [providers, query]);
+
+  const renderFetchedModelPicker = (opts: {
+    selectedIds: Set<string>;
+    existingIds?: Set<string>;
+    onToggle: (modelId: string, checked: boolean) => void;
+  }) => {
+    if (fetchedModels.length === 0) return null;
+    const kw = fetchedFilter.trim().toLowerCase();
+    const visible = kw ? fetchedModels.filter((id) => id.toLowerCase().includes(kw)) : fetchedModels;
+    const existing = opts.existingIds ?? new Set<string>();
+    return (
+      <Card
+        size="small"
+        styles={{ body: { padding: 10 } }}
+        style={{ background: 'var(--ant-color-fill-quaternary, rgba(0,0,0,0.02))' }}
+      >
+        <Flex vertical gap={8}>
+          <Flex align="center" justify="space-between" gap={8} wrap>
+            <Input
+              size="small"
+              allowClear
+              style={{ flex: '1 1 180px', minWidth: 160 }}
+              placeholder={`筛选已查询到的 ${fetchedModels.length} 个模型…`}
+              value={fetchedFilter}
+              onChange={(e) => setFetchedFilter(e.target.value)}
+            />
+            <Space size={6}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                已选 {opts.selectedIds.size} 个
+              </Typography.Text>
+              <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => setFetchedModels([])}>
+                收起
+              </Button>
+            </Space>
+          </Flex>
+          <div style={{ maxHeight: 210, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {visible.length === 0 ? (
+              <Typography.Text type="secondary" style={{ fontSize: 12, padding: '8px 4px' }}>
+                无匹配模型
+              </Typography.Text>
+            ) : (
+              visible.map((id) => {
+                const alreadyAdded = existing.has(id);
+                const checked = alreadyAdded || opts.selectedIds.has(id);
+                const isVision = inferVisionCapability(id);
+                return (
+                  <label
+                    key={id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '4px 8px',
+                      borderRadius: 6,
+                      cursor: alreadyAdded ? 'not-allowed' : 'pointer',
+                      opacity: alreadyAdded ? 0.55 : 1,
+                      background: checked && !alreadyAdded ? 'var(--ant-color-primary-bg, rgba(23,105,83,0.08))' : 'transparent',
+                    }}
+                  >
+                    <Space size={8} style={{ minWidth: 0, flex: 1 }}>
+                      <Checkbox
+                        checked={checked}
+                        disabled={alreadyAdded}
+                        onChange={(e) => opts.onToggle(id, e.target.checked)}
+                      />
+                      <Typography.Text code style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                        {id}
+                      </Typography.Text>
+                    </Space>
+                    <Space size={4}>
+                      {isVision && <Tag color="green" style={{ marginInlineEnd: 0 }}>视觉</Tag>}
+                      {alreadyAdded && <Tag style={{ marginInlineEnd: 0 }}>已添加</Tag>}
+                    </Space>
+                  </label>
+                );
+              })
+            )}
+          </div>
+        </Flex>
+      </Card>
+    );
+  };
 
   return (
     <Flex vertical gap="middle">
@@ -568,141 +1033,214 @@ export default function AISettings() {
       <Card
         title={
           <Space size={8} wrap>
-            <span>模型列表</span>
-            {defaultModel && <Tag color="blue">默认：{defaultModel.name}</Tag>}
+            <span>服务商与模型</span>
+            {defaultModel && (
+              <Tag color="blue">
+                默认：{defaultModel.providerName ? `${defaultModel.providerName} / ` : ''}{defaultModel.name}
+              </Tag>
+            )}
           </Space>
         }
         extra={
-          <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openModal()}>
-            添加模型
+          <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openProviderDrawer()}>
+            添加服务商
           </Button>
         }
       >
-        {!loading && configs.length === 0 ? (
+        {!loading && providers.length === 0 ? (
           <HubEmptyState
             kind="first_use"
-            title="暂无 AI 模型"
+            title="暂无 AI 服务商"
             description=""
             primaryAction={
-              <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openModal()}>
-                添加模型
+              <Button type="primary" icon={ACTION_ICONS.add} onClick={() => openProviderDrawer()}>
+                添加服务商
               </Button>
             }
           />
         ) : (
-          <>
-            <Flex gap={10} wrap style={{ marginBottom: 12 }}>
+          <Flex vertical gap={14}>
+            <Flex gap={10} wrap align="center">
               <Input.Search
                 allowClear
-                style={{ maxWidth: 280 }}
-                placeholder="搜索名称、模型或地址"
+                style={{ maxWidth: 300 }}
+                placeholder="搜索服务商、模型名称或地址"
                 value={modelSearch}
                 onChange={(e) => setModelSearch(e.target.value)}
               />
-              <Button onClick={() => setSimple((v) => !v)}>{simple ? '展开详情列' : '精简列'}</Button>
+              <MetaText value={`共 ${providers.length} 家服务商 · ${configs.length} 个模型`} />
             </Flex>
-            <Table<AIConfigItem>
-              rowKey="id"
-              loading={loading}
-              pagination={{ pageSize: 12, hideOnSinglePage: true }}
-              dataSource={configs.filter((c) => [c.name, c.model, c.baseUrl].join(' ').toLowerCase().includes(modelSearch.trim().toLowerCase()))}
-              scroll={{ x: simple ? 600 : 900 }}
-              columns={[
-                {
-                  title: '名称',
-                  render: (_, r) => {
-                    const test = testStates[r.id];
-                    return (
-                      <Flex vertical gap={4}>
-                        <Space size={6} wrap>
-                          <strong className="hub-long-text">{r.name}</strong>
-                          {r.isDefault && <Tag color="blue" icon={ACTION_ICONS.starFilled}>默认</Tag>}
-                          {r.vision ? <Tag color="green">视觉</Tag> : <Tag>纯文本</Tag>}
-                        </Space>
-                        {test && (
-                          <Typography.Text
-                            type={test.status === 'error' ? 'danger' : test.status === 'ok' ? 'success' : 'secondary'}
-                            style={{ fontSize: 12 }}
-                            className="hub-long-text"
-                          >
-                            {test.status === 'testing'
-                              ? '正在测试…'
-                              : test.status === 'ok'
-                                ? `连通成功（${formatDuration(test.latencyMs)}）：${test.message}`
-                                : `测试失败${test.latencyMs !== undefined ? `（${formatDuration(test.latencyMs)}）` : ''}：${test.message}`}
-                          </Typography.Text>
-                        )}
-                      </Flex>
-                    );
-                  },
-                },
-                {
-                  title: '模型',
-                  render: (_, r) => (
-                    <Flex vertical gap={2}>
-                      <span className="hub-long-text">{r.model}</span>
-                      <MetaText value={`上下文 ${r.contextWindow || 65536} · max_tokens ${r.maxTokens && r.maxTokens > 0 ? r.maxTokens : '默认'}`} />
+
+            {filteredProviders.length === 0 ? (
+              <Typography.Text type="secondary" style={{ padding: '16px 0' }}>
+                没有匹配「{modelSearch.trim()}」的服务商或模型
+              </Typography.Text>
+            ) : (
+              filteredProviders.map((provider) => (
+                <Card
+                  key={provider.id}
+                  size="small"
+                  styles={{ body: { padding: provider.models.length > 0 ? 0 : 16 } }}
+                  title={
+                    <Flex align="center" gap={8} wrap>
+                      <strong className="hub-long-text">{provider.name}</strong>
+                      <Tag style={{ marginInlineEnd: 0 }}>{provider.models.length} 个模型</Tag>
+                      {provider.hasApiKey ? (
+                        <MetaText value={`Key: ${provider.apiKeyHint}`} />
+                      ) : (
+                        <Tag style={{ marginInlineEnd: 0 }}>免密钥</Tag>
+                      )}
+                      <Typography.Text code className="hub-long-text" style={{ fontSize: 12 }}>
+                        {provider.baseUrl}
+                      </Typography.Text>
                     </Flex>
-                  ),
-                },
-                {
-                  title: '服务商地址',
-                  hidden: simple,
-                  dataIndex: 'baseUrl',
-                  render: (v: string) => <Typography.Text code className="hub-long-text" style={{ fontSize: 12 }}>{v}</Typography.Text>,
-                },
-                {
-                  title: 'API Key',
-                  hidden: simple,
-                  render: (_, r) => (r.hasApiKey ? <MetaText value={r.apiKeyHint} /> : <Tag>免密钥</Tag>),
-                },
-                { title: '更新时间', hidden: simple, dataIndex: 'updatedAt', render: (v: string) => displayTime(v) },
-                {
-                  title: '操作',
-                  fixed: 'right',
-                  width: 230,
-                  render: (_, r) => (
+                  }
+                  extra={
                     <Space size={4}>
                       <Button
                         size="small"
-                        type="link"
-                        icon={<TestIcon />} loading={testStates[r.id]?.status === 'testing'}
-                        onClick={() => void handleTest(r)}
+                        icon={<PlusOutlined />}
+                        onClick={() => openModelDrawer(provider)}
                       >
-                        测试
+                        添加模型
                       </Button>
-                      <Button size="small" type="link" icon={<EditIcon />} onClick={() => openModal(r)}>编辑</Button>
-                      <Dropdown
-                        trigger={['click']}
-                        menu={{
-                          items: [
-                            ...(!r.isDefault
-                              ? [
-                                  {
-                                    key: 'default',
-                                    label: '设为默认',
-                                    disabled: switchingDefaultId === r.id,
-                                    onClick: () => void handleSetDefault(r),
-                                  },
-                                ]
-                              : []),
-                            {
-                              key: 'delete',
-                              label: '删除',
-                              danger: true,
-                              onClick: () => confirmDelete(r),
-                            },
-                          ],
-                        }}
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<EditIcon />}
+                        onClick={() => openProviderDrawer(provider)}
                       >
-                        <Button size="small" type="link">更多 <MenuIcon /></Button>
-                      </Dropdown>
+                        编辑
+                      </Button>
+                      <Button
+                        size="small"
+                        type="link"
+                        danger
+                        onClick={() => confirmDeleteProvider(provider)}
+                      >
+                        删除
+                      </Button>
                     </Space>
-                  ),
-                },
-              ]}
-            />
-          </>
+                  }
+                >
+                  {provider.models.length === 0 ? (
+                    <Flex align="center" justify="space-between" gap={12}>
+                      <Typography.Text type="secondary">该服务商尚未添加模型</Typography.Text>
+                      <Button size="small" type="link" icon={<PlusOutlined />} onClick={() => openModelDrawer(provider)}>
+                        立即添加模型
+                      </Button>
+                    </Flex>
+                  ) : (
+                    <Table<AIConfigItem>
+                      rowKey="id"
+                      size="small"
+                      pagination={false}
+                      dataSource={provider.models}
+                      scroll={{ x: 560 }}
+                      columns={[
+                        {
+                          title: '模型',
+                          render: (_, r) => {
+                            const test = testStates[r.id];
+                            return (
+                              <Flex vertical gap={4}>
+                                <Space size={6} wrap>
+                                  <strong className="hub-long-text">{r.name}</strong>
+                                  {r.isDefault && <Tag color="blue" icon={ACTION_ICONS.starFilled}>默认</Tag>}
+                                  {r.vision ? <Tag color="green">视觉</Tag> : <Tag>纯文本</Tag>}
+                                </Space>
+                                {test && (
+                                  <Typography.Text
+                                    type={test.status === 'error' ? 'danger' : test.status === 'ok' ? 'success' : 'secondary'}
+                                    style={{ fontSize: 12 }}
+                                    className="hub-long-text"
+                                  >
+                                    {test.status === 'testing'
+                                      ? '正在测试…'
+                                      : test.status === 'ok'
+                                        ? `连通成功（${formatDuration(test.latencyMs)}）：${test.message}`
+                                        : `测试失败${test.latencyMs !== undefined ? `（${formatDuration(test.latencyMs)}）` : ''}：${test.message}`}
+                                  </Typography.Text>
+                                )}
+                              </Flex>
+                            );
+                          },
+                        },
+                        {
+                          title: '模型 ID / 参数',
+                          render: (_, r) => (
+                            <Flex vertical gap={2}>
+                              <Typography.Text code className="hub-long-text" style={{ fontSize: 12 }}>
+                                {r.model}
+                              </Typography.Text>
+                              <MetaText value={`上下文 ${r.contextWindow || 65536} · max_tokens ${r.maxTokens && r.maxTokens > 0 ? r.maxTokens : '默认'}`} />
+                            </Flex>
+                          ),
+                        },
+                        {
+                          title: '更新时间',
+                          width: 150,
+                          dataIndex: 'updatedAt',
+                          render: (v: string) => <MetaText value={displayTime(v)} />,
+                        },
+                        {
+                          title: '操作',
+                          fixed: 'right',
+                          width: 210,
+                          render: (_, r) => (
+                            <Space size={4}>
+                              <Button
+                                size="small"
+                                type="link"
+                                icon={<TestIcon />}
+                                loading={testStates[r.id]?.status === 'testing'}
+                                onClick={() => void handleTest(r)}
+                              >
+                                测试
+                              </Button>
+                              <Button
+                                size="small"
+                                type="link"
+                                icon={<EditIcon />}
+                                onClick={() => openModelDrawer(provider, r)}
+                              >
+                                编辑
+                              </Button>
+                              <Dropdown
+                                trigger={['click']}
+                                menu={{
+                                  items: [
+                                    ...(!r.isDefault
+                                      ? [
+                                          {
+                                            key: 'default',
+                                            label: '设为默认',
+                                            disabled: switchingDefaultId === r.id,
+                                            onClick: () => void handleSetDefault(r),
+                                          },
+                                        ]
+                                      : []),
+                                    {
+                                      key: 'delete',
+                                      label: '删除',
+                                      danger: true,
+                                      onClick: () => confirmDeleteModel(r),
+                                    },
+                                  ],
+                                }}
+                              >
+                                <Button size="small" type="link">更多 <MenuIcon /></Button>
+                              </Dropdown>
+                            </Space>
+                          ),
+                        },
+                      ]}
+                    />
+                  )}
+                </Card>
+              ))
+            )}
+          </Flex>
         )}
       </Card>
             ),
@@ -1014,46 +1552,48 @@ export default function AISettings() {
       />
 
       <Drawer
-        open={open}
+        open={providerOpen}
         forceRender
-        title={editing ? `编辑模型：${editing.name}` : '添加 AI 模型'}
-        size={540}
-        onClose={requestCloseModal}
+        title={editingProvider ? `编辑服务商：${editingProvider.name}` : '添加 AI 服务商'}
+        size={560}
+        onClose={requestCloseProviderDrawer}
         footer={
           <Flex justify="end">
             <Space>
-              <Button onClick={requestCloseModal}>取消</Button>
-              <Button type="primary" loading={saving} onClick={() => void handleSave()}>保存</Button>
+              <Button onClick={requestCloseProviderDrawer}>取消</Button>
+              <Button type="primary" loading={providerSaving} onClick={() => void handleSaveProvider()}>保存</Button>
             </Space>
           </Flex>
         }
       >
         <Flex vertical gap={12}>
-          {saveError && <UnifiedErrorPanel error={saveError} onRetry={() => void handleSave()} />}
+          {providerSaveError && <UnifiedErrorPanel error={providerSaveError} onRetry={() => void handleSaveProvider()} />}
 
-          <Flex wrap gap={6} align="center">
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>快速预设：</Typography.Text>
-            {AI_PROVIDER_PRESETS.map((p) => (
-              <Button key={p.key} size="small" onClick={() => applyPreset(p)}>
-                {p.label}
-              </Button>
-            ))}
-          </Flex>
+          {!editingProvider && (
+            <Flex wrap gap={6} align="center">
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>快速预设：</Typography.Text>
+              {AI_PROVIDER_PRESETS.map((p) => (
+                <Button key={p.key} size="small" onClick={() => applyPreset(p)}>
+                  {p.label}
+                </Button>
+              ))}
+            </Flex>
+          )}
 
           <Form
-            form={form}
+            form={providerForm}
             layout="vertical"
             onValuesChange={(changed) => {
-              setDirty(true);
-              setManualFields((prev) => {
+              setProviderDirty(true);
+              setProviderManualFields((prev) => {
                 const next = new Set(prev);
                 for (const key of Object.keys(changed)) next.add(key);
                 return next;
               });
             }}
           >
-            <Form.Item name="name" label="配置名称" rules={[{ required: true, whitespace: true, message: '请填写配置名称' }]}>
-              <Input placeholder="例如：通义千问 Qwen-VL" />
+            <Form.Item name="name" label="服务商名称" rules={[{ required: true, whitespace: true, message: '请填写服务商名称' }]}>
+              <Input placeholder="例如：通义千问 / OpenAI / DeepSeek" />
             </Form.Item>
             <Form.Item
               name="baseUrl"
@@ -1062,34 +1602,233 @@ export default function AISettings() {
             >
               <Input placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
             </Form.Item>
-            <Form.Item name="model" label="模型名称" rules={[{ required: true, whitespace: true, message: '请填写模型名称' }]}>
-              <Input placeholder="例如：qwen-vl-max" />
-            </Form.Item>
             <Form.Item
               name="apiKey"
               label="API Key"
-              extra={editing?.hasApiKey ? (clearKey ? '保存后将清空密钥' : `已保存（${editing.apiKeyHint}），留空不变`) : undefined}
+              extra={editingProvider?.hasApiKey ? (clearKey ? '保存后将清空密钥' : `已保存（${editingProvider.apiKeyHint}），留空不变`) : undefined}
             >
               <Input.Password
                 disabled={clearKey}
-                placeholder={editing?.hasApiKey ? '留空保持不变，或输入新密钥' : 'sk-...（免鉴权可留空）'}
+                placeholder={editingProvider?.hasApiKey ? '留空保持不变，或输入新密钥' : 'sk-...（免鉴权可留空）'}
                 autoComplete="new-password"
               />
             </Form.Item>
-            {editing?.hasApiKey && (
+            {editingProvider?.hasApiKey && (
               <Form.Item style={{ marginTop: -8 }}>
                 <Checkbox
                   checked={clearKey}
                   onChange={(e) => {
                     setClearKey(e.target.checked);
-                    setDirty(true);
-                    if (e.target.checked) form.setFieldValue('apiKey', '');
+                    setProviderDirty(true);
+                    if (e.target.checked) providerForm.setFieldValue('apiKey', '');
                   }}
                 >
                   清除已保存的 API Key
                 </Checkbox>
               </Form.Item>
             )}
+
+            {!editingProvider ? (
+              <Form.List name="models">
+                {(fields, { add, remove }) => {
+                  const selectedSet = new Set(
+                    (watchedProviderModels ?? [])
+                      .map((m) => String(m?.model ?? '').trim())
+                      .filter(Boolean),
+                  );
+                  return (
+                    <Flex vertical gap={8} style={{ marginTop: 4 }}>
+                      <Flex align="center" justify="space-between" gap={8} wrap>
+                        <Typography.Text strong>模型列表（可添加多个）</Typography.Text>
+                        <Space size={6}>
+                          <Button
+                            size="small"
+                            type="primary"
+                            ghost
+                            icon={<CloudDownloadOutlined />}
+                            loading={fetchingModels}
+                            onClick={() =>
+                              void handleFetchModels({
+                                baseUrl: providerForm.getFieldValue('baseUrl'),
+                                apiKey: providerForm.getFieldValue('apiKey'),
+                              })
+                            }
+                          >
+                            查询模型列表
+                          </Button>
+                          <Button
+                            size="small"
+                            icon={<PlusOutlined />}
+                            onClick={() => add({ model: '', name: '', vision: true, contextWindow: undefined, maxTokens: undefined, isDefault: false })}
+                          >
+                            手动添加
+                          </Button>
+                        </Space>
+                      </Flex>
+
+                      {renderFetchedModelPicker({
+                        selectedIds: selectedSet,
+                        onToggle: toggleProviderFetchedModel,
+                      })}
+
+                      {fields.map(({ key, name, ...restField }) => (
+                        <Card
+                          key={key}
+                          size="small"
+                          styles={{ body: { padding: '10px 12px 4px' } }}
+                        >
+                          <Flex gap={8} align="start">
+                            <Form.Item
+                              {...restField}
+                              name={[name, 'model']}
+                              style={{ flex: 2, marginBottom: 8 }}
+                              rules={[{ required: true, whitespace: true, message: '请填写模型 ID' }]}
+                            >
+                              <AutoComplete
+                                placeholder="模型 ID（如 qwen-vl-max）"
+                                options={fetchedModels.map((id) => ({ value: id }))}
+                                filterOption={(inputValue, option) =>
+                                  String(option?.value ?? '').toLowerCase().includes(inputValue.toLowerCase())
+                                }
+                              />
+                            </Form.Item>
+                            <Form.Item
+                              {...restField}
+                              name={[name, 'name']}
+                              style={{ flex: 1.4, marginBottom: 8 }}
+                            >
+                              <Input placeholder="显示名（可选）" />
+                            </Form.Item>
+                            <Form.Item
+                              {...restField}
+                              name={[name, 'vision']}
+                              valuePropName="checked"
+                              style={{ marginBottom: 8 }}
+                            >
+                              <Switch checkedChildren="视觉" unCheckedChildren="文本" />
+                            </Form.Item>
+                            <Button
+                              size="small"
+                              type="text"
+                              danger
+                              aria-label="移除该模型"
+                              icon={<DeleteOutlined />}
+                              onClick={() => remove(name)}
+                            />
+                          </Flex>
+                        </Card>
+                      ))}
+                    </Flex>
+                  );
+                }}
+              </Form.List>
+            ) : (
+              <Flex vertical gap={8} style={{ marginTop: 4 }}>
+                <Flex align="center" justify="space-between" gap={8} wrap>
+                  <Typography.Text strong>从接口查询并补充模型</Typography.Text>
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    icon={<CloudDownloadOutlined />}
+                    loading={fetchingModels}
+                    onClick={() =>
+                      void handleFetchModels({
+                        providerId: editingProvider.id,
+                        baseUrl: providerForm.getFieldValue('baseUrl'),
+                        apiKey: clearKey ? '' : providerForm.getFieldValue('apiKey'),
+                      })
+                    }
+                  >
+                    查询模型列表
+                  </Button>
+                </Flex>
+                {renderFetchedModelPicker({
+                  selectedIds: new Set(selectedBatchModels),
+                  existingIds: new Set(editingProvider.models.map((m) => m.model)),
+                  onToggle: (id, checked) => {
+                    setSelectedBatchModels((prev) =>
+                      checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id),
+                    );
+                    setProviderDirty(true);
+                  },
+                })}
+              </Flex>
+            )}
+          </Form>
+        </Flex>
+      </Drawer>
+
+      <Drawer
+        open={modelOpen}
+        forceRender
+        title={
+          editingModel
+            ? `编辑模型：${editingModel.name}`
+            : `添加模型${targetProvider ? ` · ${targetProvider.name}` : ''}`
+        }
+        size={480}
+        onClose={requestCloseModelDrawer}
+        footer={
+          <Flex justify="end">
+            <Space>
+              <Button onClick={requestCloseModelDrawer}>取消</Button>
+              <Button type="primary" loading={modelSaving} onClick={() => void handleSaveModel()}>
+                {!editingModel && selectedBatchModels.length > 0 ? `保存（添加 ${selectedBatchModels.length} 个模型）` : '保存'}
+              </Button>
+            </Space>
+          </Flex>
+        }
+      >
+        <Flex vertical gap={12}>
+          {modelSaveError && <UnifiedErrorPanel error={modelSaveError} onRetry={() => void handleSaveModel()} />}
+
+          {targetProvider && (
+            <Flex align="center" justify="space-between" gap={8} wrap>
+              <Space size={6}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>所属服务商：</Typography.Text>
+                <Tag style={{ marginInlineEnd: 0 }}>{targetProvider.name}</Tag>
+              </Space>
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<CloudDownloadOutlined />}
+                loading={fetchingModels}
+                onClick={() => void handleFetchModels({ providerId: targetProvider.id })}
+              >
+                查询模型列表
+              </Button>
+            </Flex>
+          )}
+
+          {!editingModel && targetProvider && renderFetchedModelPicker({
+            selectedIds: new Set(selectedBatchModels),
+            existingIds: new Set(targetProvider.models.map((m) => m.model)),
+            onToggle: toggleBatchModel,
+          })}
+
+          <Form
+            form={modelForm}
+            layout="vertical"
+            onValuesChange={() => setModelDirty(true)}
+          >
+            <Form.Item
+              name="model"
+              label={selectedBatchModels.length > 0 ? '手动补充模型 ID（可选）' : '模型 ID'}
+              rules={selectedBatchModels.length > 0 ? [] : [{ required: true, whitespace: true, message: '请填写模型 ID' }]}
+            >
+              <AutoComplete
+                placeholder="例如：qwen-vl-max、gpt-4o、deepseek-chat"
+                options={fetchedModels.map((id) => ({ value: id }))}
+                filterOption={(inputValue, option) =>
+                  String(option?.value ?? '').toLowerCase().includes(inputValue.toLowerCase())
+                }
+              />
+            </Form.Item>
+            <Form.Item name="name" label="显示名称（可选）">
+              <Input placeholder="留空默认使用模型 ID" />
+            </Form.Item>
             <Flex gap={24} wrap>
               <Form.Item name="vision" label="视觉输入" valuePropName="checked">
                 <Switch checkedChildren="支持" unCheckedChildren="仅文本" />
