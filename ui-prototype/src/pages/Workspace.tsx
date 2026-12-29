@@ -76,6 +76,7 @@ import AISettings from './AISettings';
 import DevicePreview, { RunInterventionNotice } from './DevicePreview';
 import NotificationSettings from './NotificationSettings';
 import SecretSettings from './SecretSettings';
+import ApiKeySettings from './ApiKeySettings';
 import ScheduleSettings from './ScheduleSettings';
 import OrchestrationSettings from './OrchestrationSettings';
 import ActivityCenter from './console/ActivityCenter';
@@ -1633,6 +1634,7 @@ function Manager({
     '项目备份与恢复 插件 草稿 版本 资源 图片 ZIP 历史 下载 导入 导出',
     '配置备份与恢复 通知渠道 定时计划 AI 模型 敏感数据 下载 导入 导出',
     '凭据与变量 密钥 密码 PIN secret 变量 脱敏',
+    '外部 API MCP 密钥 Token 接口 外部 AI 接入 OpenAPI',
   ].map((group) =>
     filter
       .trim()
@@ -2756,6 +2758,9 @@ function Manager({
                       ) },
                       { key: '5', label: '凭据与变量', icon: NAV_ICONS.settings, children: (
                         <SecretSettings />
+                      ) },
+                      { key: '6', label: '外部 API / MCP', icon: NAV_ICONS.ai, children: (
+                        <ApiKeySettings />
                       ) }
                     ].filter((_, index) => settingsGroups[index])}
                   />}

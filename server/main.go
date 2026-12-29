@@ -63,6 +63,9 @@ var orchestrationsSchema string
 //go:embed ai_providers_schema.sql
 var aiProvidersSchema string
 
+//go:embed api_keys_schema.sql
+var apiKeysSchema string
+
 type server struct {
 	jobs             jobRegistry
 	upstreamDownload func(context.Context, string, string, string) ([]byte, string, error)
@@ -169,7 +172,7 @@ func migrate(db *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY)").Error; err != nil {
 			return err
 		}
-		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema, "ALTER TABLE pairing_codes ADD COLUMN IF NOT EXISTS target_device_id text NOT NULL DEFAULT ''", globalSecretsSchema, webhooksSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS auto_update_plugins boolean NOT NULL DEFAULT true", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pre_hook jsonb, ADD COLUMN IF NOT EXISTS post_hook jsonb", orchestrationsSchema, "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true", aiProvidersSchema, upstreamSchema, jobSchema} {
+		for index, migration := range []string{schema, workflowSchema, workflowModelsSchema, notificationSchema, clawbotSchema, schedulesSchema, aiSchema, opsSchema, aiSessionsSchema, aiMaxTokensSchema, assistTaskSchema, agentSchema, runOriginSchema, memorySchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1", workflowHistorySchema, "ALTER TABLE commands ADD COLUMN IF NOT EXISTS result text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS result_message text NOT NULL DEFAULT ''", retentionSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_version text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS connected_at timestamptz", schedulePolicySchema, healthSchema, "ALTER TABLE ai_chat_sessions ADD COLUMN IF NOT EXISTS compact jsonb", eventDeliverySchema, "ALTER TABLE project_memories ADD COLUMN IF NOT EXISTS expires_at timestamptz", "ALTER TABLE versions ADD COLUMN IF NOT EXISTS shared boolean NOT NULL DEFAULT false", aiThreadsSchema, aiSearchSettingsSchema, aiSandboxSettingsSchema, "ALTER TABLE pairing_codes ADD COLUMN IF NOT EXISTS target_device_id text NOT NULL DEFAULT ''", globalSecretsSchema, webhooksSchema, "ALTER TABLE devices ADD COLUMN IF NOT EXISTS auto_update_plugins boolean NOT NULL DEFAULT true", "ALTER TABLE schedules ADD COLUMN IF NOT EXISTS pre_hook jsonb, ADD COLUMN IF NOT EXISTS post_hook jsonb", orchestrationsSchema, "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true", aiProvidersSchema, upstreamSchema, jobSchema, apiKeysSchema} {
 			version := index + 1
 			var applied int64
 			if err := tx.Table("schema_migrations").Where("version = ?", version).Count(&applied).Error; err != nil {
@@ -411,6 +414,17 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.DELETE("/devices/:device/ocr-snapshots/:snapshot", s.deleteOcrSnapshot)
 	admin.POST("/devices/:device/launcher-apps", s.listLauncherApps)
 	admin.POST("/devices/:device/screenshots", s.startScreenshot)
+	admin.POST("/devices/:device/screenshot-sync", s.captureScreenshotSyncHandler)
+	admin.POST("/devices/:device/actions", s.externalDeviceAction)
+	admin.POST("/devices/:device/shell", s.externalDeviceShell)
+	admin.GET("/devices/:device/runtime", s.externalDeviceRuntime)
+	admin.GET("/api-keys", s.listAPIKeys)
+	admin.POST("/api-keys", s.saveAPIKey)
+	admin.PUT("/api-keys/:id", s.saveAPIKey)
+	admin.POST("/api-keys/:id/rotate", s.rotateAPIKey)
+	admin.DELETE("/api-keys/:id", s.deleteAPIKey)
+	admin.GET("/openapi.json", s.openAPISpec)
+	admin.POST("/mcp", s.handleMCP)
 	admin.GET("/screenshots/:capture", s.screenshotStatus)
 	admin.GET("/screenshots/:capture/image", s.screenshotImage)
 	admin.POST("/tasks", s.saveTask)
@@ -455,6 +469,10 @@ func (s *server) routes(web string) *gin.Engine {
 }
 
 func sameOrigin(c *gin.Context) {
+	if extractAPIKeyHeader(c) != "" {
+		c.Next()
+		return
+	}
 	if origin := c.GetHeader("Origin"); origin != "" {
 		parsed, err := url.Parse(origin)
 		if err != nil || parsed.Host != c.Request.Host {
@@ -492,6 +510,12 @@ func (s *server) renewSession(c *gin.Context) {
 }
 
 func (s *server) requireAdmin(c *gin.Context) {
+	if token := extractAPIKeyHeader(c); token != "" {
+		if s.authenticateAPIKey(c, token) {
+			c.Next()
+		}
+		return
+	}
 	session, _ := c.Cookie("autohub_session")
 	if !equal(session, s.sessionToken()) {
 		fail(c, 401, "请先登录")
