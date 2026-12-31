@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
+	"slices"
 	"strings"
 	"time"
 
@@ -749,20 +749,81 @@ func (w *assistWorkspace) save(ctx context.Context, img *WorkflowImage) error {
 	return err
 }
 
-func (w *assistWorkspace) saveImagesBatch(ctx context.Context, imgs []WorkflowImage) error {
-	if len(imgs) == 0 || w.db == nil || w.plugin == "" || w.plugin == "_unsaved" || w.plugin == "_global" {
+// Resources can change without changing the graph. Include their bytes, not just names.
+func resourceFingerprint(images []WorkflowImage, models []WorkflowModel) string {
+	keys := make([]string, 0, len(images)+len(models))
+	for _, img := range images {
+		keys = append(keys, string(encoded(img))+fingerprint(img.Content))
+	}
+	for _, model := range models {
+		keys = append(keys, string(encoded(model))+fingerprint(model.Content))
+	}
+	slices.Sort(keys)
+	return fingerprint(encoded(keys))
+}
+
+func matchesSavedGraph(saved JSON, live Workflow) (bool, error) {
+	var graph Workflow
+	if err := json.Unmarshal(saved, &graph); err != nil {
+		return false, fmt.Errorf("无法读取已保存的草稿：%w", err)
+	}
+	// Auto-save records pan and zoom independently of assistant updates.
+	withoutViewports := func(g Workflow) Workflow {
+		g.Viewport = nil
+		g.Subflows = slices.Clone(g.Subflows)
+		for i := range g.Subflows {
+			g.Subflows[i].Viewport = nil
+		}
+		return g
+	}
+	return fingerprint(encoded(withoutViewports(graph))) == fingerprint(encoded(withoutViewports(live))), nil
+}
+
+var errImportConflict = errors.New("草稿修订号已改变，画布或资源与当前会话不一致，未导入。请先同步最新草稿，勿重复导入")
+
+func (w *assistWorkspace) saveImportResources(ctx context.Context, graph Workflow, images []WorkflowImage, models []WorkflowModel, imgs []WorkflowImage) error {
+	if w.db == nil || w.plugin == "" || w.plugin == "_unsaved" || w.plugin == "_global" {
 		return nil
 	}
 	var allNames []WorkflowImage
-	var added int
+	var revision int64
 	err := w.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockPlugin(tx, w.plugin); err != nil {
+			return err
+		}
 		var draft WorkflowDraft
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&draft, "plugin_id = ?", w.plugin).Error; err != nil {
 			return err
 		}
-		existing, err := workflowImages(tx, w.plugin, false)
+		revision = draft.Revision
+		changed := revision != w.revision
+		if changed {
+			same, err := matchesSavedGraph(draft.Graph, graph)
+			if err != nil {
+				return err
+			}
+			if revision < w.revision || !same {
+				return errImportConflict
+			}
+		}
+		if !changed && len(imgs) == 0 {
+			return nil
+		}
+		existing, err := workflowImages(tx, w.plugin, changed)
 		if err != nil {
 			return err
+		}
+		if changed {
+			storedModels, err := workflowModels(tx, w.plugin, true)
+			if err != nil {
+				return err
+			}
+			if resourceFingerprint(existing, storedModels) != resourceFingerprint(images, models) {
+				return errImportConflict
+			}
+			for i := range existing {
+				existing[i].Content = nil
+			}
 		}
 		used := make(map[string]bool, len(existing))
 		for _, v := range existing {
@@ -785,7 +846,7 @@ func (w *assistWorkspace) saveImagesBatch(ctx context.Context, imgs []WorkflowIm
 		if err := tx.CreateInBatches(toInsert, 50).Error; err != nil {
 			return err
 		}
-		added = len(toInsert)
+		revision++
 		for _, ins := range toInsert {
 			allNames = append(allNames, WorkflowImage{
 				PluginID: ins.PluginID,
@@ -794,11 +855,10 @@ func (w *assistWorkspace) saveImagesBatch(ctx context.Context, imgs []WorkflowIm
 				Height:   ins.Height,
 			})
 		}
-		draft.Revision++
-		return tx.Model(&draft).Update("revision", draft.Revision).Error
+		return tx.Model(&draft).Update("revision", revision).Error
 	})
-	if err == nil && added > 0 {
-		w.revision++
+	if err == nil && revision > w.revision {
+		w.revision = revision
 		if w.emit != nil {
 			w.emit("resources", gin.H{"revision": w.revision, "images": allNames})
 		}

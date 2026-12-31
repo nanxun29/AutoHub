@@ -3557,7 +3557,7 @@ export default function WorkflowEditor({ onUpstream, updateAvailable, workflows=
           current && current.manifest.id === manifest.id && revision > current.revision
             ? { ...current, images, revision } : current);
       }}
-      graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows, agentFiles: draft.agentFiles }}
+      graph={{ manifest, nodes: draft.nodes, subflows: draft.subflows, agentFiles: draft.agentFiles, defaults: draft.defaults, taskDefaults: draft.taskDefaults }}
       selectedNodeId={selected}
       selectedRefs={activeNodes.filter(n=>group.length?group.includes(n.id):n.id===selected).map(n=>({id:n.id,label:n.label||n.id,scope:activeSubflowId}))}
       devices={devices}

@@ -24,6 +24,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 	locations := map[string]string{}
 	rawNodes := map[string]json.RawMessage{}
 	var incompatibilities []string
+	var agentEntry string
 	for _, file := range files {
 		if file.FileInfo().IsDir() {
 			continue
@@ -40,12 +41,22 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 		switch {
 		case file.Name == displayMarker || file.Name == runtimeMarker || file.Name == policyMarker || file.Name == appTestMarker || file.Name == installMarker || file.Name == coordinateMarker || file.Name == restoreAppMarker || file.Name == budgetMarker || file.Name == nestedLoopMarker || file.Name == loopScreenMarker || file.Name == interactiveMarker || file.Name == widgetMarker || file.Name == widgetV2Marker:
 			continue
+		case file.Name == agentMarker:
+			agentEntry, err = parseAgentMarker(data)
+			if err != nil {
+				return graph, assets, badRequest(err.Error())
+			}
+		case isAgentArchivePath(file.Name):
+			if graph.AgentFiles == nil {
+				graph.AgentFiles = map[string]string{}
+			}
+			graph.AgentFiles[strings.TrimPrefix(file.Name, "agent/")] = string(data)
 		case file.Name == "plugin.json":
 			fields, err := workflowObject(data)
 			if err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
-			if err := workflowFields(fields, "id", "name", "version", "description", "budgetSeconds", "display", "tasks", "defaults", "taskDefaults", "subflowGraph"); err != nil {
+			if err := workflowFields(fields, "id", "name", "version", "description", "budgetSeconds", "display", "agent", "tasks", "defaults", "taskDefaults", "subflowGraph"); err != nil {
 				return graph, assets, badRequest("plugin.json：" + err.Error())
 			}
 			var tasks []json.RawMessage
@@ -109,6 +120,12 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 			return graph, assets, badRequest(file.Name + "：文件类型不支持转换")
 		}
 	}
+	if agentEntry != "" {
+		if graph.Manifest.Agent != nil && graph.Manifest.Agent.Entry != "" && strings.TrimSpace(graph.Manifest.Agent.Entry) != agentEntry {
+			return graph, assets, badRequest("Python Agent 入口与 plugin.json 不一致")
+		}
+		graph.Manifest.Agent = &AgentConfig{Entry: agentEntry}
+	}
 	if len(graph.Subflows) > 0 {
 		if _, err := compileWorkflow(graph, assets.Images, assets.Models...); err != nil {
 			return graph, assets, err
@@ -120,7 +137,7 @@ func importWorkflow(data []byte) (Workflow, workflowAssets, error) {
 		return graph, assets, badRequest(err.Error())
 	}
 	for _, id := range sortedWorkflowKeys(nodes) {
-		node, err := importNode(id, nodes[id])
+		node, err := readPipelineNodeWithAgent(id, nodes[id], false, agentEntry != "" && len(graph.AgentFiles) > 0)
 		if err != nil {
 			incompatibilities = append(incompatibilities, locations[id]+"："+err.Error())
 			continue
@@ -245,6 +262,10 @@ func importNode(id string, data []byte) (WorkflowNode, error) {
 }
 
 func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, error) {
+	return readPipelineNodeWithAgent(id, data, incomplete, false)
+}
+
+func readPipelineNodeWithAgent(id string, data []byte, incomplete, hasAgent bool) (WorkflowNode, error) {
 	node := WorkflowNode{ID: id, Label: id, Recognition: "DirectHit", Action: "DoNothing"}
 	fields, err := workflowObject(data)
 	if err != nil {
@@ -370,7 +391,16 @@ func readPipelineNode(id string, data []byte, incomplete bool) (WorkflowNode, er
 		allowed = append(allowed, "swipes")
 	case "Custom":
 		var name string
-		if err := read("custom_action", &name); err != nil || (name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != restoreAppAction && name != "AutoHubVerifyChangeV1" && name != wakeUpAction && name != screenOffAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction && name != sharedVarAction) {
+		if err := read("custom_action", &name); err != nil || strings.TrimSpace(name) == "" {
+			return node, fmt.Errorf("自定义动作名称无效")
+		}
+		if name != interactiveActionName && name != appTestAction && name != installAction && name != sleepAction && name != aiActAction && name != setVarAction && name != restoreAppAction && name != "AutoHubVerifyChangeV1" && name != wakeUpAction && name != screenOffAction && name != clearInputAction && name != typeKeysAction && name != webViewAction && name != httpRequestAction && name != sharedVarAction {
+			if hasAgent {
+				node.CustomAction = name
+				allowed = append(allowed, "custom_action")
+				params["custom_action_param"] = &node.CustomActionParam
+				break
+			}
 			return node, fmt.Errorf("不支持的自定义动作")
 		}
 		allowed = append(allowed, "custom_action", "custom_action_param")

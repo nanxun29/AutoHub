@@ -13,6 +13,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,8 +38,19 @@ const runtimeMarker = "autohub-runtime-v2.json"
 const runtimeHeader = "X-AutoHub-Runtime"
 const displayMarker = "autohub-display-v1.json"
 
+func parseAgentMarker(body []byte) (string, error) {
+	var marker struct {
+		Version int    `json:"version"`
+		Entry   string `json:"entry"`
+	}
+	if json.Unmarshal(body, &marker) != nil || marker.Version != 1 || strings.TrimSpace(marker.Entry) == "" {
+		return "", errors.New("Python Agent 标记无效")
+	}
+	return strings.TrimSpace(marker.Entry), nil
+}
+
 func isAgentArchivePath(name string) bool {
-	if !strings.HasPrefix(name, "agent/") {
+	if !strings.HasPrefix(name, "agent/") || path.Clean(name) != name || strings.ContainsAny(name, `\:`) {
 		return false
 	}
 	ext := strings.ToLower(path.Ext(name))
@@ -84,6 +96,8 @@ func validateArchive(data []byte) (Manifest, error) {
 	var hasRestore, usesRestore, hasRuntime, usesRuntime bool
 	var hasBudget, hasNested, usesNested bool
 	var hasAgent, usesAgentCustom bool
+	// Pipeline entries can precede the marker. Validate its body during the full pass.
+	declaresAgent := slices.ContainsFunc(archive.File, func(f *zip.File) bool { return f.Name == agentMarker && !f.FileInfo().IsDir() })
 	var hasLoopScreenMarker, usesLoopScreen, hasInteractiveMarker, usesInteractive, hasWidgetMarker, usesWidget, hasV2, needsV2 bool
 	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
@@ -178,12 +192,8 @@ func validateArchive(data []byte) (Manifest, error) {
 			}
 			hasInteractiveMarker = true
 		} else if name == agentMarker {
-			var am struct {
-				Version int    `json:"version"`
-				Entry   string `json:"entry"`
-			}
-			if json.Unmarshal(body, &am) != nil || am.Version != 1 || strings.TrimSpace(am.Entry) == "" {
-				return manifest, errors.New("Python Agent 标记无效")
+			if _, err := parseAgentMarker(body); err != nil {
+				return manifest, err
 			}
 			hasAgent = true
 		} else if name == runtimeMarker {
@@ -222,7 +232,7 @@ func validateArchive(data []byte) (Manifest, error) {
 						return manifest, errors.New("识别策略必须位于工作流中")
 					}
 					usesPolicy = true
-					authored, err := readPipelineNode(entry, raw, false)
+					authored, err := readPipelineNodeWithAgent(entry, raw, false, declaresAgent)
 					if err != nil {
 						return manifest, err
 					}
@@ -233,7 +243,7 @@ func validateArchive(data []byte) (Manifest, error) {
 					needsV2 = needsV2 || usesWidgetV2(authored)
 				}
 				if _, exists := node.Attach["autohubCoordinates"]; exists {
-					authored, err := readPipelineNode(entry, raw, false)
+					authored, err := readPipelineNodeWithAgent(entry, raw, false, declaresAgent)
 					if err == nil {
 						err = validateRelativePositions(authored)
 					}
@@ -257,7 +267,7 @@ func validateArchive(data []byte) (Manifest, error) {
 				}
 				switch node.Action {
 				case "Custom":
-					authored, err := readPipelineNode(entry, raw, false)
+					authored, err := readPipelineNodeWithAgent(entry, raw, false, declaresAgent)
 					if err == nil && name == "pipeline/workflow.json" {
 						if authored.Action == "VerifyChange" || authored.Launch != nil {
 							usesRuntime = true

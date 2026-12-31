@@ -3014,7 +3014,7 @@ func (s *server) makeDraftDebugRunner(pluginID, deviceID string) func(ctx contex
 		}
 		archive, err := packageWorkflow(packGraph, images, models...)
 		if err != nil {
-			return aiToolOutput{OK: false, Summary: "草稿打包失败", TextForLLM: "当前草稿编译打包失败，请先修复校验错误：" + err.Error()}
+			return aiToolOutput{OK: false, Summary: "草稿打包失败", TextForLLM: "草稿未下发。请先解决打包错误，勿重复试跑或用重新导入覆盖草稿。文件类型不支持转换表示转换器不支持该类型，不能据此判断文件损坏或写入中断。错误：" + err.Error()}
 		}
 		if err := s.checkArchiveCapabilities(deviceID, archive); err != nil {
 			return aiToolOutput{OK: false, Summary: "设备能力不匹配", TextForLLM: err.Error()}

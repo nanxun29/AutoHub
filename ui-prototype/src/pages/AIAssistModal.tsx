@@ -64,7 +64,8 @@ import {readAssistantStream} from './assistantStream';
 import { buildGroupedModelOptions, type AIConfigItem } from './AISettings';
 import MarkdownView from './MarkdownView';
 
-type WorkflowPayload = { manifest: Manifest; nodes: any[]; subflows?: any[]; agentFiles?: Record<string, string> };
+import type { WorkflowDefaults } from './WorkflowAuxPanels';
+type WorkflowPayload = { defaults?: WorkflowDefaults; taskDefaults?: Record<string, WorkflowDefaults>; manifest: Manifest; nodes: any[]; subflows?: any[]; agentFiles?: Record<string, string> };
 
 type SlashActionKey = 'context' | 'compact' | 'explore' | 'edit' | 'inspect' | 'plan' | 'fix';
 

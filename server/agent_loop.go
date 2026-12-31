@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -270,7 +271,7 @@ func runWorkflowAssistAgent(
 	if deviceCtx != nil {
 		deviceID = deviceCtx.DeviceID
 	}
-	executor := agentExecutor{cb: cb, deviceCtx: deviceCtx, readOnlyMode: readOnlyMode, action: action, graph: currentGraph, images: currentImages, models: models, reg: registerTools(tools, graph.Manifest.ID, deviceID)}
+	executor := agentExecutor{failures: &sync.Map{}, cb: cb, deviceCtx: deviceCtx, readOnlyMode: readOnlyMode, action: action, graph: currentGraph, images: currentImages, models: models, reg: registerTools(tools, graph.Manifest.ID, deviceID)}
 	guard := assistGuard{}
 	for {
 		if err := ctx.Err(); err != nil {

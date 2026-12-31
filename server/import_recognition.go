@@ -91,6 +91,8 @@ func importRecognition(fields map[string]json.RawMessage, node *WorkflowNode, de
 			}
 			node.Recognition, node.WidgetSelector = "AndroidWidget", &selector
 			allowed = append(allowed, "custom_recognition_param")
+		} else if name != androidRecognition {
+			params["custom_recognition_param"] = &node.CustomRecognitionParam
 		}
 	default:
 		return nil, fmt.Errorf("recognition：不支持 %q", node.Recognition)

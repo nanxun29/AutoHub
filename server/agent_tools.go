@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -129,6 +130,7 @@ func acquireResources(ctx context.Context, keys []string) (func(), error) {
 }
 
 type agentExecutor struct {
+	failures                    *sync.Map // shared with this turn's background workers
 	upstreamSynced              bool
 	cb                          aiAssistCallbacks
 	deviceCtx                   *aiAssistDeviceContext
@@ -142,10 +144,25 @@ type agentExecutor struct {
 	reg                         toolRegistry
 }
 
+func (e *agentExecutor) failureKey(call aiToolCall) string {
+	var revision int64
+	if w := e.cb.Workspace; w != nil {
+		revision = w.revision
+	}
+	return fmt.Sprintf("%s/%d/%s/%s/%s", call.Tool, revision, fingerprint(encoded(e.graph)), resourceFingerprint(e.images, e.models), call.DebugNode)
+}
+
 func (e *agentExecutor) execute(ctx context.Context, call aiToolCall) aiToolOutput {
 	p, ok := e.reg[call.Tool]
 	if !ok {
 		return toolAnswer("", fmt.Errorf("未授权或不可用的工具 %s", call.Tool))
+	}
+	if e.failures != nil && (call.Tool == "run_draft_debug" || call.Tool == "import_mfw_to_draft") {
+		if cached, ok := e.failures.Load(e.failureKey(call)); ok {
+			out := cached.(aiToolOutput)
+			out.TextForLLM = "已跳过重复请求。" + out.TextForLLM
+			return out
+		}
 	}
 	if w := e.cb.Workspace; w != nil && w.turn != nil {
 		switch call.Tool {
@@ -363,6 +380,9 @@ func (e *agentExecutor) dispatch(toolCtx context.Context, call aiToolCall) aiToo
 			toolOut = aiToolOutput{OK: false, Summary: "未授权操控真机", TextForLLM: "请先关联真机并开启「允许 AI 操控真机」后再试跑草稿。"}
 		} else if cb.RunDraftDebug != nil {
 			toolOut = cb.RunDraftDebug(withAssistTargetDevice(toolCtx, call.DeviceID), cloneWorkflow(e.graph), e.images, e.models, call.Entry, call.DebugNode, call.TimeoutSec)
+			if toolOut.Summary == "草稿打包失败" && e.failures != nil {
+				e.failures.Store(e.failureKey(call), toolOut)
+			}
 		} else {
 			toolOut = aiToolOutput{OK: false, Summary: "暂不可用", TextForLLM: "当前环境不支持真机草稿试跑。"}
 		}
@@ -453,18 +473,18 @@ func (e *agentExecutor) commitImport(toolCtx context.Context, p *preparedImport)
 	if p.base != fingerprint(encoded(e.graph)) {
 		return toolAnswer("", badRequest("转换期间画布已变化，未覆盖，请按最新草稿重新导入"))
 	}
-	if cb.Workspace != nil && cb.Workspace.db != nil && cb.Workspace.revision > 0 {
-		var revision int64
-		if err := cb.Workspace.db.WithContext(toolCtx).Model(&WorkflowDraft{}).Where("plugin_id=?", cb.Workspace.plugin).Select("revision").Scan(&revision).Error; err != nil || revision != cb.Workspace.revision {
-			return toolAnswer("", badRequest("草稿修订号已改变，未导入"))
-		}
-	}
 	candidate, res, cached, req := p.graph, p.result, p.source, p.req
 	var toolOut aiToolOutput
-	if cb.Workspace != nil && len(res.WorkflowImages) > 0 {
-		if saveErr := cb.Workspace.saveImagesBatch(toolCtx, res.WorkflowImages); saveErr != nil {
-			toolOut = toolAnswer("", fmt.Errorf("写入模板图片失败：%w", saveErr))
-			return toolOut
+	if w := cb.Workspace; w != nil {
+		if err := w.saveImportResources(toolCtx, e.graph, e.images, e.models, res.WorkflowImages); err != nil {
+			if errors.Is(err, errImportConflict) {
+				out := toolAnswer("", err)
+				if e.failures != nil {
+					e.failures.Store(e.failureKey(aiToolCall{Tool: "import_mfw_to_draft"}), out)
+				}
+				return out
+			}
+			return toolAnswer("", fmt.Errorf("核对草稿或写入资源失败，未导入：%w", err))
 		}
 	}
 	existingImg := make(map[string]bool, len(e.images))
