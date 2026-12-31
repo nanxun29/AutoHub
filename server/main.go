@@ -449,6 +449,7 @@ func (s *server) routes(web string) *gin.Engine {
 	admin.DELETE("/schedules/:id", s.deleteSchedule)
 	admin.POST("/schedules/:id/run", s.triggerScheduleNow)
 	admin.POST("/runs/:id/stop", s.stopRun)
+	admin.POST("/runs/:id/verify-idle", s.verifyIdleHandler)
 	admin.GET("/runs/:id/debug", s.debugRun)
 	admin.POST("/runs/:id/debug", s.debugRun)
 	admin.GET("/runs/:id/events", s.runEvents)

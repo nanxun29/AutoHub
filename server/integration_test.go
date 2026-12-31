@@ -650,14 +650,14 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 		if err := tx.Where("device_id=? AND payload->>'runId'=?", auth.DeviceID, held.ID).Find(&commands).Error; err != nil || len(commands) != 1 {
 			t.Fatal(err, len(commands))
 		}
-		if err := srv.confirmIdle(randomID(), commands[0].ID); err != nil {
+		if err := srv.confirmIdle(randomID(), commands[0].ID, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.First(&held, "id=?", held.ID).Error; err != nil || held.Status != "unconfirmed" {
 			t.Fatal(err, held.Status)
 		}
 		for range 2 {
-			if err := srv.confirmIdle(auth.DeviceID, commands[0].ID); err != nil {
+			if err := srv.confirmIdle(auth.DeviceID, commands[0].ID, false); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -708,6 +708,10 @@ func TestRealDatabaseAndDeviceProtocol(t *testing.T) {
 	var held Run
 	if err := db.First(&held, "id = ?", pending.ID).Error; err != nil || held.Status != "unconfirmed" {
 		t.Fatalf("missing device hold: %v %v", held.Status, err)
+	}
+	var checks int64
+	if err := db.Model(&Command{}).Where("device_id=? AND kind='stop' AND payload->>'runId'=? AND payload->>'verifyIdle'='true'", held.DeviceID, held.ID).Count(&checks).Error; err != nil || checks != 1 {
+		t.Fatalf("timeout must request a run-scoped idle check: %v %d", err, checks)
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		return reserveRun(tx, &Run{ID: randomID(), DeviceID: auth.DeviceID, Source: "rerun", Status: "queued", Items: encoded(run.Items)})

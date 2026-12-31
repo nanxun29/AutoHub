@@ -17,13 +17,14 @@ import (
 )
 
 type deviceMessage struct {
-	Health    *deviceHealth     `json:"health"`
-	Result    string            `json:"result"`
-	Detail    string            `json:"detail"`
-	Debug     *debugState       `json:"debug"`
-	Kind      string            `json:"kind"`
-	ID        string            `json:"id"`
-	Installed map[string]string `json:"installed"`
+	DisplayPending bool              `json:"displayPending"`
+	Health         *deviceHealth     `json:"health"`
+	Result         string            `json:"result"`
+	Detail         string            `json:"detail"`
+	Debug          *debugState       `json:"debug"`
+	Kind           string            `json:"kind"`
+	ID             string            `json:"id"`
+	Installed      map[string]string `json:"installed"`
 }
 
 func (s *server) socket(c *gin.Context) {
@@ -93,7 +94,7 @@ func (s *server) socket(c *gin.Context) {
 					result = "received"
 				}
 				if result == "success" && message.Detail == "idle_verified" {
-					if err := s.confirmIdle(id, message.ID); err != nil {
+					if err := s.confirmIdle(id, message.ID, message.DisplayPending); err != nil {
 						return
 					}
 				}
@@ -516,21 +517,36 @@ func (s *server) requestIdleCheck(device string) error {
 			return err
 		}
 		for _, r := range runs {
-			var n int64
-			if err := tx.Model(&Command{}).Where("device_id=? AND kind='stop' AND payload->>'runId'=? AND (acknowledged_at IS NULL OR created_at>?)", device, r.ID, time.Now().Add(-25*time.Second)).Count(&n).Error; err != nil {
+			if _, err := queueIdleCheck(tx, r, false); err != nil {
 				return err
-			}
-			if n == 0 {
-				if err := tx.Create(&Command{ID: randomID(), DeviceID: device, Kind: "stop", Payload: encoded(gin.H{"runId": r.ID, "verifyIdle": true})}).Error; err != nil {
-					return err
-				}
 			}
 		}
 		return nil
 	})
 }
 
-func (s *server) confirmIdle(device, command string) error {
+// Caller holds the run row lock. A plain stop acknowledgement cannot prove
+// engine idleness, so an outstanding stop must never suppress a verification.
+func queueIdleCheck(tx *gorm.DB, r Run, manual bool) (string, error) {
+	q := tx.Where("device_id=? AND kind='stop' AND payload->>'runId'=? AND payload->>'verifyIdle'='true'", r.DeviceID, r.ID)
+	if manual {
+		q = q.Where("acknowledged_at IS NULL")
+	} else {
+		q = q.Where("acknowledged_at IS NULL OR created_at>?", time.Now().Add(-25*time.Second))
+	}
+	var prior Command
+	if err := q.Order("created_at DESC").Limit(1).Find(&prior).Error; err != nil {
+		return "", err
+	}
+	if prior.ID != "" {
+		return prior.ID, nil
+	}
+	cmd := Command{ID: randomID(), DeviceID: r.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": r.ID, "verifyIdle": true})}
+	err := tx.Create(&cmd).Error
+	return cmd.ID, err
+}
+
+func (s *server) confirmIdle(device, command string, displayPending bool) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var cmd Command
 		if err := tx.Where("id=? AND device_id=? AND kind='stop' AND acknowledged_at IS NULL", command, device).Limit(1).Find(&cmd).Error; err != nil {
@@ -555,7 +571,11 @@ func (s *server) confirmIdle(device, command string) error {
 			return err
 		}
 		now := time.Now()
-		if err := tx.Create(&RunEvent{ServerEvent: true, DeviceID: device, RunID: r.ID, Sequence: last + 1, Status: "stopped", CurrentItem: r.CurrentItem, Progress: r.Progress, Message: "设备已确认执行引擎空闲，自动解除占用", CreatedAt: now}).Error; err != nil {
+		message := "设备已确认执行引擎空闲，自动解除占用"
+		if displayPending {
+			message += "；显示设置尚未恢复，下次执行前将重试"
+		}
+		if err := tx.Create(&RunEvent{ServerEvent: true, DeviceID: device, RunID: r.ID, Sequence: last + 1, Status: "stopped", CurrentItem: r.CurrentItem, Progress: r.Progress, Message: message, CreatedAt: now}).Error; err != nil {
 			return err
 		}
 		return tx.Model(&r).Updates(map[string]any{"status": "stopped", "updated_at": now}).Error

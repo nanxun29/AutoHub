@@ -27,7 +27,7 @@ func runtimeTools(control bool) []aiToolDefinition {
 			props["y"] = map[string]any{"type": "integer"}
 			schema["required"] = []string{"x", "y"}
 		}
-		if name == "diagnose_run" {
+		if name == "diagnose_run" || name == "recover_device" {
 			props["runId"] = map[string]any{"type": "string"}
 		}
 		tools = append(tools, aiToolDefinition{Type: "function", Function: aiToolFunctionSchema{Name: name, Description: desc, Parameters: schema}})
@@ -36,7 +36,7 @@ func runtimeTools(control bool) []aiToolDefinition {
 		add(t.name, t.description)
 	}
 	if control {
-		add("recover_device", "仅请求核实 unconfirmed 运行；手机确认空闲后自动释放，不能强制解锁。")
+		add("recover_device", "核实指定 runId（可省略，默认最早的待核实运行）。仅手机确认后解除占用，不能强制解锁。")
 	}
 	return tools
 }
@@ -68,17 +68,27 @@ func (s *server) runtimeDiagnostic(ctx context.Context, id string, c aiToolCall,
 		if !control {
 			return fail(fmt.Errorf("未授权操控设备"))
 		}
-		if err := s.ensureDeviceOnline(ctx, id); err != nil {
+		var held Run
+		held.ID = strings.TrimSpace(c.RunID)
+		if held.ID == "" {
+			if err := db.Where("device_id=? AND status='unconfirmed'", id).Order("updated_at").Limit(1).Find(&held).Error; err != nil {
+				return fail(err)
+			}
+			if held.ID == "" {
+				out["result"] = "没有待核实的运行"
+				break
+			}
+		}
+		result, err := s.verifyReservation(ctx, held.ID, id)
+		if err != nil {
 			return fail(err)
 		}
-		var health deviceHealth
-		if d.Health == nil || json.Unmarshal(*d.Health, &health) != nil || !health.CanVerifyIdle || health.ActiveRunID != "" {
-			return fail(fmt.Errorf("缺少空闲确认或设备仍在运行"))
-		}
-		if err := s.requestIdleCheck(id); err != nil {
+		if err := db.Select("id,status,progress,updated_at").Where("device_id=? AND status IN ?", id, busyStatuses).Limit(10).Find(&busy).Error; err != nil {
 			return fail(err)
 		}
-		out["result"] = "仅对待核实运行请求确认，请稍后查询占用状态"
+		out["reservations"] = busy
+		out["result"] = result
+		return aiToolOutput{OK: result.Released, Summary: result.Message, TextForLLM: string(encoded(out))}
 	case "diagnose_run":
 		var r Run
 		q := db.Select("id,status,progress,updated_at").Where("device_id=?", id)

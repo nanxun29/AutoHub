@@ -620,15 +620,25 @@ class Repository(private val context: Context) {
                 }
                 "stop" -> {
                     val runId = payload.getString("runId")
-                    if (activeRun == runId) stop() else {
+                    val verify = payload.optBoolean("verifyIdle")
+                    if (activeRun == runId) {
+                        stop()
+                        if (verify) ack.put("detail", "正在停止，等待执行引擎退出")
+                    } else {
                         reportStoppedIfNotRunning(runId)
-                        if (payload.optBoolean("verifyIdle")) runLock.withLock {
-                            if (activeRun == null && store.get("run:$runId") != null) {
-                                runCatching {
-                                    DisplayAdapter.recoverIfNeeded(context, maa)
-                                    if (maa.remoteAction("""{"action":"verify_idle"}""") == "idle") {
-                                        ack.put("result","success").put("detail","idle_verified")
-                                    }
+                        if (verify) runLock.withLock {
+                            if (activeRun != null || store.get("run:$runId") == null) {
+                                ack.put("result", "failed").put("detail", "设备仍在运行或无法确认旧任务已拦截")
+                            } else {
+                                val verification = verifyEngineIdle(
+                                    probe = { maa.remoteAction("""{"action":"verify_idle"}""") },
+                                    recoverDisplay = { DisplayAdapter.recoverIfNeeded(context, maa) },
+                                )
+                                if (verification.idle) {
+                                    ack.put("result", "success").put("detail", "idle_verified")
+                                        .put("displayPending", verification.displayPending)
+                                } else {
+                                    ack.put("result", "failed").put("detail", "执行引擎忙或无法连接，请检查控制器授权")
                                 }
                             }
                         }

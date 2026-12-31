@@ -688,6 +688,19 @@ function RunPanel({
     return () => window.clearInterval(timer);
   }, [pending]);
 
+  const [checkingIdle, setCheckingIdle] = useState(false);
+  const checkIdle = async () => {
+    setCheckingIdle(true);
+    try {
+      const result = await api<{ released: boolean; message: string }>(`/runs/${run.id}/verify-idle`, json('POST', {}));
+      if (result.released) message.success(result.message);
+      else message.warning(result.message);
+    } catch (err) {
+      message.error((err as Error).message);
+    } finally {
+      setCheckingIdle(false);
+    }
+  };
   const [diagnosing, setDiagnosing] = useState(false);
   const [diagnosis, setDiagnosis] = useState<{
     summary: string;
@@ -831,6 +844,9 @@ function RunPanel({
             导出日志
           </Button>
         )}
+        {isUnconfirmed && <Button size="small" loading={checkingIdle} disabled={disconnected} onClick={checkIdle}>
+          核实设备空闲
+        </Button>}
         {pending &&
           (isStopping || isUnconfirmed ? (
             <Popconfirm

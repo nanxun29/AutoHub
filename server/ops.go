@@ -692,7 +692,7 @@ func (s *server) timeoutStaleRuns() {
 			if err := tx.Model(&RunEvent{}).Where("run_id = ?", run.ID).Select("COALESCE(MAX(sequence), 0)").Scan(&lastSeq).Error; err != nil {
 				return err
 			}
-			if err := tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID})}).Error; err != nil {
+			if err := tx.Create(&Command{ID: randomID(), DeviceID: run.DeviceID, Kind: "stop", Payload: encoded(gin.H{"runId": run.ID, "verifyIdle": true})}).Error; err != nil {
 				return err
 			}
 			return tx.Create(&RunEvent{ServerEvent: true,
